@@ -118,7 +118,7 @@ namespace
     // (Inert for BG2: its core is always compressed min-sum -- see
     // core_storage_x2_local<2> below.)
 
-    template <bool BOX_PLUS_CORE, int NUM_REG_NODES_BG1>
+    template <bool BOX_PLUS_CORE = true, int NUM_REG_NODES_BG1 = num_reg_parity<1>::value>  // PATCH(acar): defaults on first decl (nvcc host pass)
     CUDA_BOTH
     int get_shmem_required(int BG, int num_parity_nodes, int Z);
 
@@ -239,7 +239,7 @@ namespace
     //------------------------------------------------------------------
     // get_shmem_required()
     // Calculates the sum of the APP and C2V data storage.
-    template <bool BOX_PLUS_CORE = true, int NUM_REG_NODES_BG1 = num_reg_parity<1>::value>
+    template <bool BOX_PLUS_CORE, int NUM_REG_NODES_BG1>  // PATCH(acar): defaults moved to forward decl
     CUDA_BOTH
     int get_shmem_required(int BG,
                            int num_parity_nodes,

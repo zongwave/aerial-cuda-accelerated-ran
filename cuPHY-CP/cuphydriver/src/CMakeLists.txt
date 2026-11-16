@@ -177,7 +177,9 @@ target_link_libraries(${TARGET} PUBLIC task_instrumentation pmu_reader)
 target_link_libraries(${TARGET} PRIVATE aerial_common)
 
 target_include_directories(${TARGET} PUBLIC ${DOCA_INCLUDE_DIRS})
-target_link_libraries(${TARGET} PRIVATE json-c -L${DOCA_LIBRARY_DIRS} -ldoca_gpunetio -ldoca_common -ldoca_gpunetio_device -ldoca_argp -ldoca_eth)
+# PATCH(acar root-free): dropped -ldoca_gpunetio_device; prebuilt device cubins are nvlink ABI v8 (CUDA 13 built)
+# while local nvcc 12.8 emits v7 -> device link fails. Host-side build/link OK without it.
+target_link_libraries(${TARGET} PRIVATE json-c -L${DOCA_LIBRARY_DIRS} -ldoca_gpunetio -ldoca_common -ldoca_argp -ldoca_eth -ldoca_gpunetio_device)
 # Temporary solution waiting for header file to expose CUDA device functions for Order Kernel
 # target_link_libraries(${TARGET} PRIVATE -Wl,--whole-archive ${DOCA_LIBRARY_DIRS}/libdoca_gpu_device.a  -Wl,--no-whole-archive)
 

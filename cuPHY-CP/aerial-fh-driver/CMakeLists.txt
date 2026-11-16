@@ -260,7 +260,33 @@ endif()
 #Link to DOCA shared libraries
 target_compile_options(${AERIAL_FH_TARGET} PRIVATE ${DOCA_CFLAGS})
 target_include_directories(${AERIAL_FH_TARGET} PUBLIC ${DOCA_INCLUDE_DIRS})
-target_link_libraries(${AERIAL_FH_TARGET} PRIVATE json-c -L${DOCA_LIBRARY_DIRS} -ldoca_gpunetio -ldoca_common -ldoca_argp -ldoca_eth -ldoca_dpdk_bridge)
+target_link_libraries(${AERIAL_FH_TARGET} PRIVATE json-c -L${DOCA_LIBRARY_DIRS})
+# PATCH(acar root-free): link DOCA statically; the 3.2 sbsa shared libs keep priv_*/@INTERNAL
+# symbols unexported and @EXPERIMENTAL versioning mismatches across the home prefix.
+target_link_libraries(${AERIAL_FH_TARGET} PRIVATE
+    ${DOCA_LIBRARY_DIRS}/libdoca_gpunetio.a
+    ${DOCA_LIBRARY_DIRS}/libdoca_verbs.a
+    ${DOCA_LIBRARY_DIRS}/libdoca_eth.a
+    ${DOCA_LIBRARY_DIRS}/libdoca_dpdk_bridge.a
+    ${DOCA_LIBRARY_DIRS}/libdoca_argp.a
+    ${DOCA_LIBRARY_DIRS}/libdoca_common.a
+    -libverbs -lmlx5)
+# PATCH(acar root-free): shared libdoca_common.so does not export the INTERNAL
+# priv_* symbols that libdoca_gpunetio.so references, and prometheus-cpp statics
+# are not propagated here; pull the static archive / prometheus libs explicitly.
+find_package(prometheus-cpp CONFIG QUIET)
+message(STATUS "FHDBG prometheus-cpp_FOUND=${prometheus-cpp_FOUND} target_core=$<BOOL:1>")
+if(NOT TARGET prometheus-cpp::core)
+    find_library(PROMETHEUS_CORE_LIB NAMES prometheus-cpp-core PATHS ${CMAKE_PREFIX_PATH} PATH_SUFFIXES lib NO_DEFAULT_PATH)
+    find_library(PROMETHEUS_PULL_LIB NAMES prometheus-cpp-pull PATHS ${CMAKE_PREFIX_PATH} PATH_SUFFIXES lib NO_DEFAULT_PATH)
+    message(STATUS "FHDBG raw prom libs: ${PROMETHEUS_CORE_LIB} ${PROMETHEUS_PULL_LIB}")
+    if(PROMETHEUS_CORE_LIB AND PROMETHEUS_PULL_LIB)
+        target_link_libraries(${AERIAL_FH_TARGET} PRIVATE ${PROMETHEUS_PULL_LIB} ${PROMETHEUS_CORE_LIB})
+    endif()
+else()
+    target_link_libraries(${AERIAL_FH_TARGET} PRIVATE prometheus-cpp::core prometheus-cpp::pull)
+endif()
+
 if (AERIAL_FH_USE_DOCA_FLOW)
 	target_link_libraries(${AERIAL_FH_TARGET} PRIVATE -ldoca_flow)
 	# doca_flow_definitions_* (custom-header field registration) lives in a

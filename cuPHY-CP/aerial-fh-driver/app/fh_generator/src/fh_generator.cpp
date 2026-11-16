@@ -430,6 +430,13 @@ void FhGenerator::setup_fh_driver()
     if(fh_gen_type_ == FhGenType::DU)
     {
         fh_info->cuda_device_ids.assign(unique_cuda_device_ids.begin(), unique_cuda_device_ids.end());
+        // PATCH(acar-bench): with every iq buffer on CPU (cuda_device_id < 0) also
+        // clear the default compute-device, else Nic ctor builds a GpuMempool on a
+        // null Gpu (SIGSEGV in Gpu::get_cuda_device_id).
+        if(unique_cuda_device_ids.empty())
+        {
+            fh_info->cuda_device_ids_for_compute.clear();
+        }
         if(!fh_info->cuda_device_ids.empty())
         {
             // ctx_guard_ retained device 0's primary context and set it current in the

@@ -24,6 +24,7 @@
 
 #include "nvlog.hpp"
 #include "cupti_helper.hpp"
+#include <thread>  // PATCH(acar): gcc11 needs explicit header
 
 #define TAG "CUPHY.CUPTI"
 

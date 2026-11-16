@@ -16,7 +16,7 @@
 set(CMAKE_C_COMPILER   gcc)
 set(CMAKE_CXX_COMPILER g++)
 
-set(AERIAL_ARCH_TUNE_FLAGS -march=native)
+set(AERIAL_ARCH_TUNE_FLAGS -march=armv8.2-a) # PATCH(acar): gcc11 -march=native misdetects this board as armv8-a; FH code has casal (LSE) inline asm
 
 set(AERIAL_FORTIFY_LEVEL   "0"    CACHE STRING "_FORTIFY_SOURCE level (0 disables)")
 set(AERIAL_STACK_PROTECTOR "none" CACHE STRING "Stack protector: none | strong")

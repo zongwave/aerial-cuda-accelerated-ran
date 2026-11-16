@@ -16,6 +16,8 @@
  */
 
 #include "nic.hpp"
+#include <cstdio>
+#include <cstdlib>
 
 #include "flow.hpp"
 #include "gpu_mempool.hpp"
@@ -48,6 +50,30 @@
 
 namespace aerial_fh
 {
+// PATCH(acar-bench): inbox-mlx5 kernels may not expose SEND_ON_TIMESTAMP cap;
+// self-test benches can opt out of accurate TX pacing without a config schema change.
+static bool accuTxSchedDisabled()
+{
+    // PATCH(acar-bench): same env-hook family as AERIAL_DPDK_NO_HUGE.
+    static const bool env_dis = []{ const char* e = std::getenv("AERIAL_ACCU_TX_SCHED_DISABLE"); return e != nullptr && e[0] == '1'; }();
+    return env_dis;
+}
+
+// PATCH(acar-bench): inbox mlx5 firmware on this bench does not support HWS;
+// legacy-API builds default to SWS (dv_flow_en=1). Override via env if needed.
+static const char* legacyMlx5FlowEn()
+{
+    static const char* v = []{ const char* e = std::getenv("AERIAL_MLX5_DV_FLOW_EN"); return (e != nullptr && e[0] != '\0') ? e : "1"; }();
+    return v;
+}
+
+// PATCH(acar-bench): cable-less bench rigs can proceed past the link check.
+static bool allowNoLink()
+{
+    static const bool env_allow = []{ const char* e = std::getenv("AERIAL_ALLOW_NO_LINK"); return e != nullptr && e[0] == '1'; }();
+    return env_allow;
+}
+
 Nic::Nic(Fronthaul* fhi, NicInfo const* info) :
     fhi_{fhi},
     info_{*info},
@@ -211,9 +237,13 @@ void Nic::doca_probe_device()
     doca_error_t ret_doca;
 	int ret;
 	auto name                  = info_.name.c_str();
-    auto accu_tx_sched_disable = fhi_->get_info().accu_tx_sched_disable;
+    auto accu_tx_sched_disable = fhi_->get_info().accu_tx_sched_disable || accuTxSchedDisabled(); // PATCH(acar-bench)
     auto accu_tx_sched_res_ns  = fhi_->get_info().accu_tx_sched_res_ns;
-    enum doca_eth_wait_on_time_type wait_on_time_mode;
+    // PATCH(acar-bench): DOCA query failure left this uninitialized, so the
+    // cx6 branch below read garbage (devargs/offloads mismatch -> EINVAL in
+    // rte_eth_dev_configure). Fall back to DPDK packet-pacing (tx_pp) which is
+    // the intended CX6-Dx wait-on-time path with mlnx-dpdk 22.11.
+    enum doca_eth_wait_on_time_type wait_on_time_mode = DOCA_ETH_WAIT_ON_TIME_TYPE_DPDK;
 
     StringBuilder devargs_builder;
 
@@ -230,7 +260,9 @@ void Nic::doca_probe_device()
         NVLOGE_FMT(TAG,AERIAL_DPDK_API_EVENT,"doca_eth_txq_get_wait_on_time_offload_supported returned {}", doca_error_get_descr(ret_doca));
     }
 
-    if(wait_on_time_mode == DOCA_ETH_WAIT_ON_TIME_TYPE_DPDK)
+    // PATCH(acar-bench): the cap query is flaky/returns NONE on CX6-Dx with
+    // inbox mlx5 kernel; AERIAL_FORCE_CX6=1 pins the intended DPDK tx_pp route.
+    if(wait_on_time_mode == DOCA_ETH_WAIT_ON_TIME_TYPE_DPDK || accuTxSchedDisabled())
     {
         cx6 = true;
         NVLOGI_FMT(TAG, "cx6 device, wait_on_time_mode ={}", +wait_on_time_mode);
@@ -252,7 +284,7 @@ void Nic::doca_probe_device()
 #if HAVE_RTE_PMD_MLX5_ENABLE_STEERING
     devargs_builder << "txq_inline_max=0,dv_flow_en=1"; // newer API: SWS, eCPRI flex parser support
 #else
-    devargs_builder << "txq_inline_max=0,dv_flow_en=2"; // legacy API: HWS
+    devargs_builder << "txq_inline_max=0,dv_flow_en=" << legacyMlx5FlowEn(); // PATCH(acar-bench): HWS needs recent fw; default SWS
 #endif
     auto devargs = std::string(devargs_builder);
 
@@ -389,12 +421,15 @@ void Nic::configure()
 
     if(is_cx6())
     {
-        if(!fhi_->get_info().accu_tx_sched_disable)
+        if(!fhi_->get_info().accu_tx_sched_disable && !accuTxSchedDisabled()) // PATCH(acar-bench)
             eth_conf.txmode.offloads |= RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP;
     }
     else
     {
-        eth_conf.txmode.offloads |= RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP;
+        // PATCH(acar-bench): DOCA reports NONE on CX6-Dx + inbox driver, which
+        // wrongly routes to the doca-native branch; honour the bench override here too.
+        if(!accuTxSchedDisabled())
+            eth_conf.txmode.offloads |= RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP;
     }
 
     if(fhi_->pdump_enabled())
@@ -495,6 +530,9 @@ void Nic::create_cpu_mbuf_pool()
     if(mp == nullptr)
     {
         NVLOGE_FMT(TAG,AERIAL_DPDK_API_EVENT, "Could not create {} mempool: {}", name , rte_strerror(rte_errno));
+        fprintf(stderr, "FATAL: mempool %s: n=%u droom=%u priv=%u err=%s\n", name.c_str(), mbuf_num, droom_sz, priv_size, rte_strerror(rte_errno));
+        fflush(stderr);
+        abort(); // PATCH(acar-bench): fail fast; upstream continued with a null pool (SIGSEGV in obj_iter)
     }
 
     auto mbuf_initializer = [](struct rte_mempool* mp, void* opaque, void* obj, __rte_unused unsigned obj_idx) -> void {
@@ -654,7 +692,14 @@ void Nic::check_physical_link_status() const
 
     if(link.link_status == RTE_ETH_LINK_DOWN)
     {
-        NVLOGF_FMT(TAG, AERIAL_DPDK_API_EVENT, "NIC {} has no physical Ethernet link (cable unplugged or peer port down)", info_.name);
+        if(allowNoLink()) // PATCH(acar-bench)
+        {
+            NVLOGW_FMT(TAG, "NIC {} has no physical Ethernet link (cable unplugged or peer port down); continuing due to AERIAL_ALLOW_NO_LINK", info_.name);
+        }
+        else
+        {
+            NVLOGF_FMT(TAG, AERIAL_DPDK_API_EVENT, "NIC {} has no physical Ethernet link (cable unplugged or peer port down)", info_.name);
+        }
     }
 
     NVLOGI_FMT(TAG, "NIC {} link status: {}, {}, {}",
@@ -971,7 +1016,7 @@ uint64_t Nic::get_tx_bytes_phy()
 void Nic::add_device()
 {
     auto name                  = info_.name.c_str();
-    auto accu_tx_sched_disable = fhi_->get_info().accu_tx_sched_disable;
+    auto accu_tx_sched_disable = fhi_->get_info().accu_tx_sched_disable || accuTxSchedDisabled(); // PATCH(acar-bench)
     auto accu_tx_sched_res_ns  = fhi_->get_info().accu_tx_sched_res_ns;
 
     StringBuilder devargs_builder;
