@@ -268,12 +268,15 @@ void YamlParser::parse_nic_info(yaml::node nic_list)
             .mtu            = node[kNicMtuYaml].as<uint16_t>(),
             .per_rxq_mempool = false,
             .cpu_mbuf_num   = node[kNicCpuMbufsYaml].as<uint32_t>(),
-            .cpu_mbuf_tx_num = (fh_gen_->is_du()) ? (uint32_t)0 : (uint32_t)262144,
-            .cpu_mbuf_rx_num = (fh_gen_->is_du()) ? (uint32_t)0 : (uint32_t)262144,
+            // PATCH(acar-bench): DU used to assume GPU U-plane (0 pool); CPU-mode
+            // rigs (iq cuda_device_id=-1) need real pools or rte_align32pow2(0)-1 underflows.
+            .cpu_mbuf_tx_num = (fh_gen_->is_du()) ? node[kNicCpuMbufsYaml].as<uint32_t>() : (uint32_t)262144,
+            .cpu_mbuf_rx_num = (fh_gen_->is_du()) ? node[kNicCpuMbufsYaml].as<uint32_t>() : (uint32_t)262144,
             .cpu_mbuf_rx_num_per_rxq = 0,
             .tx_request_num = node[kNicUplaneTxHandlesYaml].as<uint32_t>(),
             .txq_count      = node[kNicTxqCountYaml].as<uint16_t>(),
-            .txq_count_gpu  = node[kNicTxqCountYaml].as<uint16_t>(),
+            // PATCH(acar-bench): no GPU on this nic (cuda_device_id < 0) -> no DOCA GPU TxQs
+            .txq_count_gpu  = node[kNicCudaDeviceIdYaml].as<int32_t>() >= 0 ? node[kNicTxqCountYaml].as<uint16_t>() : (uint16_t)0,
             .rxq_count      = node[kNicRxqCountYaml].as<uint16_t>(),
             .txq_size       = node[kNicTxqSizeYaml].as<uint16_t>(),
             .rxq_size       = node[kNicRxqSizeYaml].as<uint16_t>(),

@@ -98,23 +98,14 @@ foreach(_proto
   set(cur_proto_hdrs "${CMAKE_CURRENT_BINARY_DIR}/${_proto}.pb.h")
   set(cur_grpc_srcs "${CMAKE_CURRENT_BINARY_DIR}/${_proto}.grpc.pb.cc")
   set(cur_grpc_hdrs "${CMAKE_CURRENT_BINARY_DIR}/${_proto}.grpc.pb.h")
-  set(cur_proto_py_srcs "${CMAKE_CURRENT_BINARY_DIR}/${_proto}_pb2.py")
-  set(cur_grpc_py_srcs "${CMAKE_CURRENT_BINARY_DIR}/${_proto}_pb2_grpc.py")
   add_custom_command(
-        OUTPUT "${cur_proto_srcs}" "${cur_proto_hdrs}" "${cur_grpc_srcs}" "${cur_grpc_hdrs}" "${cur_proto_py_srcs}" "${cur_grpc_py_srcs}"
+        OUTPUT "${cur_proto_srcs}" "${cur_proto_hdrs}" "${cur_grpc_srcs}" "${cur_grpc_hdrs}"
         COMMAND ${_PROTOBUF_PROTOC}
         ARGS --grpc_out "${CMAKE_CURRENT_BINARY_DIR}"
           --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
           --experimental_allow_proto3_optional
           -I "${cur_proto_path}"
           --plugin=protoc-gen-grpc="${_GRPC_CPP_PLUGIN_EXECUTABLE}"
-          "${cur_proto}"
-        COMMAND ${_PROTOBUF_PROTOC}
-        ARGS --grpc_out "${CMAKE_CURRENT_BINARY_DIR}"
-          --python_out "${CMAKE_CURRENT_BINARY_DIR}"
-          --experimental_allow_proto3_optional
-          -I "${cur_proto_path}"
-          --plugin=protoc-gen-grpc="${_GRPC_PYTHON_PLUGIN_EXECUTABLE}"
           "${cur_proto}"
         DEPENDS "${cur_proto}")
 

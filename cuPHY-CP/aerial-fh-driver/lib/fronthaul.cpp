@@ -16,6 +16,7 @@
  */
 
 #include "fronthaul.hpp"
+#include <cstdlib>
 
 #include "nic.hpp"
 #include "pdump_client.hpp"
@@ -171,6 +172,27 @@ void Fronthaul::eal_init()
     std::vector<std::string> args;
     args.clear();
     args.emplace_back("./aerial-fh");
+    // PATCH(acar-bench): root-free benches (ru_standalone ring loop, unit benches)
+    // cannot reserve hugepages. AERIAL_DPDK_NO_HUGE=1 switches EAL to 4K-page
+    // memory; multi-process shared data planes still require hugepages.
+    if(const char* nh = std::getenv("AERIAL_DPDK_NO_HUGE"); nh != nullptr && nh[0] == '1')
+    {
+        args.emplace_back("--no-huge");
+        args.emplace_back("--iova-mode=va");
+        // PATCH(acar-bench): with --no-huge the malloc-heap budget defaults low;
+        // FH mbuf pools need ~0.5-1GB. AERIAL_DPDK_MEM_MB sizes EAL -m (default 2048).
+        {const char* mm = std::getenv("AERIAL_DPDK_MEM_MB");
+         args.emplace_back(std::string("-m ") + (mm && mm[0] ? mm : "2048"));}
+    }
+    // PATCH(acar-bench): relocated DPDK prefixes cannot find their PMD dir at
+    // the compile-time baked path, so the default mempool "ring" handler never
+    // loads and every rte_mempool_create fails with EINVAL. AERIAL_DPDK_PMD_DIR
+    // passes it via EAL -d, mirroring the official container auto-scan.
+    if(const char* pd = std::getenv("AERIAL_DPDK_PMD_DIR"); pd != nullptr && pd[0] != '\0')
+    {
+        args.emplace_back("-d");
+        args.emplace_back(pd);
+    }
     args.push_back(std::string("--file-prefix=") + info_.dpdk_file_prefix);
     args.push_back(std::string("-l ") + std::to_string(info_.dpdk_thread)); //0,1-19
     args.push_back(std::string("--main-lcore=") + std::to_string(info_.dpdk_thread));
@@ -233,6 +255,21 @@ void Fronthaul::doca_gpu_setup()
 	std::vector<std::string> args;
 	args.clear();
 	args.emplace_back("./aerial-fh");
+	// PATCH(acar-bench): same AERIAL_DPDK_NO_HUGE=1 hook as eal_init().
+	if(const char* nh = std::getenv("AERIAL_DPDK_NO_HUGE"); nh != nullptr && nh[0] == '1')
+	{
+		args.emplace_back("--no-huge");
+		args.emplace_back("--iova-mode=va");
+		{const char* mm = std::getenv("AERIAL_DPDK_MEM_MB"); // PATCH(acar-bench)
+		 args.emplace_back(std::string("-m ") + (mm && mm[0] ? mm : "2048"));}
+	}
+	// PATCH(acar-bench): same AERIAL_DPDK_PMD_DIR -d hook as eal_init(); without
+	// it the mempool "ring" handler is missing under relocated DPDK prefixes.
+	if(const char* pd = std::getenv("AERIAL_DPDK_PMD_DIR"); pd != nullptr && pd[0] != '\0')
+	{
+		args.emplace_back("-d");
+		args.emplace_back(pd);
+	}
 	args.push_back(std::string("--file-prefix=") + info_.dpdk_file_prefix);
 	args.push_back(std::string("-l ") + std::to_string(info_.dpdk_thread)); //0,1-19
 	args.push_back(std::string("--main-lcore=") + std::to_string(info_.dpdk_thread));
