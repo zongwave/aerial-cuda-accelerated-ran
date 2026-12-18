@@ -37,6 +37,12 @@ using namespace cuphy_i;
 using namespace descrambling;
 using namespace crc;
 
+// PROBE1218 helper: total LLRs of a TB used for the Eh/El decision (mirrors kernel-side math)
+static inline uint32_t totalLlrGuard(const PerTbParams& tp)
+{
+    return tp.Nl * tp.Qm * tp.num_CBs;
+}
+
 
 
 // Flip sign bits of two FP16 LLRs packed in a __half2 using scrambling bits.
@@ -1118,6 +1124,43 @@ void puschRxRateMatch::setup(uint16_t                          nSchUes,         
     // using larger block size could result in load imbalance in some cases and lower occupancy
     dim3 gridDim(div_round_up(EMax, DERM_BLK_DIM * NUM_LLRS_PROCESSED_PER_THRD), CMax, nSchUes);
     dim3 blockDim(DERM_BLK_DIM, 1, 1);
+
+    // OPT1218: when no scheduled TB has a positive race window ((E+2F+k0)-Ncb <= 0 for every CB,
+    // with Eh as a conservative upper bound of E), both helper kernels early-exit in every CTA,
+    // so their launch geometry can collapse to a single CTA without changing any output.
+    // Both kernels stride with stride = gridDim.x*blockDim.x, hence shrinking gridDim.x would
+    // also be value-preserving, but we keep the original geometry whenever any race is possible.
+    dim3 helperGridDim(gridDim.x, CMax, nSchUes); // default: unchanged launch geometry
+    {
+        bool anyHelperWork = false;
+        for(uint32_t i = 0; i < nSchUes; ++i)
+        {
+            uint16_t ue           = pSchUserIdxsCpu[i];
+            const PerTbParams& tp = pTbPrmsCpu[ue];
+            if((tp.num_CBs == 0u) || (tp.Qm == 0u) || (tp.Nl == 0u)) continue;
+            const uint32_t tbLlr = tp.Nl * tp.Qm;
+            const uint32_t q1    = tp.uciOnPuschFlag ? (tp.G / tbLlr) : (tp.encodedSize / tbLlr);
+            const uint32_t q     = q1 / tp.num_CBs;
+            const uint32_t El    = tbLlr * q;
+            const uint32_t Eh    = El + tbLlr * ((q * totalLlrGuard(tp) < tp.encodedSize) ? 1u : 0u);
+            const int raceMax    = (int)(Eh + 2u * tp.F + tp.k0) - (int)tp.Ncb;
+            // reset_buffer additionally early-exits on ndi==0, clamp_buffer does not:
+            // be conservative and keep CTAs whenever any TB could race.
+            if(raceMax > 0) { anyHelperWork = true; break; }
+        }
+        if((nSchUes > 0u) && !anyHelperWork)
+        {
+            helperGridDim = dim3(1u, 1u, 1u);
+        }
+        static bool s_opt1218Logged = false;
+        if(!s_opt1218Logged)
+        {
+            s_opt1218Logged = true;
+            fprintf(stderr, "[OPT1218] deRM helper grid: main=(%u,%u,%u) helper=(%u,%u,%u) anyRace=%d\n",
+                    gridDim.x, gridDim.y, gridDim.z, helperGridDim.x, helperGridDim.y, helperGridDim.z,
+                    anyHelperWork ? 1 : 0);
+        }
+    }
     // printf("gridDim(%d %d %d) blockDim(%d %d %d)\n", gridDim.x, gridDim.y, gridDim.z, blockDim.x, blockDim.y, blockDim.z);
 
     pLaunchCfg->desc                                  = pGpuDesc;
@@ -1140,9 +1183,9 @@ void puschRxRateMatch::setup(uint16_t                          nSchUes,         
     pLaunchCfg->kernelNodeParamsDriver.extra          = nullptr;
     
     // Configure reset buffer kernel (same grid/block dimensions)
-    pLaunchCfg->resetKernelNodeParamsDriver.gridDimX       = gridDim.x;
-    pLaunchCfg->resetKernelNodeParamsDriver.gridDimY       = gridDim.y;
-    pLaunchCfg->resetKernelNodeParamsDriver.gridDimZ       = gridDim.z;
+    pLaunchCfg->resetKernelNodeParamsDriver.gridDimX       = helperGridDim.x; // OPT1218
+    pLaunchCfg->resetKernelNodeParamsDriver.gridDimY       = helperGridDim.y; // OPT1218
+    pLaunchCfg->resetKernelNodeParamsDriver.gridDimZ       = helperGridDim.z; // OPT1218
     pLaunchCfg->resetKernelNodeParamsDriver.blockDimX      = blockDim.x;
     pLaunchCfg->resetKernelNodeParamsDriver.blockDimY      = blockDim.y;
     pLaunchCfg->resetKernelNodeParamsDriver.blockDimZ      = blockDim.z;
@@ -1153,9 +1196,9 @@ void puschRxRateMatch::setup(uint16_t                          nSchUes,         
     pLaunchCfg->resetKernelNodeParamsDriver.extra          = nullptr;
 
     // Configure clamp buffer kernel (same grid/block dimensions)
-    pLaunchCfg->clampKernelNodeParamsDriver.gridDimX       = gridDim.x;
-    pLaunchCfg->clampKernelNodeParamsDriver.gridDimY       = gridDim.y;
-    pLaunchCfg->clampKernelNodeParamsDriver.gridDimZ       = gridDim.z;
+    pLaunchCfg->clampKernelNodeParamsDriver.gridDimX       = helperGridDim.x; // OPT1218
+    pLaunchCfg->clampKernelNodeParamsDriver.gridDimY       = helperGridDim.y; // OPT1218
+    pLaunchCfg->clampKernelNodeParamsDriver.gridDimZ       = helperGridDim.z; // OPT1218
     pLaunchCfg->clampKernelNodeParamsDriver.blockDimX      = blockDim.x;
     pLaunchCfg->clampKernelNodeParamsDriver.blockDimY      = blockDim.y;
     pLaunchCfg->clampKernelNodeParamsDriver.blockDimZ      = blockDim.z;
