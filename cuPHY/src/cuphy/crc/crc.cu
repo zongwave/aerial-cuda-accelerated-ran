@@ -27,6 +27,7 @@
 #include "cuphy.hpp"
 #include "cuphy_internal.h"
 #include "CRC_256_LUTS.h"
+#include "crc_seg24.cuh"
 #include "crc_decode.hpp"
 #include "crc_encode.hpp"
 #define _WITH_LARGE_RADIX_TABLE_ 0
@@ -239,17 +240,20 @@ __global__ void crcUplinkPuschTransportBlockKernel(const __grid_constant__ pusch
 
     int crc = 0;
 
-    if(tid < tbSize)
+    // Segmented CRC-24A: one thread folds CRC24A_SEG_WORDS consecutive words with 4-lookup slice
+    // steps and closes its segment with a single carry-less multiply, replacing one 24-step
+    // multiply per word. Bit-exact (see crc_seg24.cuh); the launch grid x is divided by
+    // CRC24A_SEG_WORDS accordingly, and XOR over segments/atomics is order independent.
+    const int32_t segBegin = tid * static_cast<int32_t>(CRC24A_SEG_WORDS);
+    if(segBegin < static_cast<int32_t>(tbSize))
     {
-#if CUPHY_CLMAD_AVAILABLE
-        crc = mulModCRCPoly_CRC24_POLYA_CLMAD(inputTBs[tbBase + tid],
-                                                 G_CRC_24_A_P_LUT[(tid)]);
-#else
-        crc = mulModCRCPolyLUT<uint32_t, 24>(inputTBs[tbBase + tid],
-                                             G_CRC_24_A_P_LUT[(tid)],
-                                             G_CRC_24_A_256_LUT,
-                                             *POLY_A);
-#endif
+        const int32_t segEnd = min(segBegin + static_cast<int32_t>(CRC24A_SEG_WORDS), static_cast<int32_t>(tbSize));
+        uint32_t      state  = 0u;
+        for(int32_t w = segBegin; w < segEnd; w++)
+        {
+            state = crc24aAdvance32(state) ^ crc24aMulLut(inputTBs[tbBase + w]);
+        }
+        crc = static_cast<int>(crc24aRingMul(state, G_CRC_24_A_P_LUT[segEnd - 1]));
     }
 
     crc = xorReductionWarpShared<uint32_t>(crc, shmemBuf);
@@ -301,7 +305,7 @@ cuphyStatus_t launch(
     uint32_t       gridSizeCBY   = nTBs;
     uint32_t       tbSize        = (maxTBByteSize + sizeof(uint32_t) - 1) / sizeof(uint32_t);
     dim3           gCBSize(gridSizeCBX, gridSizeCBY);
-    uint32_t       gridSizeTBX = (tbSize + blockSize - 1) / blockSize;
+    uint32_t       gridSizeTBX = (tbSize + CRC24A_SEG_WORDS * blockSize - 1) / (CRC24A_SEG_WORDS * blockSize);
     uint32_t       gridSizeTBY = nTBs;
     dim3           gTBSize(gridSizeTBX, gridSizeTBY);
 
@@ -695,9 +699,7 @@ __global__ void crcDownlinkPdschTransportBlockKernel(const __grid_constant__ crc
     tbBase >>= 2; // divide by sizeof(uint32_t)
 
     int      crc   = 0;
-    uint32_t in    = 0;
     uint32_t inVal = 0;
-    uint64_t inPad = 0;
     /*
     if(tid < tbSize){
 	    shmemBuf[threadIdx.x + 1] = *(inputTBs + tbBase + tid);
@@ -706,50 +708,44 @@ __global__ void crcDownlinkPdschTransportBlockKernel(const __grid_constant__ crc
     }
     __syncthreads();
 */
-    if(tid < tbSize)
+    // Segmented CRC-24A (see crc_seg24.cuh): CRC24A_SEG_WORDS consecutive words per thread, one
+    // carry-less multiply per segment, replacing one 24-step multiply per word. Bit-exact.
+    // The trailing word keeps the production rule (shifted input, tabVal == 1) and is folded by the
+    // thread that owns the first segment, as XOR is order independent.
+    const int32_t lastWord = static_cast<int32_t>(tbSize) - 1;
+    const int32_t segBegin = tid * static_cast<int32_t>(CRC24A_SEG_WORDS);
+
+    if(segBegin < lastWord)
     {
-        if(tid == 0)
+        const int32_t segEnd = min(segBegin + static_cast<int32_t>(CRC24A_SEG_WORDS), lastWord);
+        uint32_t      state  = 0u;
+        uint32_t      prev   = (segBegin > 0) ? *(inputTBs + tbBase + segBegin - 1) : 0u;
+        for(int32_t w = segBegin; w < segEnd; w++)
         {
-            in = *(inputTBs + tbBase + tid);
-            //   in    = shmemBuf[threadIdx.x + 1];
-            inVal = in << (tbShiftBytes * 8);
+            uint32_t cur = *(inputTBs + tbBase + w);
+            inVal        = (0u != tbShiftBytes) ? __funnelshift_r(prev, cur, 32u - (tbShiftBytes * 8)) : cur;
+            prev         = cur;
+            if(reverseBytes)
+            { // reverseBytes reverses bit order and reorders bytes (endianness change)
+                inVal = __brev(inVal);
+                inVal = swap<32>(inVal);
+            }
+            state = crc24aAdvance32(state) ^ crc24aMulLut(inVal);
         }
-        else
-        {
-            in = *(inputTBs + tbBase + tid);
-            // in    = shmemBuf[threadIdx.x + 1];
-            inPad = (uint64_t)in << sizeof(uint32_t) * 8;
-            inPad ^= *(inputTBs + tbBase + tid - 1);
-            // inPad ^= shmemBuf[threadIdx.x];
-            inVal = (inPad >> (32 - (tbShiftBytes * 8))) & UINT32_MAX;
-        }
+        crc = static_cast<int>(crc24aRingMul(state, G_CRC_24_A_P_LUT[G_CRC_24_A_P_LUT_SIZE - tbSize + segEnd]));
+    }
 
+    if((segBegin == 0) && (lastWord >= 0))
+    { // final word of the TB: inVal << 24 with tabVal == 1, i.e. the plain table line
+        uint32_t cur    = *(inputTBs + tbBase + lastWord);
+        uint32_t prevLw = (lastWord > 0) ? *(inputTBs + tbBase + lastWord - 1) : 0u;
+        uint32_t last   = (0u != tbShiftBytes) ? __funnelshift_r(prevLw, cur, 32u - (tbShiftBytes * 8)) : cur;
         if(reverseBytes)
-        { // reverseBytes reverses bit order and reorders bytes (endianness change)
-            inVal = __brev(inVal);
-            inVal = swap<32>(inVal);
-        }
-
-        int      offset = G_CRC_24_A_P_LUT_SIZE - tbSize + tid;
-        uint32_t tabVal;
-
-        if(tid == tbSize - 1)
         {
-            inVal  = inVal << 24;
-            tabVal = 1;
+            last = __brev(last);
+            last = swap<32>(last);
         }
-        else
-            tabVal = G_CRC_24_A_P_LUT[offset + 1];
-
-#if CUPHY_CLMAD_AVAILABLE
-        crc = mulModCRCPoly_CRC24_POLYA_CLMAD(inVal,
-                                                 tabVal);
-#else
-        crc = mulModCRCPolyLUT<uint32_t, 24>(inVal,
-                                             tabVal,
-                                             G_CRC_24_A_256_LUT,
-                                             *POLY_A);
-#endif
+        crc ^= static_cast<int>(crc24aMulLut(last << 24));
     }
 
     //    __syncthreads();
@@ -877,7 +873,7 @@ cuphyStatus_t CUPHYWINAPI cuphySetupCrcEncode(cuphyCrcEncodeLaunchConfig_t crcEn
     dim3           gCBSize(gridSizeCBX, gridSizeCBY);
     uint32_t       tbSize = (maxTBByteSize + sizeof(uint32_t) - 1) / sizeof(uint32_t);
 
-    uint32_t gridSizeTBX = (tbSize + blockSize - 1) / blockSize;
+    uint32_t gridSizeTBX = (tbSize + crc::CRC24A_SEG_WORDS * blockSize - 1) / (crc::CRC24A_SEG_WORDS * blockSize);
     uint32_t gridSizeTBY = nTBs;
     dim3     gTBSize(gridSizeTBX, gridSizeTBY);
 
@@ -1306,7 +1302,7 @@ cuphyStatus_t puschRxCrcDecode::setup(uint16_t                          nSchUes,
     pCbCrcLaunchCfg->kernelNodeParamsDriver.sharedMemBytes = sizeof(uint32_t) * crc::WARP_SIZE;
     pCbCrcLaunchCfg->kernelNodeParamsDriver.extra          = nullptr;
 
-    dim3 tbCrcGridDim((tbSize + crc::GLOBAL_BLOCK_SIZE - 1) / crc::GLOBAL_BLOCK_SIZE, nTbs, 1);
+    dim3 tbCrcGridDim((tbSize + crc::CRC24A_SEG_WORDS * crc::GLOBAL_BLOCK_SIZE - 1) / (crc::CRC24A_SEG_WORDS * crc::GLOBAL_BLOCK_SIZE), nTbs, 1);
     dim3 tbCrcBlockDim(crc::GLOBAL_BLOCK_SIZE, 1, 1);
 
     // printf("TB CRC: grid (x y z) (%d %d %d), block (x y z) (%d %d %d)\n", tbCrcGridDim.x, tbCrcGridDim.y, tbCrcGridDim.z, tbCrcBlockDim.x, tbCrcBlockDim.y, tbCrcBlockDim.z);
