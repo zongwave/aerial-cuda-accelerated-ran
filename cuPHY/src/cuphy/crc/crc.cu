@@ -28,6 +28,7 @@
 #include "cuphy.hpp"
 #include "cuphy_internal.h"
 #include "CRC_256_LUTS.h"
+#include "crc_seg24.cuh"
 #include "crc_decode.hpp"
 #include "crc_encode.hpp"
 #define _WITH_LARGE_RADIX_TABLE_ 0
@@ -788,17 +789,20 @@ __global__ void crcUplinkPuschTransportBlockKernel(const __grid_constant__ pusch
 
     int crc = 0;
 
-    if(tid < tbSize)
+    // Segmented CRC-24A: one thread folds CRC24A_SEG_WORDS consecutive words with 4-lookup slice
+    // steps and closes its segment with a single carry-less multiply, replacing one 24-step
+    // multiply per word. Bit-exact (see crc_seg24.cuh); the launch grid x is divided by
+    // CRC24A_SEG_WORDS accordingly, and XOR over segments/atomics is order independent.
+    const int32_t segBegin = tid * static_cast<int32_t>(CRC24A_SEG_WORDS);
+    if(segBegin < static_cast<int32_t>(tbSize))
     {
-#if CUPHY_CLMAD_AVAILABLE
-        crc = mulModCRCPoly_CRC24_POLYA_CLMAD(inputTBs[tbBase + tid],
-                                                 G_CRC_24_A_P_LUT[(tid)]);
-#else
-        crc = mulModCRCPolyLUT<uint32_t, 24>(inputTBs[tbBase + tid],
-                                             G_CRC_24_A_P_LUT[(tid)],
-                                             G_CRC_24_A_256_LUT,
-                                             *POLY_A);
-#endif
+        const int32_t segEnd = min(segBegin + static_cast<int32_t>(CRC24A_SEG_WORDS), static_cast<int32_t>(tbSize));
+        uint32_t      state  = 0u;
+        for(int32_t w = segBegin; w < segEnd; w++)
+        {
+            state = crc24aAdvance32(state) ^ crc24aMulLut(inputTBs[tbBase + w]);
+        }
+        crc = static_cast<int>(crc24aRingMul(state, G_CRC_24_A_P_LUT[segEnd - 1]));
     }
 
     crc = xorReductionWarpShared<uint32_t>(crc, shmemBuf);
@@ -850,7 +854,7 @@ cuphyStatus_t launch(
     uint32_t       gridSizeCBY   = nTBs;
     uint32_t       tbSize        = (maxTBByteSize + sizeof(uint32_t) - 1) / sizeof(uint32_t);
     dim3           gCBSize(gridSizeCBX, gridSizeCBY);
-    uint32_t       gridSizeTBX = (tbSize + blockSize - 1) / blockSize;
+    uint32_t       gridSizeTBX = (tbSize + CRC24A_SEG_WORDS * blockSize - 1) / (CRC24A_SEG_WORDS * blockSize);
     uint32_t       gridSizeTBY = nTBs;
     dim3           gTBSize(gridSizeTBX, gridSizeTBY);
 
@@ -1912,6 +1916,8 @@ __global__ void crcDownlinkPdschTransportBlockKernel(const __grid_constant__ crc
                 }
             }
         }
+        crc = static_cast<int>(crc24aRingMul(state, G_CRC_24_A_P_LUT[G_CRC_24_A_P_LUT_SIZE - tbSize + segEnd]));
+    }
 
         // Store: one aligned 16B write of preparedWords[], or a scalar per-word write.
         if(fullOutputGroup && ((reinterpret_cast<uintptr_t>(segmentedOutputWords + startWordIdInTile) & (BYTES_PER_GRP - 1)) == 0)) {
@@ -2761,7 +2767,7 @@ cuphyStatus_t puschRxCrcDecode::setup(uint16_t                          nSchUes,
     pCbCrcLaunchCfg->kernelNodeParamsDriver.sharedMemBytes = sizeof(uint32_t) * crc::WARP_SIZE;
     pCbCrcLaunchCfg->kernelNodeParamsDriver.extra          = nullptr;
 
-    dim3 tbCrcGridDim((tbSize + crc::GLOBAL_BLOCK_SIZE - 1) / crc::GLOBAL_BLOCK_SIZE, nTbs, 1);
+    dim3 tbCrcGridDim((tbSize + crc::CRC24A_SEG_WORDS * crc::GLOBAL_BLOCK_SIZE - 1) / (crc::CRC24A_SEG_WORDS * crc::GLOBAL_BLOCK_SIZE), nTbs, 1);
     dim3 tbCrcBlockDim(crc::GLOBAL_BLOCK_SIZE, 1, 1);
 
     // printf("TB CRC: grid (x y z) (%d %d %d), block (x y z) (%d %d %d)\n", tbCrcGridDim.x, tbCrcGridDim.y, tbCrcGridDim.z, tbCrcBlockDim.x, tbCrcBlockDim.y, tbCrcBlockDim.z);
