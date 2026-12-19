@@ -16,9 +16,174 @@
  */
 
 #include <array>
+#include <cstdio>
 
 #include "ldpc2_algo103.cuh"
 #include "ldpc2_algo103.hpp"
+
+
+////////////////////////////////////////////////////////////////////////
+// OPT1219K5: ALGO103 early termination driven by a register-resident decision
+// signature (cheap criterion) + optional histogram of the iteration count each
+// CTA actually exits with.
+//
+// Basis (probe v3, CMCC vectors, 3,303,456 PUSCH data-TB decodes at K=35): the
+// LAST iteration that changes any scored hard decision is 2 for 100% of samples
+// (sum(last_change)/n = 1.9991, buckets 4..7 and 'never' all zero) => stopping at
+// iteration 3 reproduces the 7-iteration answer.  optK4 ("CTA-wide decision
+// repeated", LAG=1/MIN=3) bought K=41 but ran 40-60us behind a hard cap at 3
+// iterations (cap3 K41 max 1159.2/1160.0 vs ET 1219.6..1226.8; cap5 1201.6
+// => ~21us per iteration).  Suspects: the criterion's own cost and the 2.1KB of
+// static shared memory it added.  This version kills both; STATS=1 measures the
+// real exit distribution instead of assuming it.
+//
+// -DALGO1219K_ET_PROBE=0|1|2   0 = production loop (byte-equal code emitted),
+//                              2 = early termination
+// -DALGO1219K_ET_LAG=<n>       consecutive unchanged iterations required (1)
+// -DALGO1219K_ET_MIN=<n>       never stop before this iteration          (3)
+// -DALGO1219K_ET_STATS=0|1     1 = count the iteration count CTAs exit with
+//
+// Criterion semantics are UNCHANGED from optK4: "the whole CTA's hard decision
+// over the 2 codewords x 22 scored systematic columns equals the previous
+// iteration's".  The bits are produced by llr_hard_decision() itself, i.e. the
+// very predicate the output stage uses (h>0 -> 0, h<=0 including +-0 -> 1), so no
+// sign-bit shortcut is taken and 0/-0 cannot alias.
+// The ALGO103 CRC-ET helpers in ldpc2_algo103.cuh stay unused (stale dead code
+// vs the current crc:: API); this is a stability proxy, not a CRC, hence the
+// [ref_check] gate plus the MIN floor.
+#ifndef ALGO1219K_ET_PROBE
+#define ALGO1219K_ET_PROBE 0
+#endif
+#ifndef ALGO1219K_ET_STATS
+#define ALGO1219K_ET_STATS 0
+#endif
+#if ALGO1219K_ET_PROBE >= 1
+namespace
+{
+    constexpr int A103_INFO_COLS = 22;                    // scored systematic columns
+    constexpr int A103_WARPS     = ALGO103_Z / 32;        // 12
+    constexpr int A103_LO_BITS   = 16;                    // cols 0..15 -> lo word
+    constexpr int A103_HI_BITS   = A103_INFO_COLS - A103_LO_BITS;   // cols 16..21
+
+#if ALGO1219K_ET_PROBE >= 1 && ALGO1219K_ET_STATS
+    // PUSCH data-TB launches only (gridDim.x >= 512); see a103_et_stats().
+    // [0..9] exit-iteration histogram (bucket = min(iter,9))  [10] CTA decodes
+    // [11] sum(iter)  [12] early stops (iter<max_iterations)  [13] sum(max_iterations)
+    // [14] printf sampling counter
+    __device__ unsigned long long g_a103_et_exit[16];
+#endif
+#ifndef ALGO1219K_ET_LAG
+#define ALGO1219K_ET_LAG 1
+#endif
+#ifndef ALGO1219K_ET_MIN
+#define ALGO1219K_ET_MIN 3
+#endif
+    constexpr int A103_ET_LAG = ALGO1219K_ET_LAG;
+    constexpr int A103_ET_MIN = ALGO1219K_ET_MIN;
+
+    struct a103_sig { uint32_t w[4]; };   // cw0 lo/hi, cw1 lo/hi (22 bits each)
+
+    // This thread's slice of the scored hard decision: the same 2 cw x 22 columns
+    // the output stage reads, at the thread's own APP slot -> 44 packed bits.
+    __device__ __forceinline__ a103_sig a103_sig_load(const __half2* apps)
+    {
+        a103_sig s;
+        uint32_t lo0 = 0u, hi0 = 0u, lo1 = 0u, hi1 = 0u;
+        #pragma unroll
+        for(int col = 0; col < A103_LO_BITS; ++col)
+        {
+            const __half2 h = apps[col * ALGO103_Z + threadIdx.x];
+            lo0 |= (uint32_t)(llr_hard_decision(__low2half(h))  != 0) << col;
+            lo1 |= (uint32_t)(llr_hard_decision(__high2half(h)) != 0) << col;
+        }
+        #pragma unroll
+        for(int k = 0; k < A103_HI_BITS; ++k)
+        {
+            const __half2 h = apps[(A103_LO_BITS + k) * ALGO103_Z + threadIdx.x];
+            hi0 |= (uint32_t)(llr_hard_decision(__low2half(h))  != 0) << k;
+            hi1 |= (uint32_t)(llr_hard_decision(__high2half(h)) != 0) << k;
+        }
+        s.w[0] = lo0; s.w[1] = hi0; s.w[2] = lo1; s.w[3] = hi1;
+        return s;
+    }
+
+    // OPT1219K5b: the first useful comparison needs a baseline taken at iteration 2
+    // (MIN=3), so the iteration-1 probe in v5 was pure overhead (a full 22-column APP
+    // read + a CTA barrier whose flags nobody consumed).  Seed only: no flags, no barrier.
+    __device__ __forceinline__ void a103_et_seed(const __half2* apps, a103_sig& prev, bool& have_prev)
+    {
+        prev      = a103_sig_load(apps);
+        have_prev = true;
+    }
+
+    // CTA-uniform "decision unchanged vs previous iteration", register state only.
+    // flags[] is warp-sized (12 words); one barrier publishes it, exactly like the
+    // iteration's own closing barrier, and no per-column shared scratch is needed.
+    __device__ __forceinline__ bool
+    a103_et_check(const __half2* apps, uint32_t* flags, a103_sig& prev, bool& have_prev,
+                  int32_t& stable_run, int32_t done_iter)
+    {
+        const a103_sig cur = a103_sig_load(apps);
+        const bool same =
+            have_prev && (cur.w[0] == prev.w[0]) && (cur.w[1] == prev.w[1]) &&
+                          (cur.w[2] == prev.w[2]) && (cur.w[3] == prev.w[3]);
+        prev      = cur;
+        have_prev = true;
+
+        const bool warp_same = __all_sync(0xffffffffu, same) != 0;
+        if((threadIdx.x & 31u) == 0u)
+        {
+            flags[threadIdx.x >> 5] = warp_same ? 1u : 0u;
+        }
+        __syncthreads();
+        bool cta_same = true;
+        #pragma unroll
+        for(int w = 0; w < A103_WARPS; ++w)
+        {
+            cta_same = cta_same && (flags[w] != 0u);
+        }
+        if(cta_same)
+        {
+            ++stable_run;
+        }
+        else
+        {
+            stable_run = 0;
+        }
+        return (stable_run >= A103_ET_LAG) && (done_iter >= A103_ET_MIN);
+    }
+
+#if ALGO1219K_ET_STATS
+    // How many BP iterations did this launch really run?  One atomicAdd per CTA on
+    // the PUSCH data-TB launches; sampled printf every 128 CTAs.  Diagnostic only.
+    __device__ __forceinline__ void a103_et_stats(int32_t done_iter, int32_t max_iterations)
+    {
+        if(threadIdx.x != 0u || gridDim.x < 512u)
+        {
+            return;
+        }
+        unsigned long long* g = g_a103_et_exit;      // atomics need a non-volatile ptr
+        volatile unsigned long long* h = g_a103_et_exit;  // printf snapshot
+        atomicAdd(&g[min(done_iter, 9)], (unsigned long long)1);
+        atomicAdd(&g[10], (unsigned long long)1);
+        atomicAdd(&g[11], (unsigned long long)done_iter);
+        atomicAdd(&g[12], (done_iter < max_iterations) ? 1ull : 0ull);
+        atomicAdd(&g[13], (unsigned long long)max_iterations);
+        if((blockIdx.x & 127u) == 0u)
+        {
+            const unsigned long long nth = atomicAdd(&g[14], 1ull);
+            if((nth & 31ull) == 0ull)
+            {
+                printf("A103X n=%llu e0=%llu e1=%llu e2=%llu e3=%llu e4=%llu e5=%llu e6=%llu "
+                       "e7=%llu e8=%llu e9=%llu tot=%llu sumit=%llu early=%llu summax=%llu\n",
+                       nth, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9],
+                       h[10], h[11], h[12], h[13]);
+            }
+        }
+    }
+#endif
+} // namespace
+#endif
 
 namespace
 {
@@ -61,6 +226,22 @@ namespace
 
         word_t* const app = app_smem(smem);
         const int       z = threadIdx.x;
+
+#if ALGO1219K_ET_PROBE >= 1
+        // Reads only the 22 scored APP columns (published by each iteration's closing
+        // barrier) + its own 4 register words and 12-word flag array; cannot perturb
+        // the decode.  No per-column shared scratch (v4 cost 2112B + 44 ballots).
+        __shared__ uint32_t a103_flags[A103_WARPS];
+        a103_sig a103_prev{};
+        bool    a103_have_prev  = false;
+        int32_t a103_stable_run = 0;
+        auto a103_probe = [&](const int32_t done_iter) -> bool
+        {
+            return a103_et_check(reinterpret_cast<const __half2*>(app), a103_flags,
+                                 a103_prev, a103_have_prev, a103_stable_run, done_iter);
+        };
+        auto a103_seed = [&]() { a103_et_seed(reinterpret_cast<const __half2*>(app), a103_prev, a103_have_prev); };
+#endif
         inlane_post_p4_t post;
         load_inlane_post_p4(app, z, post);
 
@@ -77,7 +258,14 @@ namespace
         // zero-iteration guard is dead for every launch reaching slot 103.
         run_layered_rows_iter0_punctured(app, z, norm, c2v, post);
         iter = 1;
+#if ALGO1219K_ET_PROBE >= 1
+        bool et_stop = false;
+        if(!et_stop && (iter < config.max_iterations))
+#else
+        const bool et_stop = false;
+        (void)et_stop;
         if(iter < config.max_iterations)
+#endif
         {
             // Software-pipelined layered passes: bit-identical to
             // run_layered_rows<0,1,2,3>, but in addition to the intra-iteration
@@ -91,13 +279,29 @@ namespace
             // previous one's and produces its own.
             pf_row0_t pf0 = run_iter_pf_seed(app, z, norm, c2v, post);
             ++iter;
-            while(iter < config.max_iterations)
+#if ALGO1219K_ET_PROBE >= 1
+            a103_seed();
+#endif
+            while(
+#if ALGO1219K_ET_PROBE >= 1
+                  !et_stop &&
+#endif
+                  iter < config.max_iterations)
             {
                 pf0 = run_iter_pf_carry(app, z, norm, c2v, post, pf0);
                 ++iter;
+#if ALGO1219K_ET_PROBE >= 1
+                et_stop = a103_probe(iter);
+#endif
             }
         }
 
+#if ALGO1219K_ET_PROBE >= 1 && ALGO1219K_ET_STATS
+        a103_et_stats(iter, config.max_iterations);
+#endif
+#if ALGO1219K_ET_PROBE >= 1 && !ALGO1219K_ET_STATS
+        (void)et_stop;
+#endif
         // Epilogue posterior flush + barrier.
         //
         // The scored hard-decision output below (ldpc_dec_output_x2_all_warps<22>)
