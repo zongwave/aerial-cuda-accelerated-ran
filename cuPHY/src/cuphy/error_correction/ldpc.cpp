@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include <cstdio>
 #include "ldpc.hpp"
 
 #include <gsl-lite/gsl-lite.hpp>
@@ -665,6 +666,18 @@ decoder::decoder(const cuphy_i::context& ctx) :
             algo_factory<LDPC_ALGO_INDEX_FP_X2_ALLREG>                ::create(*this, algos_);
             algo_factory<LDPC_ALGO_SPLIT_INDEX_BP_X2_DESC_DYN>        ::create(*this, algos_);
             algo_factory<LDPC_ALGO_INDEX_BP_X2_LOWP>                  ::create(*this, algos_);
+            // 12-18 tune1218 experiment: register algo203 (BG1_Z256UP_BP_SHWIN_X2)
+            // for explicit forced-algo A/B on Ada/L20 only. choose_algo_sm89()
+            // still never dispatches it -- default behavior is unchanged.
+            algo_factory<LDPC_ALGO_BG1_Z256UP_BP_SHWIN_X2>           ::create(*this, algos_);
+            // 12-18 tune1218 experiment (cont.): register algo201 (BG1_Z256UP_BP_ALLREG_X2,
+            // band p=4..11 -- the actual CMCC operating point p=4). Forced-algo A/B only;
+            // choose_algo_sm89() still never dispatches it.
+            algo_factory<LDPC_ALGO_BG1_Z256UP_BP_ALLREG_X2>           ::create(*this, algos_);
+            // 12-19 tune1219: register the BG1/Z384/p4 point kernel (algo103) on Ada/L20
+            // for explicit forced-algo A/B at the CMCC operating point (BG1/Z384/p4/Kb22).
+            // choose_algo_sm89() still never dispatches it -- default behavior unchanged.
+            algo_factory<LDPC_ALGO_BG1_Z384_P4_X2>                   ::create(*this, algos_);
             break;
         case CC_9_0:
             // Hopper (H100)
