@@ -57,6 +57,15 @@
 #define DERM_TAIL_FILL_MODE 1
 #endif
 
+// OPT1219J: vectorise the de-rate-matcher LLR stores (4B half2 instead of 2B scalars).
+// 0 = legacy two 2B stores per thread (warp covers 64B)
+// 1 = one 4B store per thread over a jIdx pair (warp covers 128B); every pair that is
+//     not adjacent/aligned/in-range or sits in the atomic-race window falls back to the
+//     legacy scalar stores, so the written values are identical either way.
+#ifndef DERM_VEC_STORE
+#define DERM_VEC_STORE 1
+#endif
+
 
 using namespace cuphy_i;
 using namespace descrambling;
@@ -619,30 +628,81 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
 
                 {
                     constexpr int TPG = DERM_BLK_DIM / Qm; // threads per kIdx group
-
-                    // After transpose (kIdx = threadIdx.x / TPG, TPG = DERM_BLK_DIM/Qm):
-                    //   threads 0..TPG-1 all have kIdx=0 with consecutive jIdx
-                    //   contiguous outIdx, hence single coalesced burst per kIdx group.
-                    const int remap_kIdx   = threadIdx.x / TPG;
-                    const int remap_jIdx   = threadIdx.x % TPG;
-                    const int remap_llrIdx = remap_jIdx * Qm + remap_kIdx;
-
                     const uint32_t jIdxBase = static_cast<uint32_t>(tileBase) / Qm;
 
-                    // First half: smem[0..DERM_BLK_DIM-1]
-                    processOneLLR<T_OUT, ndi>(jIdxBase + static_cast<uint32_t>(remap_jIdx),
-                                              static_cast<uint32_t>(remap_kIdx),
-                                              smem_llr[remap_llrIdx], EoverQm,
-                                              Kd, F, k0, Ncb, potentialRaceIfPositive,
-                                              LLR_CLAMP_MIN, LLR_CLAMP_MAX, out);
+                    // smem holds [jLocal*Qm + k] for jLocal in [0,TPG) and the same again
+                    // at +DERM_BLK_DIM for jIdxBase+TPG .. jIdxBase+2*TPG-1.
+                    auto smemAtJ = [&](uint32_t jGlob, uint32_t kIdx) -> T_OUT {
+                        const uint32_t jl = jGlob - jIdxBase;
+                        return (jl < static_cast<uint32_t>(TPG))
+                                   ? smem_llr[jl * Qm + kIdx]
+                                   : smem_llr[DERM_BLK_DIM + (jl - static_cast<uint32_t>(TPG)) * Qm + kIdx];
+                    };
+                    auto derateOutIdx = [&](uint32_t inIdx) -> uint32_t {
+                        return static_cast<uint32_t>(derate_match_fast_calc_modulo(
+                                   static_cast<int>(inIdx), static_cast<int>(Kd), static_cast<int>(F),
+                                   static_cast<int>(k0), static_cast<int>(Ncb)));
+                    };
 
-                    // Second half: smem[DERM_BLK_DIM..2*DERM_BLK_DIM-1]
-                    constexpr uint32_t HALF_J_OFFSET = DERM_BLK_DIM / Qm;
-                    processOneLLR<T_OUT, ndi>(jIdxBase + HALF_J_OFFSET + static_cast<uint32_t>(remap_jIdx),
-                                              static_cast<uint32_t>(remap_kIdx),
-                                              smem_llr[DERM_BLK_DIM + remap_llrIdx], EoverQm,
-                                              Kd, F, k0, Ncb, potentialRaceIfPositive,
-                                              LLR_CLAMP_MIN, LLR_CLAMP_MAX, out);
+#if DERM_VEC_STORE
+                    // ---- OPT1219J: one 4B store per thread over a jIdx pair ----------
+                    // A warp owns 64 consecutive outIdx of one kIdx group => 128B per
+                    // store instruction instead of 64B.  Value preserving: element ->
+                    // value mapping is untouched; anything that is not adjacent after
+                    // the rate-matching modulo, not 4B aligned, out of range, or inside
+                    // the atomic-race window takes the legacy scalar path below.
+                    if constexpr (ndi && std::is_same<T_OUT, __half>::value)
+                    {
+                        const uint32_t kIdx = static_cast<uint32_t>(threadIdx.x) / TPG;
+                        const uint32_t jLoc = static_cast<uint32_t>(threadIdx.x) % TPG;
+                        const uint32_t jA   = jIdxBase + 2u * jLoc;
+                        const uint32_t inA  = kIdx * static_cast<uint32_t>(EoverQm) + jA;
+                        const uint32_t oA   = derateOutIdx(inA);
+                        const bool vecOk =
+                              (jA + 1u < static_cast<uint32_t>(EoverQm))
+                           && (derateOutIdx(inA + 1u) == oA + 1u)
+                           && ((reinterpret_cast<uintptr_t>(out + oA) & 3u) == 0u)
+                           && (potentialRaceIfPositive <= 0);
+                        if (vecOk)
+                        {
+                            *reinterpret_cast<__half2*>(out + oA) =
+                                __halves2half2(smemAtJ(jA, kIdx), smemAtJ(jA + 1u, kIdx));
+                        }
+                        else
+                        {
+                            processOneLLR<T_OUT, ndi>(jA, kIdx, smemAtJ(jA, kIdx), EoverQm,
+                                                      Kd, F, k0, Ncb, potentialRaceIfPositive,
+                                                      LLR_CLAMP_MIN, LLR_CLAMP_MAX, out);
+                            processOneLLR<T_OUT, ndi>(jA + 1u, kIdx, smemAtJ(jA + 1u, kIdx), EoverQm,
+                                                      Kd, F, k0, Ncb, potentialRaceIfPositive,
+                                                      LLR_CLAMP_MIN, LLR_CLAMP_MAX, out);
+                        }
+                    }
+                    else
+#endif
+                    {
+                        // After transpose (kIdx = threadIdx.x / TPG, TPG = DERM_BLK_DIM/Qm):
+                        //   threads 0..TPG-1 all have kIdx=0 with consecutive jIdx
+                        //   contiguous outIdx, hence single coalesced burst per kIdx group.
+                        const int remap_kIdx   = threadIdx.x / TPG;
+                        const int remap_jIdx   = threadIdx.x % TPG;
+                        const int remap_llrIdx = remap_jIdx * Qm + remap_kIdx;
+
+                        // First half: smem[0..DERM_BLK_DIM-1]
+                        processOneLLR<T_OUT, ndi>(jIdxBase + static_cast<uint32_t>(remap_jIdx),
+                                                  static_cast<uint32_t>(remap_kIdx),
+                                                  smem_llr[remap_llrIdx], EoverQm,
+                                                  Kd, F, k0, Ncb, potentialRaceIfPositive,
+                                                  LLR_CLAMP_MIN, LLR_CLAMP_MAX, out);
+
+                        // Second half: smem[DERM_BLK_DIM..2*DERM_BLK_DIM-1]
+                        constexpr uint32_t HALF_J_OFFSET = DERM_BLK_DIM / Qm;
+                        processOneLLR<T_OUT, ndi>(jIdxBase + HALF_J_OFFSET + static_cast<uint32_t>(remap_jIdx),
+                                                  static_cast<uint32_t>(remap_kIdx),
+                                                  smem_llr[DERM_BLK_DIM + remap_llrIdx], EoverQm,
+                                                  Kd, F, k0, Ncb, potentialRaceIfPositive,
+                                                  LLR_CLAMP_MIN, LLR_CLAMP_MAX, out);
+                    }
                 }
 
                 __syncthreads(); // flush complete — safe to overwrite smem on next iter
