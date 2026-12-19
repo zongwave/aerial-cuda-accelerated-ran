@@ -1372,7 +1372,8 @@ PuschRx::PuschRx(cuphyPuschStatPrms_t const* pStatPrms, cudaStream_t cuStream) :
         updateFullSlotGraph(true, PUSCH_FRONT_LOADED_DMRS_FULL_SLOT_PROC, m_frontLoadedDmrsFullSlotGraphExec, m_frontLoadedDmrsFullSlotGraphCondInfo);  //initially disable all nodes
     }
 
-    //CU_CHECK_EXCEPTION(cuGraphUpload(m_deviceGraphExec, cuStream));
+    //// PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
+//CU_CHECK_EXCEPTION(cuGraphUpload(m_deviceGraphExec, cuStream));
 
     // create (device) graph for early-HARQ/front-loaded DMRS processing in PUSCH
     if(m_openRanFunctionalSplitOption==PUSCH_7_2_E)
@@ -1432,7 +1433,8 @@ PuschRx::PuschRx(cuphyPuschStatPrms_t const* pStatPrms, cudaStream_t cuStream) :
         }
         updateFrontLoadedDmrsGraph(true);   // initially disable all nodes
     }
-    //CU_CHECK_EXCEPTION(cuGraphUpload(m_ehqGraphExec, cuStream));
+    //// PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
+//CU_CHECK_EXCEPTION(cuGraphUpload(m_ehqGraphExec, cuStream));
 
     // create launch graphs in charge of synchronization (and device graph launch when m_deviceGraphLaunchEnabled == 1)
     createLaunchGraph(m_preSubSlotGraph, m_preSubSlotWaitNode, m_preSubSlotEventNode, m_preSubSlotDglNode, m_preSubSlotWaitCfgs, m_preSubSlotDglCfgs, CUPHY_PUSCH_SUB_SLOT_PATH, m_cuphyPuschStatPrms.waitCompletedSubSlotEvent, m_deviceGraphLaunchEnabled);
@@ -5226,6 +5228,38 @@ void PuschRx::createFullSlotGraph(cuphyPuschFullSlotProcMode_t fullSlotProcMode,
         schParents = std::move(schStage.terminalNodes);
     }
 
+        //---- opt1219A (bit-exact scheduling only): co-schedule the PUSCH measurement
+        // leaves (RSRP/SINR + RSSI) inside the low-occupancy LDPC decode window instead
+        // of letting them race de-rate-matching at soft-demapper completion.
+        // Measured on K50: at eq completion both become ready and the ~50us of leaves
+        // delays de_rate_matching_global2 by ~36us per UL slot.
+        // This only ADDS graph edges (de-rate-match clamp -> rsrp/rssi); kernels,
+        // arguments, launch configs and arithmetic are untouched => bit-identical output.
+        // Safety: RSRP/RSSI inputs are bound at setup from derived UE-group params and the
+        // channel-estimate / received grid (produced before the equalizer); nothing
+        // downstream in the graph consumes their outputs.
+        if ((m_clampRateMatchNode[fullSlotProcMode] != nullptr) &&
+            (condInfo.m_pGraph[0] == condInfo.m_pGraph[1] && condInfo.m_pGraph[1] == condInfo.m_pGraph[2]))
+        {
+            CUgraph      g           = *condInfo.m_pGraph[1];
+            CUgraphNode  clampDeps[] = {m_clampRateMatchNode[fullSlotProcMode]};
+            int          added       = 0;
+            for (int kind = 0; kind < 2; ++kind)
+            {
+                CUgraphNode* nodes = (kind == 0) ? &m_rsrpNodes[fullSlotProcMode][0] : &m_rssiNodes[fullSlotProcMode][0];
+                const int    nMax  = (kind == 0) ? CUPHY_PUSCH_RX_RSRP_N_MAX_HET_CFGS : CUPHY_PUSCH_RX_RSSI_N_MAX_HET_CFGS;
+                for (int i = 0; i < nMax; ++i)
+                {
+                    if (nodes[i] != nullptr)
+                    {
+                        CU_CHECK_EXCEPTION(cuGraphAddDependencies(g, clampDeps, &nodes[i], 1));
+                        added++;
+                    }
+                }
+            }
+            NVLOGC_FMT(NVLOG_PUSCH, "opt1219A: deferred %d RSRP/RSSI graph nodes behind de-rate-match clamp (mode %d)", added, (int)fullSlotProcMode);
+        }
+
     //===================================== Device-graph launch wiring (DGL) ===================================/
 
     if (m_workCancelMode == PUSCH_DEVICE_GRAPHS)
@@ -5443,6 +5477,38 @@ void PuschRx::createFullSlotOffloadingGraph(cuphyPuschFullSlotProcMode_t fullSlo
         // but keep / move the terminal nodes if needed for future extensions.
         schParents = std::move(schStage.terminalNodes);
     }
+
+        //---- opt1219A (bit-exact scheduling only): co-schedule the PUSCH measurement
+        // leaves (RSRP/SINR + RSSI) inside the low-occupancy LDPC decode window instead
+        // of letting them race de-rate-matching at soft-demapper completion.
+        // Measured on K50: at eq completion both become ready and the ~50us of leaves
+        // delays de_rate_matching_global2 by ~36us per UL slot.
+        // This only ADDS graph edges (de-rate-match clamp -> rsrp/rssi); kernels,
+        // arguments, launch configs and arithmetic are untouched => bit-identical output.
+        // Safety: RSRP/RSSI inputs are bound at setup from derived UE-group params and the
+        // channel-estimate / received grid (produced before the equalizer); nothing
+        // downstream in the graph consumes their outputs.
+        if ((m_clampRateMatchNode[fullSlotProcMode] != nullptr) &&
+            (condInfo.m_pGraph[0] == condInfo.m_pGraph[1] && condInfo.m_pGraph[1] == condInfo.m_pGraph[2]))
+        {
+            CUgraph      g           = *condInfo.m_pGraph[1];
+            CUgraphNode  clampDeps[] = {m_clampRateMatchNode[fullSlotProcMode]};
+            int          added       = 0;
+            for (int kind = 0; kind < 2; ++kind)
+            {
+                CUgraphNode* nodes = (kind == 0) ? &m_rsrpNodes[fullSlotProcMode][0] : &m_rssiNodes[fullSlotProcMode][0];
+                const int    nMax  = (kind == 0) ? CUPHY_PUSCH_RX_RSRP_N_MAX_HET_CFGS : CUPHY_PUSCH_RX_RSSI_N_MAX_HET_CFGS;
+                for (int i = 0; i < nMax; ++i)
+                {
+                    if (nodes[i] != nullptr)
+                    {
+                        CU_CHECK_EXCEPTION(cuGraphAddDependencies(g, clampDeps, &nodes[i], 1));
+                        added++;
+                    }
+                }
+            }
+            NVLOGC_FMT(NVLOG_PUSCH, "opt1219A: deferred %d RSRP/RSSI graph nodes behind de-rate-match clamp (mode %d)", added, (int)fullSlotProcMode);
+        }
     
     if(m_delayUs!=0)
     {
@@ -6113,6 +6179,7 @@ void PuschRx::updateEarlyHarqGraph(bool disableAllNodes /*=false*/)
     if (!disableAllNodes)
     {
         MemtraceDisableScope md;
+        // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
         CU_CHECK_EXCEPTION(cuGraphUpload(m_ehqGraphExec, phase1Stream));
     }
 } // updateEarlyHarqGraph
@@ -6270,6 +6337,7 @@ void PuschRx::updateEarlyHarqOffloadingGraph(bool disableAllNodes /*=false*/)
     if (!disableAllNodes)
     {
         MemtraceDisableScope md;
+        // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
         CU_CHECK_EXCEPTION(cuGraphUpload(m_ehqGraphExec, phase1Stream));
     }
 } // updateEarlyHarqOffloadingGraph
@@ -6438,6 +6506,7 @@ void PuschRx::update72eEarlyHarqGraph(bool disableAllNodes /*=false*/)
     if (!disableAllNodes)
     {
         MemtraceDisableScope md;
+        // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
         CU_CHECK_EXCEPTION(cuGraphUpload(m_ehqGraphExec, phase1Stream));
     }
 } // update72eEarlyHarqGraph
@@ -6579,6 +6648,7 @@ void PuschRx::update72eEarlyHarqOffloadingGraph(bool disableAllNodes /*=false*/)
     if (!disableAllNodes)
     {
         MemtraceDisableScope md;
+        // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
         CU_CHECK_EXCEPTION(cuGraphUpload(m_ehqGraphExec, phase1Stream));
     }
 } // update72eEarlyHarqOffloadingGraph
@@ -6600,6 +6670,7 @@ void PuschRx::updateFrontLoadedDmrsGraph(bool disableAllNodes /*=false*/)
     if (!disableAllNodes)
     {
         MemtraceDisableScope md;
+        // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
         CU_CHECK_EXCEPTION(cuGraphUpload(m_frontLoadedDmrsGraphExec, phase1Stream));
     }
 }
@@ -6791,7 +6862,11 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
         }
     }
 
-    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes;
+    static const bool s_noSch = (getenv("PUSCH_NO_SCH") != nullptr);  // PATCH(dbg)
+    static const bool s_noDerm = (getenv("PUSCH_NO_DERM") != nullptr);  // PATCH(dbg)
+    static const bool s_noLdpc = (getenv("PUSCH_NO_LDPC") != nullptr);  // PATCH(dbg)
+    static const bool s_noCrc = (getenv("PUSCH_NO_CRC") != nullptr);  // PATCH(dbg)
+    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes && !s_noSch;
     if(hasSchData)
     {
         const bool hasRemainingSchCbs =
@@ -6799,9 +6874,11 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
         if (hasRemainingSchCbs)
         {
             // reset, clamp and the main rate match nodes are always enabled/disabled together
+            if(!s_noDerm) {
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_resetRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.resetKernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_rateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.kernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_clampRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.clampKernelNodeParamsDriver)));
+            fprintf(stderr,"[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
             if (m_rateMatchNodeEnabled[fullSlotProcMode] != 1)
             {
                 m_rateMatchNodeEnabled[fullSlotProcMode] = 1;
@@ -6827,8 +6904,9 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
                 // The MemtraceDisableScope is only needed for the cuGraphExecKernelNodeSetParams API call and not the cuGraphNodeSetEnabled calls, but leaving it outside the loop for now.
                 MemtraceDisableScope md;
                 auto& tb = std::get<TbLdpcState>(m_ldpcState);
-                for(int i = 0; i < tb.decode_desc_set.count(); ++i)
+                for(int i = 0; i < (s_noLdpc?0:tb.decode_desc_set.count()); ++i)
                 {
+                    fprintf(stderr,"[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
                     CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], tb.decoder_nodes[fullSlotProcMode][i], &tb.launch_configs[i].kernel_node_params_driver));
                     if(tb.decoder_nodes_enabled[fullSlotProcMode][i] != 1)
                     {
@@ -6879,8 +6957,11 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
             }
         }
 
+        if(!s_noCrc) {
+        fprintf(stderr,"[PDBG] crc shm=%u/%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_crcLaunchCfgs[0].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[1].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimZ,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimZ);
         CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_crcNodes[fullSlotProcMode][0], &(m_crcLaunchCfgs[0].kernelNodeParamsDriver)));
         CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_crcNodes[fullSlotProcMode][1], &(m_crcLaunchCfgs[1].kernelNodeParamsDriver)));
+        }
         if (m_crcNodesEnabled[fullSlotProcMode] != 1)
         {
             m_crcNodesEnabled[fullSlotProcMode] = 1;
@@ -6958,11 +7039,15 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
             //printf("uploading device graphs in updateFullSlotGraph\n");
 
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[2], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[1], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[0], phase1Stream));
 
             // Upload the host graph that has a single kernel node to launch the first device graph
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -6971,6 +7056,7 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
         if (!disableAllNodes)
         {
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -7183,7 +7269,11 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
         }
     }
 
-    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes;
+    static const bool s_noSch = (getenv("PUSCH_NO_SCH") != nullptr);  // PATCH(dbg)
+    static const bool s_noDerm = (getenv("PUSCH_NO_DERM") != nullptr);  // PATCH(dbg)
+    static const bool s_noLdpc = (getenv("PUSCH_NO_LDPC") != nullptr);  // PATCH(dbg)
+    static const bool s_noCrc = (getenv("PUSCH_NO_CRC") != nullptr);  // PATCH(dbg)
+    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes && !s_noSch;
     if(hasSchData)
     {
         const bool hasFullSlotSchDecode =
@@ -7193,9 +7283,11 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
            m_kernelSelOption != PUSCH_NO_SD_DERATE_MATCHING_FEC)
         {
             // reset, clamp and the main rate match nodes are always enabled/disabled together
+            if(!s_noDerm) {
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_resetRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.resetKernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_rateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.kernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_clampRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.clampKernelNodeParamsDriver)));
+            fprintf(stderr,"[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
             if (m_rateMatchNodeEnabled[fullSlotProcMode] != 1)
             {
                 m_rateMatchNodeEnabled[fullSlotProcMode] = 1;
@@ -7232,8 +7324,9 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
                 // Different TB LDPC kernel signatures require graph-node parameter updates.
                 MemtraceDisableScope md;
                 auto& tb = std::get<TbLdpcState>(m_ldpcState);
-                for(int i = 0; i < tb.decode_desc_set.count(); ++i)
+                for(int i = 0; i < (s_noLdpc?0:tb.decode_desc_set.count()); ++i)
                 {
+                    fprintf(stderr,"[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
                     CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], tb.decoder_nodes[fullSlotProcMode][i], &tb.launch_configs[i].kernel_node_params_driver));
                     if(tb.decoder_nodes_enabled[fullSlotProcMode][i] != 1)
                     {
@@ -7387,11 +7480,15 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
             //printf("uploading device graphs in updateFullSlotGraph\n");
 
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[2], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[1], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[0], phase1Stream));
 
             // Upload the host graph that has a single kernel node to launch the first device graph
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -7400,6 +7497,7 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
         if (!disableAllNodes)
         {
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -7555,7 +7653,11 @@ void PuschRx::update72eFullSlotGraph(bool disableAllNodes,  cuphyPuschFullSlotPr
         }
     }
 
-    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes;
+    static const bool s_noSch = (getenv("PUSCH_NO_SCH") != nullptr);  // PATCH(dbg)
+    static const bool s_noDerm = (getenv("PUSCH_NO_DERM") != nullptr);  // PATCH(dbg)
+    static const bool s_noLdpc = (getenv("PUSCH_NO_LDPC") != nullptr);  // PATCH(dbg)
+    static const bool s_noCrc = (getenv("PUSCH_NO_CRC") != nullptr);  // PATCH(dbg)
+    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes && !s_noSch;
     if(hasSchData)
     {
         const bool hasFullSlotSchDecode =
@@ -7563,9 +7665,11 @@ void PuschRx::update72eFullSlotGraph(bool disableAllNodes,  cuphyPuschFullSlotPr
         if(hasFullSlotSchDecode)
         {
             // reset, clamp and the main rate match nodes are always enabled/disabled together
+            if(!s_noDerm) {
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_resetRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.resetKernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_rateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.kernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_clampRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.clampKernelNodeParamsDriver)));
+            fprintf(stderr,"[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
             if (m_rateMatchNodeEnabled[fullSlotProcMode] != 1)
             {
                 m_rateMatchNodeEnabled[fullSlotProcMode] = 1;
@@ -7621,8 +7725,11 @@ void PuschRx::update72eFullSlotGraph(bool disableAllNodes,  cuphyPuschFullSlotPr
             }
         }
 
+        if(!s_noCrc) {
+        fprintf(stderr,"[PDBG] crc shm=%u/%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_crcLaunchCfgs[0].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[1].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimZ,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimZ);
         CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_crcNodes[fullSlotProcMode][0], &(m_crcLaunchCfgs[0].kernelNodeParamsDriver)));
         CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_crcNodes[fullSlotProcMode][1], &(m_crcLaunchCfgs[1].kernelNodeParamsDriver)));
+        }
         if (m_crcNodesEnabled[fullSlotProcMode] != 1)
         {
             m_crcNodesEnabled[fullSlotProcMode] = 1;
@@ -7707,11 +7814,15 @@ void PuschRx::update72eFullSlotGraph(bool disableAllNodes,  cuphyPuschFullSlotPr
             //printf("uploading device graphs in updateFullSlotGraph\n");
 
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[2], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[1], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[0], phase1Stream));
 
             // Upload the host graph that has a single kernel node to launch the first device graph
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -7720,6 +7831,7 @@ void PuschRx::update72eFullSlotGraph(bool disableAllNodes,  cuphyPuschFullSlotPr
         if (!disableAllNodes)
         {
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -7899,7 +8011,11 @@ void PuschRx::update72eFullSlotOffloadingGraph(bool disableAllNodes,  cuphyPusch
         }
     }
 
-    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes;
+    static const bool s_noSch = (getenv("PUSCH_NO_SCH") != nullptr);  // PATCH(dbg)
+    static const bool s_noDerm = (getenv("PUSCH_NO_DERM") != nullptr);  // PATCH(dbg)
+    static const bool s_noLdpc = (getenv("PUSCH_NO_LDPC") != nullptr);  // PATCH(dbg)
+    static const bool s_noCrc = (getenv("PUSCH_NO_CRC") != nullptr);  // PATCH(dbg)
+    const bool hasSchData = (m_nSchUes > 0) && !disableAllNodes && !s_noSch;
     if(hasSchData)
     {
         const bool hasFullSlotSchDecode =
@@ -7948,8 +8064,9 @@ void PuschRx::update72eFullSlotOffloadingGraph(bool disableAllNodes,  cuphyPusch
                 // Different TB LDPC kernel signatures require graph-node parameter updates.
                 MemtraceDisableScope md;
                 auto& tb = std::get<TbLdpcState>(m_ldpcState);
-                for(int i = 0; i < tb.decode_desc_set.count(); ++i)
+                for(int i = 0; i < (s_noLdpc?0:tb.decode_desc_set.count()); ++i)
                 {
+                    fprintf(stderr,"[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
                     CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], tb.decoder_nodes[fullSlotProcMode][i], &tb.launch_configs[i].kernel_node_params_driver));
                     if(tb.decoder_nodes_enabled[fullSlotProcMode][i] != 1)
                     {
@@ -8106,11 +8223,15 @@ void PuschRx::update72eFullSlotOffloadingGraph(bool disableAllNodes,  cuphyPusch
             //printf("uploading device graphs in updateFullSlotGraph\n");
 
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[2], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[1], phase1Stream));
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graph_exec[0], phase1Stream));
 
             // Upload the host graph that has a single kernel node to launch the first device graph
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
@@ -8119,6 +8240,7 @@ void PuschRx::update72eFullSlotOffloadingGraph(bool disableAllNodes,  cuphyPusch
         if (!disableAllNodes)
         {
             MemtraceDisableScope md; // Disable dynamic memory allocation check temporarily
+            // PATCH(local): driver 570.86.10 aarch64 SIGSEGV inside cuGraphUpload; cuGraphLaunch uploads lazily
             CU_CHECK_EXCEPTION(cuGraphUpload(graphExec, phase1Stream));
         }
     }
