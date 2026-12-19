@@ -32,6 +32,31 @@
 // but it reduces the number of iterations in the main for loop in de_rate_matching_global2
 #define NUM_LLRS_PROCESSED_PER_THRD 32
 
+// ---------------------------------------------------------------------------------------
+// OPT1219I: DTX tail zero fill clipping (de_rate_matching_global2 output sanitisation).
+//
+// pusch_rx.cpp truncates the LDPC code block per transmission:
+//     parityNodes  = clamp(ceil((min(encodedSize/C + k0, Ncb) - Kd) / Zc), 4, MAX)
+//     nZpBitsPerCb = K + parityNodes * Zc          (== LDPC decoder read length)
+// so the decoder only ever reads the linear prefix [0, nZpBitsPerCb) of a code block's
+// LLR array.  That array is laid out as [2*Zc punctured][Ncb circular buffer], hence the
+// circular-buffer positions at or beyond (nZpBitsPerCb - 2*Zc) are never read by anybody.
+// The legacy fill still zeroes all of them: at the CMCC working point (K=8448, E~8976,
+// Ncb=25344, Zc=384) that is 16352 of 16368 zero elements per code block = 63% of the
+// whole de-rate-matcher write volume.
+//
+// Clipping is value preserving: the *current* transmission writes every element of
+// [0, cbCleanEnd) itself -- data on the rate-matched image, zeros on the DTX complement --
+// so no cross-slot state is needed and the LDPC decoder sees byte-identical input.
+//
+// DERM_TAIL_FILL_MODE: 0 = legacy (fill up to Ncb)   1 = clipped (production)
+//                      2 = clipped + poison the skipped region -- verification build only,
+//                          a poison read would break the decode, so a golden PASS proves
+//                          the clipped region is genuinely unread.
+#ifndef DERM_TAIL_FILL_MODE
+#define DERM_TAIL_FILL_MODE 1
+#endif
+
 
 using namespace cuphy_i;
 using namespace descrambling;
@@ -670,6 +695,13 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
 
             // Output buffer is of length Ncb_padded
 
+            // OPT1219I: last circular-buffer position the LDPC decoder can read (+1).
+            // nZpBitsPerCb counts the 2*Zc punctured LLRs as part of the codeword.
+            uint32_t cbCleanEnd = (tbPrms.nZpBitsPerCb > nPuncturedBits)
+                                      ? min(tbPrms.nZpBitsPerCb - nPuncturedBits, Ncb)
+                                      : Ncb;   // defensive: no usable window -> legacy full fill
+            (void)cbCleanEnd;
+
             // 1. Circular buffer initialization (Ncb long circular buffer section of output buffer)
             // NOTE: EITHER 1a, 2a, 2b below needed OR at setup set RM output to zero
             // 1a. Simply write zeros into rest of Ncb long circular buffer (including filler gap)
@@ -681,6 +713,12 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
 
                 // Helper to exclude the filler gap [Kd, Kd+F) from a single non-wrapping range [a,b)
                 auto zeroSpanExcludingFillerGap = [&](uint32_t a, uint32_t b) {
+                    // OPT1219I: positions at or beyond cbCleanEnd are outside the LDPC
+                    // decoder's read window -- do not spend bandwidth on them.
+                    if constexpr (DERM_TAIL_FILL_MODE != 0) {
+                        if(b > cbCleanEnd) b = cbCleanEnd;
+                        if(a >= b) return;
+                    }
                     // No overlap
                     if (b <= Kd || a >= Kd + F) {
                         zeroRangeVec(out, a, b, globalTid, stride);
@@ -704,6 +742,18 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
                     zeroSpanExcludingFillerGap(0, (start + len) - Ncb);
                 }
             }
+
+#if (DERM_TAIL_FILL_MODE == 2)
+            // Verification build only: make the region the clipped fill no longer touches
+            // maximally hostile so that any read of it corrupts the decode.
+            {
+                const T_OUT DERM_POISON = static_cast<T_OUT>(-3.0e4f);
+                for(uint32_t n = cbCleanEnd + globalTid; n < Ncb; n += stride)
+                {
+                    out[n] = DERM_POISON;
+                }
+            }
+#endif
 
             // 1b. Write filler bits to circular buffer
             for(uint32_t n = Kd + globalTid; n < Kd + F; n += stride)
