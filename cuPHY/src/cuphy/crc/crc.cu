@@ -51,6 +51,68 @@ __constant__ uint32_t POLY_A[1]  = {G_CRC_24_A};
 __constant__ uint32_t POLY_B[1]  = {G_CRC_24_B};
 __constant__ uint32_t POLY_16[1] = {G_CRC_16};
 __device__ uint32_t   NTBS[1];
+// ---------------------------------------------------------------------------
+// crcCopyStagedBytes(): vectorized replacement for byte-wise copies out of a
+// shared-memory staging image.  It writes exactly the same bytes to exactly the
+// same addresses as the per-byte stores it replaces and only changes the store
+// granularity: up to 3 unaligned head bytes and up to 3 tail bytes go out as
+// bytes, the aligned body goes out as uint32 stores (one store per 4 bytes
+// instead of four), the value assembled with __funnelshift_r so an arbitrary
+// source byte offset inside the stage word array is reproduced bit-for-bit.
+// Pure data movement: no arithmetic is reordered => bit-exact.
+// ---------------------------------------------------------------------------
+static __device__ __forceinline__ void crcCopyStagedBytes(uint8_t* __restrict__ dst,
+                                                          const uint32_t* stage,
+                                                          uint32_t            srcShift,
+                                                          uint32_t            len)
+{
+    if(0u == len)
+    {
+        return;
+    }
+
+    const uint32_t lane  = threadIdx.x;
+    const uint32_t nLane = blockDim.x;
+    const uint8_t* srcB  = reinterpret_cast<const uint8_t*>(stage);
+
+    uint32_t head = (4u - (static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dst)) & 3u)) & 3u;
+    if(head > len)
+    {
+        head = len;
+    }
+    const uint32_t nWord = (len - head) >> 2;
+    const uint32_t tail  = len - head - (nWord << 2);
+    const uint32_t s     = srcShift + head;
+    const uint32_t k0    = s >> 2;
+    const uint32_t sbits = 8u * (s & 3u);
+
+    for(uint32_t i = lane; i < head; i += nLane)
+    {
+        dst[i] = srcB[srcShift + i];
+    }
+
+    uint32_t* dstW = reinterpret_cast<uint32_t*>(dst + head);
+    if(0u == sbits)
+    {
+        for(uint32_t w = lane; w < nWord; w += nLane)
+        {
+            dstW[w] = stage[k0 + w];
+        }
+    }
+    else
+    {
+        for(uint32_t w = lane; w < nWord; w += nLane)
+        {
+            dstW[w] = __funnelshift_r(stage[k0 + w], stage[k0 + w + 1u], sbits);
+        }
+    }
+
+    for(uint32_t i = lane; i < tail; i += nLane)
+    {
+        dst[head + (nWord << 2) + i] = srcB[srcShift + head + (nWord << 2) + i];
+    }
+}
+
 
 // KERNEL copmputing CRC of Code Blocks and assembling the Transport Block
 __global__ void crcUplinkPuschCodeBlocksKernel(const __grid_constant__ puschRxCrcDecodeDescr_t desc)
@@ -70,6 +132,10 @@ __global__ void crcUplinkPuschCodeBlocksKernel(const __grid_constant__ puschRxCr
 
     // Shared memory for CRC xor-based reduction of partial results
     extern __shared__ uint32_t shmemBuf[];
+    // Staging image of the code-block words: the transport-block assembly is
+    // written from here by crcCopyStagedBytes() with aligned uint32 stores instead
+    // of four byte stores per word (bit-exact: store granularity only).
+    __shared__ uint32_t stage[MAX_WORDS_PER_CODE_BLOCK + 2];
 
     uint32_t crcPolyBitSize = (tbPrmsArray[ueIdx].K - tbPrmsArray[ueIdx].F) > (MAX_SMALL_A_BITS + SMALL_L_BITS) || tbPrmsArray[ueIdx].num_CBs > 1 ? LARGE_L_BITS : SMALL_L_BITS;
 
@@ -166,18 +232,18 @@ __global__ void crcUplinkPuschCodeBlocksKernel(const __grid_constant__ puschRxCr
 #endif
         }
 
-        // Transport Block assembly
+        // Transport Block assembly: stage the word.  Same guard as the byte
+        // stores this replaces, so nothing outside [0, codeBlockDataByteSize)
+        // is ever written.
         if((tid * 4) < codeBlockDataByteSize)
-            tb[codeBlockIdx * codeBlockDataByteSize + 4 * tid] = (uint8_t)inVal & 0xFF;
-        if((tid * 4 + 1) < codeBlockDataByteSize)
-            tb[codeBlockIdx * codeBlockDataByteSize + 4 * tid + 1] = (uint8_t)(inVal >> 8) & 0xFF;
-        if((tid * 4 + 2) < codeBlockDataByteSize)
-            tb[codeBlockIdx * codeBlockDataByteSize + 4 * tid + 2] = (uint8_t)(inVal >> 16) & 0xFF;
-        if((tid * 4 + 3) < codeBlockDataByteSize)
-            tb[codeBlockIdx * codeBlockDataByteSize + 4 * tid + 3] = (uint8_t)(inVal >> 24) & 0xFF;
+            stage[tid] = inVal;
 
         tid += blockDim.x;
     }
+
+    // Assembly pass: one uint32 store per 4 bytes instead of 4 byte stores.
+    __syncthreads();
+    crcCopyStagedBytes(tb + codeBlockIdx * codeBlockDataByteSize, stage, 0u, codeBlockDataByteSize);
 
     crc = xorReductionWarpShared<uint32_t>(crc, shmemBuf);
     // zero pad TB up to bytesize divsible by 4
@@ -503,7 +569,6 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
         }
         else
             byte = shmem_CB_input_bytes[i];
-        CB_output_bytes[i]          = byte;
         dataBytes[i + cbShiftBytes] = byte;
         //if(i < (((tbPrmsArray[TB_id]. F + 7)>> 3))) // number of filler bits may not be evenly divisible by 8; round up
         if(i < extra_padding)  // number of filler bits may not be evenly divisible by 8; round up
@@ -542,6 +607,12 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
         dataBytes[threadIdx.x] = 0x0;
     }
     __syncthreads();
+
+    // Code-block output copy: dataBytes[cbShiftBytes + i] holds exactly the byte
+    // previously stored to CB_output_bytes[i], so flushing the range with
+    // crcCopyStagedBytes() writes the same bytes at the same addresses with
+    // uint32 stores instead of one store per byte.
+    crcCopyStagedBytes(CB_output_bytes, reinterpret_cast<const uint32_t*>(dataBytes), cbShiftBytes, CB_data_byte_size);
 
     while(tid < size)
     {
