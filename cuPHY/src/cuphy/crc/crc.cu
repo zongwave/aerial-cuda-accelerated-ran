@@ -1982,8 +1982,6 @@ __global__ void crcDownlinkPdschTransportBlockKernel(const __grid_constant__ crc
                 }
             }
         }
-        crc = static_cast<int>(crc24aRingMul(state, G_CRC_24_A_P_LUT[G_CRC_24_A_P_LUT_SIZE - tbSize + segEnd]));
-    }
 
         // Store: one aligned 16B write of preparedWords[], or a scalar per-word write.
         if(fullOutputGroup && ((reinterpret_cast<uintptr_t>(segmentedOutputWords + startWordIdInTile) & (BYTES_PER_GRP - 1)) == 0)) {
