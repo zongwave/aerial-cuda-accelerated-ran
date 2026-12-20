@@ -3448,6 +3448,222 @@ __device__ void ch_eq_soft_demapper(const int                                   
 }
 #endif // #if (EQ_SOFT_DEMAP_USE_TEX == 0)
 
+
+//////////////////////////////////////////////////////////////////////
+// ==== S2 v4e: 软解调 -> de_rate_matching 融合尾段（逐位等价判据见 HANDOFF 1z(24)(25)(26)）====
+#include "rate_matching.hpp"
+#include "derate_matching_modulo.hpp"
+#include "descrambling.cuh"
+
+// pusch_rx 确认全配置满足融合谓词后指向 deRM 的 per-slot 设备描述子；为空 => 完全走原路径。
+__device__ const puschRxRateMatchDescr* g_rmFuseDesc = nullptr;
+// 影子对拍专用（交付档永远为空）：非空 => 基线路径照写 + 额外散射写影子
+__device__ char* g_rmFuseShadow = nullptr;
+
+extern "C" int cuphySetRmFuseDesc(const void* dRmDescr)
+{
+    const puschRxRateMatchDescr* p = static_cast<const puschRxRateMatchDescr*>(dRmDescr);
+    return (cudaMemcpyToSymbol(g_rmFuseDesc, &p, sizeof(p)) == cudaSuccess) ? 0 : -1;
+}
+
+
+// ==== S2 v5：desc 偏移反推（根因 #8 的正解）====================================================
+#define S2_RM_DELTA_OFF (0x7FFFFFFFFFFFFFFFLL)
+__device__ long long g_s2RmDelta = S2_RM_DELTA_OFF;   // 融合开 = (char*)rmDesc - (char*)frontEndDesc；关 = 哨兵
+extern "C" int cuphySetRmFuseDelta(long long d)
+{
+    return (cudaMemcpyToSymbol(g_s2RmDelta, &d, sizeof(d)) == cudaSuccess) ? 0 : -1;
+}
+extern "C" int cuphyGetRmFuseDelta(long long* host)
+{
+    if(host != nullptr) { (void)cudaMemcpyFromSymbol(host, g_s2RmDelta, sizeof(long long)); }
+    return 0;
+}
+// dynDescr 是按值传进核的（graph node 逐 slot 烘焙）=> 由它反推的 rmDesc 天然与本 slot 的 deRM 同源
+__device__ __forceinline__ const puschRxRateMatchDescr* s2RmDescFromDyn(const puschRxChEqSoftDemapDynDescr_t& dynDescr)
+{
+    const long long dl = g_s2RmDelta;
+    if(dl == S2_RM_DELTA_OFF) { return nullptr; }
+    return reinterpret_cast<const puschRxRateMatchDescr*>(reinterpret_cast<const char*>(dynDescr.pDrvdUeGrpPrms) + dl);
+}
+
+
+// ==== S2 v10：层折叠几何 + smem 位平面转置 + 16B 合并写 =====================================
+extern "C" char* getenv(const char*);   // 不 include <cstdlib>：此处已在 namespace channel_eq 内
+#define S2_TONES_PER_BLK (2 * CUPHY_N_TONES_PER_PRB)          // 折叠后一个 block 的 x 线程数（两层同持）
+typedef __half S2Tile[8][OFDM_SYMBOLS_PER_SLOT][S2_TONES_PER_BLK];
+
+__device__ int g_s2Fold = 0;
+extern "C" int cuphySetRmFold(int on)
+{
+    return (cudaMemcpyToSymbol(g_s2Fold, &on, sizeof(on)) == cudaSuccess) ? 0 : -1;
+}
+static int s2FoldHostOn()
+{
+    static int s2f = -1;
+    if(s2f < 0)
+    {
+        const char* e = getenv("S2_FOLD");
+        s2f = ((e != nullptr) && (e[0] == '1')) ? 1 : (((e != nullptr) && (e[0] == '2')) ? 2 : 0);
+        if(s2f != 0)
+        {
+            if(cudaMemcpyToSymbol(g_s2Fold, &s2f, sizeof(s2f)) != cudaSuccess) { s2f = 0; }
+            // fold=2 时主机侧几何要折叠、核内不走 tile：几何判定用 !=0，tile 判定用 ==1（见 s2UseTile）
+        }
+    }
+    return s2f;
+}
+
+struct S2CbMap
+{
+    const PerTbParams* tb;
+    __half*   row;
+    uint32_t  rAbs, start, E, EoverQm, Kd;
+    bool      ok;
+};
+__device__ __forceinline__ S2CbMap s2MapTid(const puschRxRateMatchDescr* __restrict__ D, uint32_t ueIdx, uint32_t tid0)
+{
+    S2CbMap m;
+    const PerTbParams& tb = D->tbPrmsArray[ueIdx];
+    const uint32_t Nl = tb.Nl, Qm = tb.Qm, C = tb.num_CBs, Zc = tb.Zc, enc = tb.encodedSize;
+    const uint32_t q1 = enc / (Nl * Qm), q = q1 / C;
+    const uint32_t nLow = C - (q1 - q * C);
+    const uint32_t El = Nl * Qm * q;
+    const uint32_t Eh = El + Nl * Qm * (((uint64_t)q * Nl * Qm * C) < enc ? 1u : 0u);
+    uint32_t rAbs, E, start;
+    if(tid0 < nLow * El) { rAbs = tid0 / El;                      E = El; start = rAbs * El; }
+    else                 { rAbs = nLow + (tid0 - nLow * El) / Eh; E = Eh; start = nLow * El + (rAbs - nLow) * Eh; }
+    const uint32_t tid_r = tid0 - start;
+    m.tb      = &tb;
+    m.rAbs    = rAbs;
+    m.E       = E;
+    m.start   = start;
+    m.EoverQm = E / Qm;
+    m.Kd      = tb.K - 2u * Zc - tb.F;
+    m.ok      = (rAbs < C) && (rAbs >= tb.firstCodeBlockIndex) && (tid_r < E);
+    m.row     = m.ok ? (static_cast<__half*>(D->out[ueIdx]) + (size_t)rAbs * tb.Ncb_padded + 2u * Zc) : nullptr;
+    return m;
+}
+__device__ __forceinline__ uint32_t s2OutIdx(const S2CbMap& m, uint32_t k, uint32_t tid0)
+{
+    const uint32_t tid_r = tid0 - m.start;
+    const uint32_t inIdx = k * m.EoverQm + tid_r / (m.tb->Qm);
+    return (uint32_t)derate_match_fast_calc_modulo((int)inIdx, (int)m.Kd, (int)m.tb->F, (int)m.tb->k0, (int)m.tb->Ncb);
+}
+
+__device__ __forceinline__ void rmFuseStage(const puschRxRateMatchDescr* __restrict__ D,
+                                            uint32_t ueIdx, uint32_t tid0, uint4 u,
+                                            S2Tile tile, uint32_t sym, uint32_t pos)
+{
+    const S2CbMap m = s2MapTid(D, ueIdx, tid0);
+    if(!m.ok) return;   // 诊断符号 g_s2Scat* 声明在本函数之后，折叠档不再写它（标量交付档保留）
+    const __half hi = __float2half(LLR_MAX_ABS_VALUE), lo = __float2half(-LLR_MAX_ABS_VALUE);
+    const uint32_t wsc = D->descramblingOn ? descrambling::gold32n(m.tb->cinit, tid0) : 0u;
+    const uint32_t w[4] = {u.x, u.y, u.z, u.w};
+    #pragma unroll
+    for(uint32_t k = 0; k < 8u; k++)
+    {
+        uint32_t bits = (k & 1u) ? (w[k >> 1] >> 16) : (w[k >> 1] & 0xFFFFu);
+        bits ^= ((wsc >> k) & 1u) << 15;
+        __half d; memcpy(&d, &bits, sizeof(bits));
+        tile[k][sym][pos] = __hmax(__hmin(d, hi), lo);
+    }
+}
+
+__device__ __forceinline__ void rmFuseWriteTile(const puschRxRateMatchDescr* __restrict__ D,
+                                                const cuphyPuschRxUeGrpPrms_t& P,
+                                                S2Tile tile, uint32_t prbIdx, uint32_t nDataSym)
+{
+    const uint32_t ND   = (nDataSym < OFDM_SYMBOLS_PER_SLOT) ? nDataSym : OFDM_SYMBOLS_PER_SLOT;
+    const uint32_t lin  = threadIdx.y * (uint32_t)S2_TONES_PER_BLK + threadIdx.x;
+    const uint32_t perK = ND * 3u;
+    const uint32_t k    = lin / perK;
+    const uint32_t rem  = lin - k * perK;
+    const uint32_t sym  = rem / 3u;
+    const uint32_t c    = rem - sym * 3u;
+    if((k >= 8u) || (sym >= ND)) return;
+    const uint32_t ue0 = P.ueIdxs[P.ueGrpLayerToUeIdx[0]];
+    const uint32_t ue1 = P.ueIdxs[P.ueGrpLayerToUeIdx[1]];
+    const uint32_t NF  = (uint32_t)P.nPrb * CUPHY_N_TONES_PER_PRB;
+    const uint32_t j0  = 2u * (prbIdx * CUPHY_N_TONES_PER_PRB + NF * sym) + 8u * c;
+    const uint32_t t0  = 8u * j0;
+    const uint32_t t7  = t0 + 56u;
+    const __half* src  = &tile[k][sym][8u * c];
+    const S2CbMap m0   = s2MapTid(D, ue0, t0);
+    if((ue0 == ue1) && m0.ok && (m0.tb->Nl == 2u) && (m0.tb->Qm == 8u))
+    {
+        const S2CbMap m7 = s2MapTid(D, ue0, t7);
+        if(m7.ok && (m7.rAbs == m0.rAbs) && (m7.start == m0.start))
+        {
+            const uint32_t o0 = s2OutIdx(m0, k, t0);
+            bool s2Seq = true;                       // 逐条核连续（不依赖"端点相等=>中间连续"的推断）
+            #pragma unroll
+            for(uint32_t i = 1u; i < 8u; i++)
+            {
+                s2Seq = s2Seq && (s2OutIdx(m0, k, t0 + 8u * i) == (o0 + i));
+            }
+            __half* dst       = m0.row + o0;
+            if(s2Seq && ((reinterpret_cast<size_t>(dst) & 15u) == 0u))
+            {
+                *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
+                return;
+            }
+        }
+    }
+    #pragma unroll
+    for(uint32_t i = 0; i < 8u; i++)
+    {
+        const uint32_t tt = t0 + 8u * i;
+        const S2CbMap  mi = s2MapTid(D, ue0, tt);
+        if(mi.ok) { mi.row[s2OutIdx(mi, k, tt)] = src[i]; }
+    }
+}
+
+// ==== S2 诊断（交付档也带，只 1/256 线程写，代价可忽略）====
+__device__ int         g_s2ScatRan  = 0;      // 散射分支真的执行过吗
+__device__ void*       g_s2ScatRow  = nullptr;// 散射实际写的地址
+__device__ void*       g_s2ScatDesc = nullptr;// 散射实际用的 desc
+extern "C" int cuphyGetRmScatDbg(int* ran, void** row, void** desc)
+{
+    if(ran  != nullptr) { (void)cudaMemcpyFromSymbol(ran,  g_s2ScatRan,  sizeof(int)); }
+    if(row  != nullptr) { (void)cudaMemcpyFromSymbol(row,  g_s2ScatRow,  sizeof(void*)); }
+    if(desc != nullptr) { (void)cudaMemcpyFromSymbol(desc, g_s2ScatDesc, sizeof(void*)); }
+    return 0;
+}
+
+// 一个 RE（Qm=8 个 LLR）的 RM 尾段：定位 CB -> derate 散射 -> 扰码 -> clamp -> 写 deRM 输出。
+__device__ __forceinline__ void rmFuseScatter(const puschRxRateMatchDescr* __restrict__ D,
+                                              uint32_t ueIdx, uint32_t tid0, uint4 u)
+{
+    const S2CbMap sm = s2MapTid(D, ueIdx, tid0);
+    if(!sm.ok) return;
+    const PerTbParams& tb = *sm.tb;
+    const uint32_t Qm = tb.Qm;
+    const uint32_t tid_r = tid0 - sm.start;
+    const uint32_t jIdx = tid_r / Qm, EoverQm = sm.EoverQm;
+    const uint32_t Kd = sm.Kd;
+    const uint32_t wsc = D->descramblingOn ? descrambling::gold32n(tb.cinit, tid0) : 0u;
+    __half* row = sm.row;
+    if(threadIdx.x == 0u)
+    {
+        g_s2ScatRan  = 1;
+        g_s2ScatRow  = reinterpret_cast<void*>(row);
+        g_s2ScatDesc = const_cast<void*>(reinterpret_cast<const void*>(D));
+    }
+    const __half hi = __float2half(LLR_MAX_ABS_VALUE), lo = __float2half(-LLR_MAX_ABS_VALUE);
+    const uint32_t w[4] = {u.x, u.y, u.z, u.w};
+    #pragma unroll
+    for(uint32_t k = 0; k < 8u; k++) {
+        const uint32_t inIdx  = k * EoverQm + jIdx;
+        const uint32_t outIdx = (uint32_t)derate_match_fast_calc_modulo((int)inIdx, (int)Kd, (int)tb.F, (int)tb.k0, (int)tb.Ncb);
+        uint32_t bits = (k & 1u) ? (w[k >> 1] >> 16) : (w[k >> 1] & 0xFFFFu);
+        bits ^= ((wsc >> k) & 1u) << 15;
+        __half d; memcpy(&d, &bits, sizeof(bits));
+        d = __hmax(__hmin(d, hi), lo);
+        row[outIdx] = d;
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////
 // ch_eq_simplified_soft_demapper()
 template <typename TStorageOut,
@@ -3584,7 +3800,9 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
                          const cuphyPuschRxUeGrpPrms_t& drvdUeGrpPrms,
                          bool (&smem_is_dmrs_symbol)[OFDM_SYMBOLS_PER_SLOT],
                          int (&smem_llr_addr_offset)[OFDM_SYMBOLS_PER_SLOT],
-                         typename complex_from_scalar<TCompute>::type (&sC)[N_BS_ANTS][N_MAX_DMRS_SYMS][CUPHY_N_TONES_PER_PRB + 1])
+                         typename complex_from_scalar<TCompute>::type (&sC)[N_BS_ANTS][N_MAX_DMRS_SYMS][2 * (CUPHY_N_TONES_PER_PRB + 1)],
+                         S2Tile s2Tile,
+                         const puschRxRateMatchDescr* pS2RmDesc)
 {
     // Early exit check
     // The grid is sized to process the max # of PRBs in a given heterogenous config. Exit if the PRB to be
@@ -3594,7 +3812,8 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
     const uint16_t nPrb = drvdUeGrpPrms.nPrb;
     if(PRB_IDX >= nPrb) return;
     const uint32_t N_LAYERS = drvdUeGrpPrms.nLayers;
-    const uint32_t layerIdx = blockIdx.y;
+    const bool     s2FoldGeo = (g_s2Fold != 0);
+    const uint32_t layerIdx  = s2FoldGeo ? ((threadIdx.x < CUPHY_N_TONES_PER_PRB) ? 0u : 1u) : blockIdx.y;
     if (layerIdx >= N_LAYERS) return;
 
     uint16_t nDataSym = drvdUeGrpPrms.nDataSym;
@@ -3681,8 +3900,22 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
 
     //--------------------------------------------------------------------------------------------------------
 
-    const uint32_t FREQ_IDX = threadIdx.x;
+    const uint32_t FREQ_IDX = s2FoldGeo ? ((threadIdx.x < CUPHY_N_TONES_PER_PRB) ? threadIdx.x
+                                                                                 : threadIdx.x - CUPHY_N_TONES_PER_PRB)
+                                        : threadIdx.x;
     const uint32_t DATA_SYMB_ABS_IDX = threadIdx.y;
+    const uint32_t s2Sck = FREQ_IDX + (uint32_t)(s2FoldGeo ? (CUPHY_N_TONES_PER_PRB + 1) * layerIdx : 0u);
+    const uint32_t s2NF = (uint32_t)nPrb * CUPHY_N_TONES_PER_PRB;
+    const bool s2UseTile = (pS2RmDesc != nullptr) && s2FoldGeo && (N_LAYERS == 2u) && (blockDim.x == S2_TONES_PER_BLK)
+                        && (nDmrsCdmGrpsNoData == 0) && (blockDim.y == nDataSym) && (nDataSym <= OFDM_SYMBOLS_PER_SLOT)
+                        && (drvdUeGrpPrms.tInfoLLR.strides[1] == 8)
+                        && (drvdUeGrpPrms.tInfoLLR.strides[2] == 8 * (int)N_LAYERS)
+                        && (drvdUeGrpPrms.tInfoLLR.strides[3] == 8 * (int)N_LAYERS * (int)s2NF)
+                        && (drvdUeGrpPrms.ueIdxs[drvdUeGrpPrms.ueGrpLayerToUeIdx[0]]
+                            == drvdUeGrpPrms.ueIdxs[drvdUeGrpPrms.ueGrpLayerToUeIdx[1]])
+                        && (g_s2Fold == 1)
+                        && (SYMBOL_BITMASK != CUPHY_PUSCH_RX_SOFT_DEMAPPER_EARLY_HARQ_SYMBOL_BITMASK)
+                        && (SYMBOL_BITMASK != CUPHY_PUSCH_RX_SOFT_DEMAPPER_EARLY_HARQ_SYMBOL_BITMASK_MMIMO_EXTRA_DMRS);
 
     if (DATA_SYMB_ABS_IDX >= nDataSym) return;
 
@@ -3750,7 +3983,7 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
             #pragma unroll
             for (int ant = 0; ant < (int)N_BS_ANTS; ++ant)
             {
-                sC[ant][dIdx][FREQ_IDX] = type_convert<TComplexCompute>(tCoef.addr[coefOff]);
+                sC[ant][dIdx][s2Sck] = type_convert<TComplexCompute>(tCoef.addr[coefOff]);
                 coefOff += strideAnt;
             }
         }
@@ -3765,7 +3998,7 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
             const int rxStride = tDataRxStrides.z;
             #pragma unroll
             for (int ant = 0; ant < N_BS_ANTS; ant++) {
-                C_reg[ant] = (sC[ant][dmrsIdx - 1][FREQ_IDX] * alpha1 + sC[ant][dmrsIdx][FREQ_IDX] * alpha2);
+                C_reg[ant] = (sC[ant][dmrsIdx - 1][s2Sck] * alpha1 + sC[ant][dmrsIdx][s2Sck] * alpha2);
                 Y_reg[ant] = tDataRx.addr[rxOffset + ant * rxStride];
             }
 
@@ -3780,7 +4013,7 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
             TComplexCompute Ynext;
 
             // prefetch; Each thread uses its own dmrsIdx
-            Cnext = (sC[0][dmrsIdx - 1][FREQ_IDX] * alpha1 + sC[0][dmrsIdx][FREQ_IDX] * alpha2);
+            Cnext = (sC[0][dmrsIdx - 1][s2Sck] * alpha1 + sC[0][dmrsIdx][s2Sck] * alpha2);
             const int rxOffset = GMEM_ABS_RD_FREQ_IDX * tDataRxStrides.x + symIdx * tDataRxStrides.y;
             Ynext = type_convert<TComplexCompute>(tDataRx.addr[rxOffset]);
 
@@ -3788,7 +4021,7 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
             for (int ant = 0; ant + 1 < (int)N_BS_ANTS; ant++) {
                 softEst = cuCma(Cnext, Ynext, softEst);
                 // prefetch next
-                Cnext = (sC[ant + 1][dmrsIdx - 1][FREQ_IDX] * alpha1 + sC[ant + 1][dmrsIdx][FREQ_IDX] * alpha2);
+                Cnext = (sC[ant + 1][dmrsIdx - 1][s2Sck] * alpha1 + sC[ant + 1][dmrsIdx][s2Sck] * alpha2);
                 Ynext = type_convert<TComplexCompute>(tDataRx.addr[rxOffset + (ant + 1) * tDataRxStrides.z]);
             }
             // tail
@@ -3826,13 +4059,13 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
                 #pragma unroll 1
                 for (int ant = 0; ant < N_BS_ANTS; ant++) {
                     const int32_t coefOff = tCoef.offset(ant, FREQ_IDX, layerIdx, PRB_IDX);
-                    sC[ant][0][FREQ_IDX] = type_convert<TComplexCompute>(tCoef.addr[coefOff]);
+                    sC[ant][0][s2Sck] = type_convert<TComplexCompute>(tCoef.addr[coefOff]);
                 }
             }
             __syncthreads();
 
             // prefetch
-            TComplexCompute Cnext = sC[0][0][FREQ_IDX];
+            TComplexCompute Cnext = sC[0][0][s2Sck];
             const int rxOffset = GMEM_ABS_RD_FREQ_IDX * tDataRxStrides.x + symIdx * tDataRxStrides.y;
             TComplexCompute Ynext = type_convert<TComplexCompute>(tDataRx.addr[rxOffset]);
 
@@ -3840,7 +4073,7 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
             for (int ant = 0; ant + 1 < (int)N_BS_ANTS; ant++) {
                 softEst = cuCma(Cnext, Ynext, softEst);
                 // prefetch next
-                Cnext = sC[ant + 1][0][FREQ_IDX];
+                Cnext = sC[ant + 1][0][s2Sck];
                 Ynext = type_convert<TComplexCompute>(tDataRx.addr[rxOffset + (ant + 1) * tDataRxStrides.z]);
             }
             // tail
@@ -3898,11 +4131,81 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
         }
 
 #if(EQ_SOFT_DEMAP_USE_TEX == 2)
-        ch_eq_simplified_soft_demapper<TStorageOut, TCompute>(0,        // PER_LAYER_THRD_IDX
+        if constexpr (sizeof(TStorageOut) == 2)
+        {
+            if(g_rmFuseShadow != nullptr)
+            {
+ch_eq_simplified_soft_demapper<TStorageOut, TCompute>(0,        // PER_LAYER_THRD_IDX
                                                               pamBitLen,                 // nPamBits
                                                               reeDiagInv,                // noiseInv
                                                               softEst,                   // softEst
                                                               LLRdst);                   // LLR_output address
+
+                typedef soft_demapper::soft_demapper_simplified<TCompute, TStorageOut> s2_demapper_t;
+                typedef soft_demapper::LLR_group<TStorageOut, 8>                       s2_llr_group_t;
+                s2_llr_group_t grpS2;
+                grpS2.ui32_4 = {0,0,0,0};
+                if(pamBitLen==0)
+                {
+                    s2_demapper_t::symbol_to_LLR_group(grpS2, softEst, reeDiagInv * 2.0f, 1);
+                }
+                else
+                {
+                    s2_demapper_t::symbol_to_LLR_group(grpS2, softEst, reeDiagInv * 2.0f, pamBitLen * 2);
+                }
+                const uint32_t rmTid0 = (uint32_t)tLlr.offset(0, layerIdx, GMEM_ABS_WR_FREQ_IDX, DATA_SYMB_ABS_IDX);
+                if(s2UseTile)
+                {
+                    rmFuseStage(g_rmFuseDesc, drvdUeGrpPrms.ueIdxs[pUeGrpLayerToUeIdx[layerIdx]], rmTid0, grpS2.ui32_4,
+                                s2Tile, DATA_SYMB_ABS_IDX, 2u * FREQ_IDX + layerIdx);
+                }
+                else
+                {
+                    rmFuseScatter(g_rmFuseDesc, drvdUeGrpPrms.ueIdxs[pUeGrpLayerToUeIdx[layerIdx]], rmTid0, grpS2.ui32_4);
+                }
+            }
+            else if(pS2RmDesc != nullptr)
+            {
+                typedef soft_demapper::soft_demapper_simplified<TCompute, TStorageOut> s2_demapper_t;
+                typedef soft_demapper::LLR_group<TStorageOut, 8>                       s2_llr_group_t;
+                s2_llr_group_t grpS2;
+                grpS2.ui32_4 = {0,0,0,0};
+                if(pamBitLen==0)
+                {
+                    s2_demapper_t::symbol_to_LLR_group(grpS2, softEst, reeDiagInv * 2.0f, 1);
+                }
+                else
+                {
+                    s2_demapper_t::symbol_to_LLR_group(grpS2, softEst, reeDiagInv * 2.0f, pamBitLen * 2);
+                }
+                const uint32_t rmTid0 = (uint32_t)tLlr.offset(0, layerIdx, GMEM_ABS_WR_FREQ_IDX, DATA_SYMB_ABS_IDX);
+                if(s2UseTile)
+                {
+                    rmFuseStage(pS2RmDesc, drvdUeGrpPrms.ueIdxs[pUeGrpLayerToUeIdx[layerIdx]], rmTid0, grpS2.ui32_4,
+                                s2Tile, DATA_SYMB_ABS_IDX, 2u * FREQ_IDX + layerIdx);
+                }
+                else
+                {
+                    rmFuseScatter(pS2RmDesc, drvdUeGrpPrms.ueIdxs[pUeGrpLayerToUeIdx[layerIdx]], rmTid0, grpS2.ui32_4);
+                }
+            }
+            else
+            {
+ch_eq_simplified_soft_demapper<TStorageOut, TCompute>(0,        // PER_LAYER_THRD_IDX
+                                                              pamBitLen,                 // nPamBits
+                                                              reeDiagInv,                // noiseInv
+                                                              softEst,                   // softEst
+                                                              LLRdst);                   // LLR_output address
+            }
+        }
+        else
+        {
+ch_eq_simplified_soft_demapper<TStorageOut, TCompute>(0,        // PER_LAYER_THRD_IDX
+                                                              pamBitLen,                 // nPamBits
+                                                              reeDiagInv,                // noiseInv
+                                                              softEst,                   // softEst
+                                                              LLRdst);                   // LLR_output address
+        }
 
         if(write_flag)
         {
@@ -3940,6 +4243,13 @@ eqMmseSoftDemapKernel_v4(const puschRxChEqStatDescr_t *pStatDescr,
     {
         tensor_ref<TComplexCompute>         tDataEqDft  (drvdUeGrpPrms.tInfoDataEqDft.pAddr      , drvdUeGrpPrms.tInfoDataEqDft.strides); // (NF*ND)
         tDataEqDft(GMEM_ABS_WR_FREQ_IDX + DATA_SYMB_ABS_IDX*nPrb*CUPHY_N_TONES_PER_PRB) = softEst;
+    }
+
+    // ==== S2 v10：位平面转置后的 16B 合并写（barrier 由 blockDim.y==nDataSym 保证全员可达）====
+    if(s2UseTile)
+    {
+        __syncthreads();
+        rmFuseWriteTile(pS2RmDesc, drvdUeGrpPrms, s2Tile, PRB_IDX, nDataSym);
     }
 
     // FixMe update comments related to enableDebugEqOutput
@@ -5039,7 +5349,7 @@ template <typename TStorageIn,
           uint32_t N_BS_ANTS,            // # of BS antenna (# of cols of C matrix)
           uint16_t SYMBOL_BITMASK,
           bool enableDebugEqOutput>
-__launch_bounds__(CUPHY_N_TONES_PER_PRB * OFDM_SYMBOLS_PER_SLOT)
+__launch_bounds__(CUPHY_N_TONES_PER_PRB * OFDM_SYMBOLS_PER_SLOT * 2)
 __global__ void
 eqMmseSoftDemapKernel(puschRxChEqStatDescr_t *pStatDescr, const __grid_constant__ puschRxChEqSoftDemapDynDescr_t dynDescr)
 {
@@ -5053,8 +5363,11 @@ eqMmseSoftDemapKernel(puschRxChEqStatDescr_t *pStatDescr, const __grid_constant_
     using TComplexCompute = typename complex_from_scalar<TCompute>::type;
     __shared__ bool smem_is_dmrs_symbol[OFDM_SYMBOLS_PER_SLOT];
     __shared__ int  smem_llr_addr_offset[OFDM_SYMBOLS_PER_SLOT];
-    __shared__ __align__(16) TComplexCompute sC[N_BS_ANTS][N_MAX_DMRS_SYMS][CUPHY_N_TONES_PER_PRB + 1];
+    __shared__ __align__(16) TComplexCompute sC[N_BS_ANTS][N_MAX_DMRS_SYMS][2 * (CUPHY_N_TONES_PER_PRB + 1)];
+    __shared__ __align__(16) __half sS2H[8][OFDM_SYMBOLS_PER_SLOT][S2_TONES_PER_BLK];
     const bool enableTfPrcd = (0 != drvdUeGrpPrms.enableTfPrcd);
+    // S2 v5：融合用的 deRM desc（哨兵 => nullptr => 完全走原路径）
+    const puschRxRateMatchDescr* const pS2RmDesc = s2RmDescFromDyn(dynDescr);
 
     #define CALL_SOFT_DEMAP_V4(ENABLE_TF_PRCD, ENABLE_TDI, ENABLE_CFO_CORRECTION) \
         do { \
@@ -5065,7 +5378,7 @@ eqMmseSoftDemapKernel(puschRxChEqStatDescr_t *pStatDescr, const __grid_constant_
                 N_BS_ANTS, \
                 SYMBOL_BITMASK, \
                 enableDebugEqOutput, \
-                ENABLE_TF_PRCD, ENABLE_TDI, ENABLE_CFO_CORRECTION>(pStatDescr, drvdUeGrpPrms, smem_is_dmrs_symbol, smem_llr_addr_offset, sC); \
+                ENABLE_TF_PRCD, ENABLE_TDI, ENABLE_CFO_CORRECTION>(pStatDescr, drvdUeGrpPrms, smem_is_dmrs_symbol, smem_llr_addr_offset, sC, sS2H, pS2RmDesc); \
         } while (0);
 
     if constexpr ((SYMBOL_BITMASK==CUPHY_PUSCH_RX_SOFT_DEMAPPER_EARLY_HARQ_SYMBOL_BITMASK) || (SYMBOL_BITMASK==CUPHY_PUSCH_RX_SOFT_DEMAPPER_EARLY_HARQ_SYMBOL_BITMASK_MMIMO_EXTRA_DMRS))
@@ -5438,8 +5751,16 @@ void puschRxChEq::softDemapKernelLaunchGeo(uint8_t  Nd,
 {
     if(openRanFunctionalSplitOption!=PUSCH_7_2_E)
     {
-        gridDim = dim3(nPrb, nLayers, nUeGrps);
-        blockDim = dim3(CUPHY_N_TONES_PER_PRB, Nd);
+        if((s2FoldHostOn() != 0) && (nLayers == 2))
+        {
+            gridDim  = dim3(nPrb, 1, nUeGrps);
+            blockDim = dim3(S2_TONES_PER_BLK, Nd);
+        }
+        else
+        {
+            gridDim = dim3(nPrb, nLayers, nUeGrps);
+            blockDim = dim3(CUPHY_N_TONES_PER_PRB, Nd);
+        }
     }
     else
     {
