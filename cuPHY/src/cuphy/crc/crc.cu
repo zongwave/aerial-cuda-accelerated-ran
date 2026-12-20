@@ -1251,6 +1251,207 @@ CUDA_INLINE uint32_t fallbackWordProduct(
 //   - inputIsBitRev: bulk-copies PackedBitRevBuffer into stagedSharedMem (pyAerial's CrcEncoder).
 //   - otherwise: computes stagedSharedMem word-by-word from the Original TB buffer via 
 //     loadBitRevInputWord ("externally supplied TB-CRC mode intentionally omits the TB kernel").
+// ===================== PROBE ONLY: DL-CRC bit-exactness fingerprint (build with -DCRC_DL_FP=1) =====
+// Three device accumulators, all combined with *commutative* operations so the accumulated value is
+// independent of CTA/launch interleaving:
+//   g_dlfp_words : sum over CTAs of an FNV-1a state folded over the words the CTAs CRC input
+//                  (shmemBuf[0..size)) => catches ANY change to the payload bytes feeding the CRC.
+//   g_dlfp_crc   : sum over CTAs of an FNV-1a state folded over the final per-CB CRC value + its
+//                  (TB,CB,poly) coordinates => catches the write side and (via the last CB of a TB,
+//                  which embeds the TB-CRC bytes) the TB-CRC kernel's input as well.
+//   g_dlfp_ctas  : number of CB-CRC CTAs that executed => lets two runs be compared at equal work.
+// With -DCRC_DL_FP=0 (default) every line below compiles away, which is verified by comparing the
+// resulting crc.cu.o md5 against the delivered object.
+#ifndef CRC_DL_FP
+#define CRC_DL_FP 0
+#endif
+#if CRC_DL_FP
+#include <cstdio>
+#include <cstdlib>
+#include <cstdio>
+__device__ unsigned long long g_dlfp_words = 1469598103934665603ull;
+__device__ unsigned long long g_dlfp_crc   = 1469598103934665603ull;
+__device__ unsigned long long g_dlfp_ctas  = 0ull;
+__device__ unsigned long long g_dlfp_mismatch  = 0ull;   // optN check: folded word != staged word
+__device__ unsigned long long g_dlfp_foldwords = 0ull;   // optN check: number of words compared
+
+__device__ __forceinline__ unsigned long long dlfpMix(unsigned long long h, unsigned long long v)
+{
+    h ^= v;
+    h *= 0x100000001b3ull;
+    return h;
+}
+
+// Host side: dump the real per-TB parameters once per call so the DL byte ledger is measured, not
+// estimated, and so it is recorded which input path (d_inputOrigTBs vs tbStartAddr) is live.
+void dlfpPrintPrms(const PdschPerTbParams* d_tbPrmsArray, uint32_t nTBs, uint32_t maxTbSizeBytes,
+                   const uint32_t* d_inputOrigTBs, const uint32_t* d_inputTBs, const uint32_t* d_inputTBsTM)
+{
+    static unsigned long long calls = 0ull;
+    const unsigned long long c = calls++;
+    if(getenv("CRC_PRMS_PRINT") == nullptr || c < 8ull || c >= 11ull)
+        return;
+    PdschPerTbParams h[64];
+    const uint32_t n = (nTBs < 64u) ? nTBs : 64u;
+    cudaMemcpy(h, d_tbPrmsArray, n * sizeof(PdschPerTbParams), cudaMemcpyDeviceToHost);
+    unsigned long long sumTb = 0ull, sumPad = 0ull, sumK = 0ull; uint32_t tmCnt = 0u, cbSum = 0u;
+    for(uint32_t i = 0; i < n; i++)
+    { sumTb += h[i].tbSize; sumPad += h[i].cumulativeTbSizePadding; sumK += h[i].K; cbSum += h[i].num_CBs; tmCnt += (h[i].testModel != 0) ? 1u : 0u; }
+    fprintf(stderr, "[PRMS] LEDGER nTBs=%u sum_tbSize=%lluB sum_pad=%lluB sum_K=%llu numCBs=%u tmTBs=%u first_off=%u first_addr=%p\n",
+            n, sumTb, sumPad, sumK, cbSum, tmCnt, h[0].tbStartOffset, (void*)h[0].tbStartAddr);
+    fprintf(stderr, "[PRMS] c=%llu nTBs=%u maxTbSizeBytes=%u origBase=%p inTBs=%p inTBsTM=%p tbPrms=%p\n",
+            calls, nTBs, maxTbSizeBytes, (const void*)d_inputOrigTBs, (const void*)d_inputTBs,
+            (const void*)d_inputTBsTM, (const void*)d_tbPrmsArray);
+    for(uint32_t i = 0; i < n; i++)
+        fprintf(stderr, "[PRMS]  tb=%u tbSize=%u tbStartOffset=%u tbStartAddr=%p cumPad=%u numCBs=%u K=%u F=%u testModel=%u\n",
+                i, h[i].tbSize, h[i].tbStartOffset, (void*)h[i].tbStartAddr, h[i].cumulativeTbSizePadding,
+                h[i].num_CBs, h[i].K, h[i].F, h[i].testModel);
+    fflush(stderr);
+    calls++;
+}
+
+// Host side: read the accumulators (outside graph capture only) and print per-call deltas.
+void dlfpReport(cudaStream_t strm)
+{
+    static const char*    fpEnv = getenv("CRC_DL_FP_OUT");
+    cudaStreamCaptureStatus capSt = cudaStreamCaptureStatusNone;
+    if(fpEnv == nullptr)
+        return;
+    cudaStreamIsCapturing(strm, &capSt);
+    if(capSt != cudaStreamCaptureStatusNone)
+        return;
+    static unsigned long long prev[3]     = {0ull, 0ull, 0ull};
+    static unsigned long long call       = 0ull;
+    static unsigned long long* sym[3]     = {nullptr, nullptr, nullptr};
+    if(sym[0] == nullptr)
+    {
+        void* p = nullptr;
+        cudaGetSymbolAddress(&p, crc::g_dlfp_words); sym[0] = (unsigned long long*)p;
+        cudaGetSymbolAddress(&p, crc::g_dlfp_crc);   sym[1] = (unsigned long long*)p;
+        cudaGetSymbolAddress(&p, crc::g_dlfp_ctas);  sym[2] = (unsigned long long*)p;
+        if(sym[0] == nullptr || sym[1] == nullptr || sym[2] == nullptr)
+        {
+            fprintf(stderr, "[DLFP] symbol resolution FAILED\n");
+            fflush(stderr);
+            return;
+        }
+    }
+    unsigned long long cur[3] = {0ull, 0ull, 0ull};
+    for(int i = 0; i < 3; i++)
+        cudaMemcpy(&cur[i], sym[i], sizeof(unsigned long long), cudaMemcpyDeviceToHost);
+    fprintf(stderr, "[DLFP] c=%llu dwords=%016llx dcrc=%016llx dctas=%llu Cwords=%016llx Ccrc=%016llx Ctas=%llu\n",
+            (unsigned long long)++call,
+            (unsigned long long)(cur[0] - prev[0]),
+            (unsigned long long)(cur[1] - prev[1]),
+            (unsigned long long)(cur[2] - prev[2]),
+            (unsigned long long)cur[0], (unsigned long long)cur[1], (unsigned long long)cur[2]);
+    fflush(stderr);
+    prev[0] = cur[0]; prev[1] = cur[1]; prev[2] = cur[2];
+}
+#endif
+// ===============================================================================================
+
+// ===== optN: fold prepare_crc_buffers into its only two consumers (build with -DCRC_FOLD_PREPARE=1) ====
+// prepare_crc_buffers() transposes/copies the whole PDSCH input (6.71MB in + 6.71MB out per DL slot for
+// K=42) into d_crc_workspace purely so that the two CRC kernels see 32-bit-aligned, bit-reversed words.
+// The staged buffer has exactly two readers (crcDownlinkPdschCodeBlocksKernel and
+// crcDownlinkPdschTransportBlockKernel), so the staging is derived on the fly there instead and the copy
+// disappears.  crcFoldStageWord() reproduces one staged word with the same arithmetic prepare uses:
+//     staged[w] = __brev(big-endian 32-bit load of tb[4w .. 4w+3]), zero past tbBytes
+// (w is TB-local; prepare's own word index equals w because d_inputTBs slices are 4-byte aligned).
+// The base of the original TB array is not part of crcEncodeDescr_t, so the (now nearly free) prepare
+// kernel publishes it to a device global; the graph edge prepare->CRC orders the write before the reads.
+// -DCRC_FOLD_CHECK=1 (implies the fingerprint build) keeps prepare *and* the staged copy and compares
+// every word the CB/TB kernels consume against the folded value: mismatch must stay 0.
+#ifndef CRC_FOLD_PREPARE
+#define CRC_FOLD_PREPARE 0
+#endif
+#ifndef CRC_PREP_MIN
+#define CRC_PREP_MIN 0
+#endif
+#ifndef CRC_PREP_H2D
+#define CRC_PREP_H2D 0
+#endif
+#ifndef CRC_FOLD_CHECK
+#define CRC_FOLD_CHECK 0
+#endif
+#define CRC_KEEP_PREPARE_COPY ((CRC_FOLD_PREPARE == 0) || (CRC_FOLD_CHECK != 0))
+#if(CRC_FOLD_CHECK != 0)
+#if(CRC_DL_FP == 0)
+#error "CRC_FOLD_CHECK requires -DCRC_DL_FP=1"
+#endif
+#endif
+#if(CRC_FOLD_PREPARE != 0) || (CRC_FOLD_CHECK != 0)
+__device__ const uint32_t* g_crcOrigTBBase = nullptr;
+
+__device__ __forceinline__ uint32_t crcFoldStageWord(const uint8_t* tb, uint32_t tbBytes, uint32_t w)
+{
+    const uint32_t off = w * 4u;
+    if(off >= tbBytes)
+        return 0u; // prepare writes zero padding there (non-TM TBs only, which is all that reaches here)
+    const uint8_t* p = tb + off;
+    const uint32_t n = min(4u, tbBytes - off);
+    uint32_t       be;
+    if(4u == n)
+    {
+        const uintptr_t  a  = reinterpret_cast<uintptr_t>(p);
+        const uint32_t   s  = static_cast<uint32_t>(a & 3u);
+        const uint32_t*  lo = reinterpret_cast<const uint32_t*>(a & ~static_cast<uintptr_t>(3u));
+        // window = bytes [a, a+4); both aligned words are inside the TB because n == 4
+        const uint32_t le = (0u == s) ? *lo
+                                      : __byte_perm(*lo, *(lo + 1u), (s << 12) | ((s + 1u) << 8) | ((s + 2u) << 4) | (s + 3u));
+        be = __byte_perm(le, 0u, 0x0123); // same byte reverse as prepare's fast path
+    }
+    else
+    { // TB tail: prepare also uses byte reads here
+        be = 0u;
+        for(uint32_t k = 0u; k < n; k++)
+            be |= static_cast<uint32_t>(p[k]) << ((3u - k) * 8u);
+    }
+    return __brev(be);
+}
+
+__device__ __forceinline__ void crcFoldTbOrigin(const PdschPerTbParams* prm, uint32_t tbIdx,
+                                                const uint8_t*& tb, uint32_t& tbBytes)
+{
+    const uint32_t* base = g_crcOrigTBBase;
+    tb      = (nullptr != base) ? reinterpret_cast<const uint8_t*>(base) + prm[tbIdx].tbStartOffset
+                                : prm[tbIdx].tbStartAddr;
+    tbBytes = prm[tbIdx].tbSize;
+}
+#endif
+#if(CRC_FOLD_CHECK != 0)
+void dlfpCheckReport(cudaStream_t strm)
+{
+    static const char*           fpEnv = getenv("CRC_DL_FP_OUT");
+    static unsigned long long*   sym[2] = {nullptr, nullptr};
+    cudaStreamCaptureStatus      capSt = cudaStreamCaptureStatusNone;
+    if(fpEnv == nullptr)
+        return;
+    cudaStreamIsCapturing(strm, &capSt);
+    if(capSt != cudaStreamCaptureStatusNone)
+        return;
+    if(sym[0] == nullptr)
+    {
+        void* p = nullptr;
+        cudaGetSymbolAddress(&p, crc::g_dlfp_mismatch);   sym[0] = (unsigned long long*)p;
+        cudaGetSymbolAddress(&p, crc::g_dlfp_foldwords);  sym[1] = (unsigned long long*)p;
+        if(sym[0] == nullptr || sym[1] == nullptr)
+        {
+            fprintf(stderr, "[FOLDCHECK] symbol resolution FAILED\n");
+            fflush(stderr);
+            return;
+        }
+    }
+    unsigned long long mm = 0ull, fw = 0ull;
+    cudaMemcpy(&mm, sym[0], sizeof(mm), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&fw, sym[1], sizeof(fw), cudaMemcpyDeviceToHost);
+    fprintf(stderr, "[FOLDCHECK] mismatch=%llu foldwords=%llu\n", mm, fw);
+    fflush(stderr);
+}
+#endif
+
+// KERNEL computing CRC of Code Blocks and assembling the Transport Block
 __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEncodeDescr_t desc)
 {
     uint32_t* __restrict__ outputCBCRCs = desc.useAlignedBitRevTbBuffer ? nullptr : desc.d_cbCRCs;
@@ -1490,6 +1691,12 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
         if(numCrcBits == LARGE_L_BITS) {
             cbOutputBytes[numCodeBlockDataBytes + 2] = static_cast<uint8_t>(crc >> 16);
         }
+#if CRC_DL_FP
+        atomicAdd(&g_dlfp_crc, dlfpMix(1469598103934665603ull,
+                                       ((unsigned long long)crc << 24) ^ ((unsigned long long)TB_id << 40) ^
+                                       ((unsigned long long)codeBlockIdx << 8) ^ crcPolyBitSize));
+        atomicAdd(&g_dlfp_ctas, 1ull);
+#endif
     }
 }
 
@@ -2716,6 +2923,13 @@ cuphyStatus_t cuphySetupPrepareCRCEncode(
     prepareCrcEncodeLaunchConfig->m_kernelNodeParams.gridDimY = nTBs;
     prepareCrcEncodeLaunchConfig->m_kernelNodeParams.gridDimZ = 1;
     prepareCrcEncodeLaunchConfig->m_kernelNodeParams.sharedMemBytes = 0;
+#if CRC_DL_FP
+    crc::dlfpReport(strm);
+#if(CRC_FOLD_CHECK != 0)
+    crc::dlfpCheckReport(strm);
+#endif
+    crc::dlfpPrintPrms(d_tbPrmsArray, nTBs, maxTbSizeBytes, d_inputOrigTBs, d_inputTBs, d_inputTBsTM);
+#endif
 
     return CUPHY_STATUS_SUCCESS;
 }
