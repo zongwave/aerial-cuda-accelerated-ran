@@ -2300,6 +2300,96 @@ static bool EqCoeffAlgoIsMMSEVariant(cuphyPuschEqCoefAlgoType_t algo)
         algo == PUSCH_EQ_ALGO_TYPE_MMSE_IRC_SHRINK_OAS;
 }
 
+
+// ==== S2: 软解调 -> de_rate_matching 融合（宿主侧门控）====================================
+// 置位后：channel_eq.cu 的软解调核直接把 LLR 按 deRM 布局散射写进 HARQ 缓冲，
+// rate_matching.cu 的 de_rate_matching_global2 空跑、de_rate_matching_reset_buffer 改写非数据段。
+// 两个 setter 都是"值不变就不重复下发"，避免每 slot 的 cudaMemcpyToSymbol 开销。
+extern "C" int cuphySetRmFuseDesc(const void* dRmDescr);   // libcuphy.so    : channel_eq.cu
+extern "C" int cuphySetRmFuseOn(int on);
+#include <cstdlib>   // S2dbg: getenv                   // libcuphy_ldpc.so: rate_matching.cu
+
+// 全 TB / 全 UE 组谓词：任一不成立 => 整条回退原路径（宁可不融合，绝不能半融合）。
+static int s2WhyDbg = 0;
+static int s2DbgDump = 0;   // 0=通过, >0 = 第 N 条不成立
+static bool puschRxRmFusePred(uint16_t                                nSchUes,
+                              const uint16_t*                         schUserIdxs,
+                              const PerTbParams*                      tbPrms,
+                              const cuphyPuschRxRateMatchCbRange_t*    cbFull,
+                              const cuphyPuschRxUeGrpPrms_t*           ueGrpPrms,
+                              uint32_t                                nUeGrps,
+                              bool                                    fullRmSetupRan,
+                              bool                                    earlyPathActive,
+                              bool                                    hdf5Out)
+{
+    if(!fullRmSetupRan || earlyPathActive || hdf5Out) { s2WhyDbg = 1; return false; }
+    if(std::getenv("S2DBG") != nullptr && s2DbgDump < 2)
+    {
+        ++s2DbgDump;
+        for(uint16_t q2 = 0; q2 < nSchUes; ++q2)
+        {
+            const uint16_t     u2 = schUserIdxs[q2];
+            const PerTbParams& t2 = tbPrms[q2 < 1u ? 0u : u2];
+            const PerTbParams& tt = tbPrms[u2];
+            const uint32_t nq = (uint32_t)tt.Nl * (uint32_t)tt.Qm;
+            const uint32_t q1 = nq ? tt.encodedSize / nq : 0u;
+            const uint32_t q  = tt.num_CBs ? q1 / tt.num_CBs : 0u;
+            const uint32_t rr = tt.num_CBs ? (tt.num_CBs - (q1 - q * tt.num_CBs) - 1u) : 0u;
+            const uint32_t El = nq * q;
+            const uint32_t Eh = El + nq * ((uint64_t)q * nq * tt.num_CBs < tt.encodedSize ? 1u : 0u);
+            const uint32_t gg = tt.userGroupIndex < nUeGrps ? tt.userGroupIndex : 0u;
+            (void)t2;
+            fprintf(stderr, "[S2TB] r=%u i=%u u=%u ndi=%u Qm=%u k0=%u ncdm=%u uci=%u nCBs=%u Nl=%u nBBU=%u"
+                            " F=%u Ncb=%u enc=%u El=%u Eh=%u rr=%u g=%u firstCB=%u Ncbp=%u K=%u Zc=%u"
+                            " startLLR=%u G=%u rv=%u nPrb=%u gNL=%u nUes=%u cbB=%u cbE=%u\n",
+                    (unsigned)s2DbgDump, (unsigned)q2, (unsigned)u2, (unsigned)tt.ndi, (unsigned)tt.Qm,
+                    (unsigned)tt.k0, (unsigned)tt.nDmrsCdmGrpsNoData, (unsigned)tt.uciOnPuschFlag,
+                    (unsigned)tt.num_CBs, (unsigned)tt.Nl, (unsigned)tt.nBBULayers, (unsigned)tt.F,
+                    (unsigned)tt.Ncb, (unsigned)tt.encodedSize, El, Eh, rr, (unsigned)tt.userGroupIndex,
+                    (unsigned)tt.firstCodeBlockIndex, (unsigned)tt.Ncb_padded, (unsigned)tt.K, (unsigned)tt.Zc,
+                    (unsigned)tt.startLLR, (unsigned)tt.G, (unsigned)tt.rv,
+                    (unsigned)ueGrpPrms[gg].nPrb, (unsigned)ueGrpPrms[gg].nLayers, (unsigned)ueGrpPrms[gg].nUes,
+                    (unsigned)cbFull[q2].cbBegin, (unsigned)cbFull[q2].cbEnd);
+        }
+    }
+    if(nSchUes == 0u || nSchUes > MAX_N_TBS_PER_CELL_GROUP_SUPPORTED) { s2WhyDbg = 2; return false; }
+
+    for(uint16_t i = 0; i < nSchUes; ++i)
+    {
+        const uint16_t     u  = schUserIdxs[i];
+        const PerTbParams& tb = tbPrms[u];
+
+        if(tb.ndi != 1u) { s2WhyDbg = 3; return false; }   // 合并译码(HARQ combine)融合路径做不到
+        if(tb.Qm != 8u) { s2WhyDbg = 4; return false; }   // 散射按 Qm=8 展开
+        if(tb.uciOnPuschFlag) { s2WhyDbg = 5; return false; }   // UCI 复用走另一套 E/G 与输入缓冲
+        if(tb.k0 != 0u) { s2WhyDbg = 6; return false; }   // derate 孔位置按 k0=0 写死
+        if(tb.nDmrsCdmGrpsNoData == 1u) { s2WhyDbg = 7; return false; }   // deRM setup 仅在 ==1 时切 CDM1 侧缓冲(rate_matching.cu:1196)；==2/==3 走常规 pTPrmRmIn，融合与读侧同构
+        if(tb.num_CBs == 0u) { s2WhyDbg = 8; return false; }
+        if(tb.Nl < 1u || tb.Nl > MAX_N_LAYERS_PUSCH) { s2WhyDbg = 9; return false; }
+        if(tb.nBBULayers != tb.Nl) { s2WhyDbg = 10; return false; }   // 本组所有层必须同属这个 TB
+        if(cbFull[i].cbBegin != 0u || (uint32_t)cbFull[i].cbEnd != tb.num_CBs) { s2WhyDbg = 11; return false; }
+        if(tb.encodedSize < tb.Nl * tb.Qm) { s2WhyDbg = 12; return false; }
+
+        // 融合散射没有原子操作：deRM 的写竞争条件 (E + 2F + k0) > Ncb 时必须回退
+        const uint32_t NlQm    = tb.Nl * tb.Qm;
+        const uint32_t Eh      = NlQm * ((tb.encodedSize + NlQm * tb.num_CBs - 1u) / (NlQm * tb.num_CBs));
+        if((int64_t)Eh + 2 * (int64_t)tb.F + (int64_t)tb.k0 > (int64_t)tb.Ncb) { s2WhyDbg = 13; return false; }
+
+        // 融合核用 ueGrpLayerToUeIdx 反查 UE，必须与 RM 侧 userGroupIndex 互逆，否则写错 HARQ 缓冲
+        const uint32_t g = tb.userGroupIndex;
+        if(g >= nUeGrps) { s2WhyDbg = 14; return false; }
+        const cuphyPuschRxUeGrpPrms_t& gp = ueGrpPrms[g];
+        if(gp.enableTfPrcd != 0) { s2WhyDbg = 15; return false; }  // 时域预编码路径不产出 LLR
+        if((uint32_t)gp.nLayers != (uint32_t)tb.Nl) { s2WhyDbg = 16; return false; }
+        for(uint32_t l = 0; l < (uint32_t)tb.Nl; ++l)
+        {
+            if((uint16_t)gp.ueGrpLayerToUeIdx[l] != u) { s2WhyDbg = 17; return false; }
+        }
+    }
+    s2WhyDbg = 0;
+    return true;
+}
+
 cuphyStatus_t PuschRx::setupComponents(bool enableCpuToGpuDescrAsyncCpy, cuphyPuschDynPrms_t* pDynPrm)
 {
     auto dynCpuDescrStartAddrs = m_kernelDynDescr.getCpuStartAddrs();
@@ -2886,6 +2976,41 @@ cuphyStatus_t PuschRx::setupComponents(bool enableCpuToGpuDescrAsyncCpy, cuphyPu
                              &m_rateMatchLaunchCfg,
                              phase1Stream,
                              m_useCbLdpc ? m_rateMatchCbRangesFull.data() : nullptr);
+        }
+
+        // ==== S2: 软解调 -> deRM 融合门控（每 slot 求值，值变化时才下发）====
+        {
+            const bool s2FullRan   = needsFullSlotSchDecode(m_useCbLdpc, m_nFullSlotRemainingSchCbs);
+            const bool s2EarlyRun  = (m_useCbLdpc && (m_nEarlyDecodedSchCbs > 0u));
+            const bool s2Hdf5      = (m_outputPrms.debugOutputFlag != 0);   // HDF5 落盘会直接读 LLR 临时缓冲
+            const bool s2FuseOk    = puschRxRmFusePred(m_nSchUes,
+                                                       m_schUserIdxsVec.data(),
+                                                       m_pTbPrmsCpu,
+                                                       m_rateMatchCbRangesFull.data(),
+                                                       m_drvdUeGrpPrmsCpu.data(),
+                                                       m_cuphyPuschCellGrpDynPrm.nUeGrps,
+                                                       s2FullRan,
+                                                       s2EarlyRun,
+                                                       s2Hdf5);
+            const char* s2NoFuse = std::getenv("S2_NO_FUSE");
+            const bool  s2FuseOn = s2FuseOk && !(s2NoFuse && s2NoFuse[0] == '1');
+            static int s2Applied = -1;
+            const int  s2Want    = s2FuseOn ? 1 : 0;
+            static int s2LastWhy = -999;
+            if(std::getenv("S2DBG") != nullptr && s2WhyDbg != s2LastWhy)
+            {
+                s2LastWhy = s2WhyDbg;
+                fprintf(stderr, "[S2DBG] want=%d pred=%d why=%d fullRan=%d early=%d hdf5=%d ues=%u\n",
+                        s2Want, (int)s2FuseOk, s2WhyDbg, (int)s2FullRan, (int)s2EarlyRun,
+                        (int)s2Hdf5, (unsigned)m_nSchUes);
+            }
+
+            if(s2Applied != s2Want)
+            {
+                const int s2Rc1 = cuphySetRmFuseDesc(s2FuseOk ? dynGpuDescrStartAddrs[PUSCH_RATE_MATCH] : nullptr);
+                const int s2Rc2 = cuphySetRmFuseOn(s2Want);
+                s2Applied       = (s2Rc1 == 0 && s2Rc2 == 0) ? s2Want : 0;
+            }
         }
 
         setupCrcDecodeStatus = cuphySetupPuschRxCrcDecode(m_crcDecodeHndl,
