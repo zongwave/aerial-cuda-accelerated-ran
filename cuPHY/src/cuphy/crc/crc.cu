@@ -114,6 +114,10 @@ static __device__ __forceinline__ void crcCopyStagedBytes(uint8_t* __restrict__ 
 }
 
 
+#ifndef OPT1221_T0PREFIX
+#define OPT1221_T0PREFIX 0
+#endif
+
 // KERNEL copmputing CRC of Code Blocks and assembling the Transport Block
 __global__ void crcUplinkPuschCodeBlocksKernel(const __grid_constant__ puschRxCrcDecodeDescr_t desc)
 {
@@ -153,6 +157,14 @@ __global__ void crcUplinkPuschCodeBlocksKernel(const __grid_constant__ puschRxCr
     uint32_t tbBase         = 0;
     uint32_t cbBase         = 0;
     uint32_t nCodeBlocksSum = 0;
+    // OPT1221: per-UE base offsets depend only on (desc, blockIdx.y). The shipped code
+    // recomputes the whole 1..blockIdx.y prefix in EVERY thread along a chain of dependent
+    // global loads. Same recurrence, run once per block by thread 0, then broadcast.
+    __shared__ uint32_t s_pre[3];
+#if OPT1221_T0PREFIX
+    if(threadIdx.x == 0)
+#endif
+    {
     for(int i = 1; i <= blockIdx.y; i++)
     {
         uint16_t prevUeIdx = desc.schUserIdxs[i - 1];
@@ -167,7 +179,14 @@ __global__ void crcUplinkPuschCodeBlocksKernel(const __grid_constant__ puschRxCr
         nCodeBlocksSum += tbPrmsArray[prevUeIdx].num_CBs;
 
         // if(0 == threadIdx.x) printf("tb %d blockIdx (x, y) (%d %d) firstCodeBlockIndex %d nCBs %d K %d F %d size %d tbBase %d cbBase %d nCodeBlocksSum %d prevCodeBlockDataByteSize %d prevCrcPolyBitSize %d\n", i, blockIdx.x, blockIdx.y, tbPrmsArray[blockIdx.y].firstCodeBlockIndex, tbPrmsArray[blockIdx.y].num_CBs, tbPrmsArray[blockIdx.y].K, tbPrmsArray[blockIdx.y].F, size, tbBase, cbBase, nCodeBlocksSum, prevCodeBlockDataByteSize, prevCrcPolyBitSize);
-    }
+    }    }
+#if OPT1221_T0PREFIX
+    __syncthreads();   // the only early return above is block-uniform
+    if(threadIdx.x == 0) { s_pre[0] = tbBase; s_pre[1] = cbBase; s_pre[2] = nCodeBlocksSum; }
+    __syncthreads();
+    tbBase = s_pre[0]; cbBase = s_pre[1]; nCodeBlocksSum = s_pre[2];
+#endif
+
 
     // 1) Compute CRCs of code blocks; assume size of code block data + crc +
     // right zero padding (in bytes) bytes is divisible by 4. Also Assemble
@@ -292,6 +311,14 @@ __global__ void crcUplinkPuschTransportBlockKernel(const __grid_constant__ pusch
 
     uint32_t tbBase = 0;
 
+    // OPT1221: per-UE base offsets depend only on (desc, blockIdx.y). The shipped code
+    // recomputes the whole 1..blockIdx.y prefix in EVERY thread along a chain of dependent
+    // global loads. Same recurrence, run once per block by thread 0, then broadcast.
+    __shared__ uint32_t s_pre[3];
+#if OPT1221_T0PREFIX
+    if(threadIdx.x == 0)
+#endif
+    {
     for(int i = 1; i <= blockIdx.y; i++)
     {
         uint16_t prevUeIdx                 = desc.schUserIdxs[i - 1];
@@ -300,7 +327,14 @@ __global__ void crcUplinkPuschTransportBlockKernel(const __grid_constant__ pusch
 
         tbBase += tbPrmsArray[prevUeIdx].num_CBs * prevCodeBlockDataByteSize + (tbPrmsArray[prevUeIdx].num_CBs == 1 ? (prevCrcPolyBitSize / 8) : 0);
         tbBase += (sizeof(uint32_t) - tbBase % sizeof(uint32_t)) % sizeof(uint32_t);
-    }
+    }    }
+#if OPT1221_T0PREFIX
+    __syncthreads();   // the only early return above is block-uniform
+    if(threadIdx.x == 0) { s_pre[0] = tbBase; }
+    __syncthreads();
+    tbBase = s_pre[0];
+#endif
+
     // Word size
     tbBase /= sizeof(uint32_t);
 
