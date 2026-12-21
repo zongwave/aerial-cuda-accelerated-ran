@@ -18,6 +18,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <assert.h>
+#include <stdlib.h>
 #include "cuphy.h"
 #include "cuphy_internal.h"
 #include "rate_matching.hpp"
@@ -25,6 +26,35 @@
 #include "crc.hpp"
 #include "descrambling.hpp"
 #include "derate_matching_modulo.hpp"
+
+// ==== S2 融合开关（由 pusch_rx 宿主侧谓词经 cuphySetRmFuseOn 设置）====
+// on=1: 软解调核已替 deRM 主核把"数据段"散射写进 HARQ；主核跳过数据段循环，
+//       但 baseline 的清洗段(1a/1b/2a/2b)照常执行 => 非数据段与基线逐字节一致。
+__device__ int g_rmFuseOn = 0;
+static int g_s2RmFuseOnHost = 0;   // 宿主侧镜像：setup() 里选几何用
+
+extern "C" int cuphySetRmFuseOn(int on)
+{
+    if(on != g_s2RmFuseOnHost)
+    {
+        fprintf(stderr, "[OPTS2MIRROR] rmFuseOn %d -> %d\n", g_s2RmFuseOnHost, on);
+        g_s2RmFuseOnHost = on;
+    }
+    return (cudaMemcpyToSymbol(g_rmFuseOn, &on, sizeof(on)) == cudaSuccess) ? 0 : -1;
+}
+
+__device__ void* g_rmLastOut[8] = {nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
+__device__ void* g_rmLastDesc = nullptr;
+
+extern "C" int cuphyGetRmLastDesc(void** host)
+{
+    return (cudaMemcpyFromSymbol(host, g_rmLastDesc, sizeof(void*)) == cudaSuccess) ? 0 : -1;
+}
+
+extern "C" int cuphyGetRmLastOut(void* host[8])
+{
+    return (cudaMemcpyFromSymbol(host, g_rmLastOut, sizeof(g_rmLastOut)) == cudaSuccess) ? 0 : -1;
+}
 
 // max possible value for NUM_LLRS_PROCESSED_PER_THRD is 32, as this should not exceed warp size
 // using NUM_LLRS_PROCESSED_PER_THRD = 32 will decrease the number of CTAs, but it increases the number of sequential iterations
@@ -315,6 +345,10 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
         return;
     }
 
+    // S2-optS: 融合态下"数据段"已由软解调核散射写入 => 连只为数据段服务的 prologue 一起关掉
+    //          （扰码 mySeq / llr 预取 / smem 参数广播 + 2 次 __syncthreads / layer_map 填充）。
+    //          清洗段(1a/1b/2a)的写值只由 desc 决定，与 LLR 无关 => 逐位不变。
+    const bool s2FuseSkipData = (g_rmFuseOn != 0);
     // Output tensor
     T_OUT* __restrict__ out = static_cast<T_OUT*>(rmDesc.out[ueIdx]);
 
@@ -336,7 +370,9 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
     // Enable/Disable descrambling (combined with uciOnPuschFlag check)
     const uint8_t descramblingOn = rmDesc.descramblingOn && !uciOnPuschFlag;
     // Input LLR tensor
-    const T_IN* __restrict__ llr_vec_in = static_cast<const T_IN*>(rmDesc.llr_vec_in[tbIdx]);
+    const T_IN* __restrict__ llr_vec_in = s2FuseSkipData
+                                              ? static_cast<const T_IN*>(nullptr)
+                                              : static_cast<const T_IN*>(rmDesc.llr_vec_in[tbIdx]);
 
     //******** The following parameters are invariant for all CTAs working on the same transport block*******/
     // They only vary along the y-dimension of the grid, namely across transport blocks
@@ -369,7 +405,7 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
     if(r < C)
     {   // Only executes code if thread is allocated a valid  codeblock (some threads will be idle)
 
-        if (nBBULayers > Nl)
+        if ((!s2FuseSkipData) && (nBBULayers > Nl))
         {
             for (int i = threadIdx.x; i < Nl; i += blockDim.x)
             {
@@ -436,7 +472,7 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
         // since in this for loop, we retrieve golden sequence word of iteration i in each warp from thread i in that warp, we'd use the following indexing logic
         // (and this explains why NUM_LLRS_PROCESSED_PER_THRD as the maximum number of iterations can't be bigger than warp size)
         uint32_t mySeq = 0;
-        if (descramblingOn)
+        if ((descramblingOn) && (!s2FuseSkipData))
         {
             const uint32_t NUM_WARPS_PER_TB   = blockDim.x / WARP_SIZE;
             const uint32_t WARP_IDX           = threadIdx.x / WARP_SIZE;
@@ -501,7 +537,7 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
         // jIdx/kIdx are scoped to reduce register pressure; recomputed inside loop when needed.
         int   tid0 = ctaLLROffset + threadIdx.x;
         T_OUT llr0 = static_cast<T_OUT>(0.0f);
-        {
+        if (!s2FuseSkipData) {
             uint32_t jIdx0 = static_cast<uint32_t>(tid0) / Qm;
             uint32_t kIdx0 = static_cast<uint32_t>(tid0) - jIdx0 * Qm;
             if (jIdx0 < EoverQm) {
@@ -513,7 +549,7 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
         }
 
         T_OUT llr1 = static_cast<T_OUT>(0.0f);
-        {
+        if (!s2FuseSkipData) {
             int tid1_init = tid0 + static_cast<int>(blockDim.x);
             if (tid1_init < maxIndex) {
                 uint32_t jIdx1 = static_cast<uint32_t>(tid1_init) / Qm;
@@ -529,14 +565,14 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
 
         //------------------------------------------------------------------------------
         // Store compute_llr_index params in shared memory to reduce register pressure
-        if (threadIdx.x == 0) {
+        if ((!s2FuseSkipData) && (threadIdx.x == 0)) {
             smem_cli->codeBlockQAMStartIndex         = codeBlockQAMStartIndex;
             smem_cli->adjustedCodeBlockQAMStartIndex = adjustedCodeBlockQAMStartIndex;
             smem_cli->Nl                             = Nl;
             smem_cli->nBBULayers                     = nBBULayers;
             smem_cli->uciOnPuschFlag                 = static_cast<uint32_t>(uciOnPuschFlag);
         }
-        __syncthreads();
+        if (!s2FuseSkipData) { __syncthreads(); }
 
         // Main loop
         //==================================================================================================
@@ -547,8 +583,10 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
         // using shared memory transpose.
         const int tileSpan = static_cast<int>(blockDim.x) * LLR_PER_ITER;
 
+        // S2: 融合模式下数据段已由软解调核散射写入 => 跳过数据段循环（门已在函数顶部求值）
+        // The following loop processes 2 LLRs per iteration (tid0 and tid0+blockDim.x).
         for (/* tid0 already set */;
-             tid0 < maxIndex;
+             (!s2FuseSkipData) && (tid0 < maxIndex);
              warpLane += LLR_PER_ITER)
         {
             // ------------------- Prefetch next pair into registers -------------------
@@ -841,6 +879,12 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
 template <typename T_IN, typename T_OUT, bool useCbRange>
 __global__ void __launch_bounds__(DERM_BLK_DIM, 6) de_rate_matching_global2(puschRxRateMatchDescr_t* pRmDesc)
 {
+    if((threadIdx.x == 0u) && (blockIdx.x == 0u) && (blockIdx.y == 0u))
+    {
+        const uint32_t s2U = blockIdx.z;
+        if(s2U < 8u) { g_rmLastOut[s2U] = pRmDesc->out[s2U]; }
+        g_rmLastDesc = const_cast<void*>(reinterpret_cast<const void*>(pRmDesc));
+    }
     // PUSCH kernel descriptor
     puschRxRateMatchDescr_t& rmDesc = *pRmDesc;
     uint32_t tbIdx = blockIdx.z;
@@ -1272,6 +1316,21 @@ void puschRxRateMatch::setup(uint16_t                          nSchUes,         
         }
     }
     // printf("gridDim(%d %d %d) blockDim(%d %d %d)\n", gridDim.x, gridDim.y, gridDim.z, blockDim.x, blockDim.y, blockDim.z);
+
+    // S2-optS2 (env S2_THIN_GX1): 融合态清洗段用 grid-stride，stride=gridDim.x*blockDim.x
+    // => gridDim.x 2->1 覆盖集不变（清洗写值/地址逐位不变），主核块数减半。
+    //    注意：只有融合态能收；非融合态数据段依赖 nFracCbs=2 覆盖 EMax。
+    static const bool s_optS2Gx1 = (std::getenv("S2_THIN_GX1") != nullptr);
+    if (s_optS2Gx1 && (g_s2RmFuseOnHost != 0) && (gridDim.x > 1u))
+    {
+        static bool s_optS2Gx1Logged = false;
+        if (!s_optS2Gx1Logged)
+        {
+            s_optS2Gx1Logged = true;
+            fprintf(stderr, "[OPTS2GX1] main gridDim.x %u -> 1 (fuse mirror=1)\n", gridDim.x);
+        }
+        gridDim.x = 1u;
+    }
 
     pLaunchCfg->desc                                  = pGpuDesc;
     pLaunchCfg->kernelArgs[0]                         = &(pLaunchCfg->desc);
