@@ -18,6 +18,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <assert.h>
+#include <stdlib.h>
 #include "cuphy.h"
 #include "cuphy_internal.h"
 #include "rate_matching.hpp"
@@ -564,6 +565,7 @@ __device__ __forceinline__ void deRateMatchingKernelInner(puschRxRateMatchDescr_
         // using shared memory transpose.
         const int tileSpan = static_cast<int>(blockDim.x) * LLR_PER_ITER;
 
+        // The following loop processes 2 LLRs per iteration (tid0 and tid0+blockDim.x).
         for (/* tid0 already set */;
              tid0 < maxIndex;
              seqStep += LLR_PER_ITER)
