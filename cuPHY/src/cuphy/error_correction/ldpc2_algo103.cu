@@ -21,6 +21,23 @@
 #include "ldpc2_algo103.cuh"
 #include "ldpc2_algo103.hpp"
 
+//[opt1221BUILD] Early-termination build defaults.
+// The ET path added by opt1219K5 is compiled in only when these three macros exist.
+// Until now they had to be injected on the nvcc command line, so anyone rebuilding with
+// the plain cmake flags silently got the NON-ET kernel: 1824 SASS instructions instead of
+// the shipped 2112, ~155us slower on the K=49 UL tail, with no error and no warning.
+// Baking the delivery values in as defaults makes "cmake build == shipped lib" true.
+// Build-time override still works: -DALGO1219K_ET_PROBE=... wins over these defaults.
+#ifndef ALGO1219K_ET_PROBE
+#define ALGO1219K_ET_PROBE 2
+#endif
+#ifndef ALGO1219K_ET_LAG
+#define ALGO1219K_ET_LAG 1
+#endif
+#ifndef ALGO1219K_ET_MIN
+#define ALGO1219K_ET_MIN 3
+#endif
+
 
 ////////////////////////////////////////////////////////////////////////
 // OPT1219K5: ALGO103 early termination driven by a register-resident decision
