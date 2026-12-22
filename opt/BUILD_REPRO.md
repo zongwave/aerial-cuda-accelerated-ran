@@ -45,6 +45,20 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
    或 `--luts <build>/cuPHY/src/cuphy/LUTS` 指过去；找不到会以**退出码 3** 停下并打印生成命令，
    绝不静默换表。退出码口径：0 PASS / 1 有 FAIL / 2 编不过 / 3 缺表。
 
+4. **文档自指自检**（离线 1 秒，不占板卡）：
+   ```bash
+   python3 opt/scripts/check_doc_refs.py      # 期望 check_doc_refs: PASS，退出码 0
+   ```
+   它把 `opt/**/*.md` 里所有**看起来像仓库内路径**的引用（行内反引号 + 代码块）逐个验存在性。
+   为什么要这么一道看着多余的门：12-22 一天之内抓到两次同一个形状 ——
+   `crcseg_hostcheck.py`（文档让跑它，可脚本从没进过版本库，`7d7acb0` 才补进来）与
+   以及 `cuPHY/cmake/toolchains/native`（`OPTIMIZATIONS.md` 第 0 行当时漏了 `cuPHY/` 前缀，照着找不到文件）。
+   这类文本**自身完全自洽**，只有拿文件系统对一遍才露出来，而且伤的永远是"照着复现"的下一个人。
+   构建期/运行期才存在的东西（`cuPHY/src/cuphy/LUTS` 由 genLUT 生成、
+   `testBenches/perf/vectors-50.yaml` 由 measure.py 现生成）在脚本的 `GEN` 表里**逐条豁免并写明理由**，
+   不许整类放宽。怎么验它有牙：往任一 `opt/*.md` 末尾临时加一行引用 `opt/scripts/__bogus_missing__<X>__.sh`
+   去掉 `<X>` 占位（占位写法本身会被当模板跳过）⇒ 必须打印 MISS 且退出码 1，删掉后回到 PASS（12-22 实测）。
+
 ## 口径备忘
 
 * 同一窗口交替跑（交错 A/B）才算数：绝对值会被热/调度污染，先前"fork 比交付慢 109µs"其实全是缺 -D。
@@ -172,6 +186,7 @@ bash opt/scripts/build_repro.sh bench                 # configure→build→三�
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50   # 位级门
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门（K=50 判据档）
 python3 opt/scripts/score_run.py runs/<cap 那轮的 tag>                        # 事后重放/换机复算用
+python3 opt/scripts/check_doc_refs.py                                         # 1 秒：文档引用的文件确实都在仓库里
 #   ^ cap 模式**跑完自动打分**（结论直接打在 stderr，不用你记住还有第二个命令）；golden 模式不判
 
 # **复现已交付的那一档**（1 张 L20 ⇒ K=49，报告 §7.15 表 45：10/10、PUSCH1 max 1229.8~1239.9）

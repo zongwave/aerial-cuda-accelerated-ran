@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""check_doc_refs.py —— 文档里引用的**仓库内路径**必须真的存在（离线，1 秒，不占板卡）。
+
+为什么需要这一门（12-22 一天之内抓到两次同一形状）：
+  1) `BUILD_REPRO.md` 让 CRC 改动上板前先过 `crcseg_hostcheck.py`，可那支脚本从没进过版本库
+     ⇒ 照文档走的人走到这里必然断（已补进 opt/tools/，见 7d7acb0）；
+  2) `OPTIMIZATIONS.md` 第 0 行写 `cmake/toolchains/native`，真实路径其实是
+     `cuPHY/cmake/toolchains/native` ⇒ 少了 `cuPHY/` 前缀，照着找不到文件。
+这类错误的共同点是**文本自洽、读者无法分辨**，而且只会伤到"从本仓库复现"的下一个人。
+所以把它做成机器门，而不是靠人眼。
+
+口径（都是实测出来的假阳性来源，别一有 SKIP 就当 bug）：
+  * 只认这些前缀：opt/ cuPHY/ cuPHY-CP/ testBenches/ cmake/ aerial_common/ pyaerial/
+  * 含 `* { } < > $` 的（通配 / 占位 / 变量）一律 SKIP —— 它们本来就不是具体路径
+  * `opt/cmcc-l20` 是**分支名**，不是路径
+  * 构建期/运行期才存在的东西进 GEN（下面这张表，每条写清为什么不在版本库里）
+退出码：0 = 全部命中；1 = 有引用找不到（会打印出处 文件:行号）。
+"""
+import os
+import re
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PREFIX = ('opt/', 'cuPHY/', 'cuPHY-CP/', 'testBenches/', 'cmake/', 'aerial_common/', 'pyaerial/')
+NOT_A_PATH = {'opt/cmcc-l20'}          # 分支名，长得像路径
+GEN = {
+    # 构建期由 genLUT 生成到 CMake 的 LUTS_DIR（cuPHY/src/cuphy/CMakeLists.txt: CRCLUTGEN）
+    'cuPHY/src/cuphy/LUTS': '构建期 genLUT 产物，不在版本库',
+    # measure.py 跑分时现生成在 bench 的 cwd（文档里正是提醒"别拿它当基线"）
+    'testBenches/perf/vectors-50.yaml': '运行期由 measure.py 生成，会被最后一次 run 覆盖',
+}
+PLACEHOLDER_RE = re.compile(r'[<>{}$*~]')
+PATH_RE = re.compile(r'(?<![\w/.\-])([A-Za-z][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_.+*-]+)+)')
+SPANS = [re.compile(r'`([^`\n]*)`'),
+         re.compile(r'^```(?:bash|sh|text)?\n(.*?)^```', re.S)]
+
+
+def refs_in(text):
+    """返回 [(token, line_no)]：行内反引号 + 代码块里的路径状 token。"""
+    out = []
+    for rx in SPANS:
+        for m in rx.finditer(text):
+            span = m.group(1) if m.lastindex == 1 else m.group(0)
+            line = text.count('\n', 0, m.start()) + 1
+            for pm in PATH_RE.finditer(span):
+                tok = pm.group(1)
+                nxt = span[pm.end():pm.end() + 1]
+                # token 后面紧跟占位符 ⇒ 整条是 `vectors-<K>.yaml` 这类模板写法，不是具体路径
+                if nxt and nxt in '<{*[$':      # 注意要判空：'' in '<{*[$' 恒真，会把所有 token 放过
+                    continue
+                out.append((tok.rstrip('.,:;)\'"`'), line))
+    return out
+
+
+def main():
+    # 怎么验这门有牙：往任一 opt/*.md 末尾临时加一行 `opt/scripts/__bogus_missing__.sh`，
+    # 必须打印 MISS 并以 1 退出（12-22 实测如此），然后删掉再加回去应当回到 PASS。
+    bad, checked = [], 0
+    for root, _dirs, files in os.walk(os.path.join(REPO, 'opt')):
+        for fn in sorted(files):
+            if not fn.endswith('.md'):
+                continue
+            p = os.path.join(root, fn)
+            text = open(p, encoding='utf-8').read()
+            for tok, line in refs_in(text):
+                if not tok.startswith(PREFIX) or tok in NOT_A_PATH:
+                    continue
+                if PLACEHOLDER_RE.search(tok) or tok in GEN:
+                    continue
+                checked += 1
+                if not os.path.exists(os.path.join(REPO, tok)):
+                    bad.append((os.path.relpath(p, REPO), line, tok))
+    for f, line, tok in sorted(bad):
+        print('MISS  %s:%d  引用了不存在的 %s' % (f, line, tok))
+    if bad:
+        print('check_doc_refs: %d 处引用悬空（共查 %d 处）——'
+              '要么把文件补进仓库，要么改掉引用；别留给下一个复现的人。' % (len(bad), checked))
+        return 1
+    print('check_doc_refs: PASS（%d 处文档内路径引用全部存在；'
+          'GEN 豁免 %d 条 = 构建期/运行期产物）' % (checked, len(GEN)))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
