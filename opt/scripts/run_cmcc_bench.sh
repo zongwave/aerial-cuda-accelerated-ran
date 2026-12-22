@@ -65,6 +65,34 @@ CONFIG=${CONFIG:-$REPO/opt/configs/cmcc_tdd_k50.yaml}
 [ -f "$CONFIG" ] || { echo "FAIL: 找不到配置 $CONFIG" >&2; exit 3; }
 [ -x "$BEXE" ] || { echo "FAIL: 找不到 bench：$BEXE（先跑 opt/scripts/build_repro.sh bench）" >&2; exit 3; }
 [ -f "$PERM/measure.py" ] || { echo "FAIL: 找不到 $PERM/measure.py（sparse-checkout 要带上 testBenches）" >&2; exit 3; }
+# 向量身份门（12-22）：bit-exact 结论的前提是"参考输出出自**同一批** CMCC 向量"。
+# 三条期望指纹与 opt/BUILD_REPRO.md 的表同源（12-22 拿 .31 上真实在用的三份重新 sha256sum 复核过）。
+# 缺文件或指纹不符就停在这里 —— 而不是跑完 40 分钟后 ref_check FAIL，再花半天去猜
+# "是代码变了还是数据换了"。三张 .h5 两种模式都要（yaml 的 override_test_vectors 三条全指 VECTORS）。
+# 确实要拿自己的数据包测（结论就不能再和本文对表）：VECTORS_CHECK=0。
+VECTORS_CHECK=${VECTORS_CHECK:-1}
+V_EXPECT="e7354c06e55a9ffe PEAK54_REF_DL_PDSCH_gNB_CUPHY_s0p0.h5
+75a47541c71ec0fd PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p0.h5
+1969aa20496b3343 TVnr_ULMIX_4417_PRACH_gNB_CUPHY_s0p0.h5"
+VSUM=""; VBAD=0
+while read -r want name; do
+    [ -n "${name:-}" ] || continue
+    f="$VECTORS/$name"
+    if [ ! -f "$f" ]; then
+        echo "FAIL: 缺测试向量 $f —— 三份 .h5 由 CMCC 提供、不入库，取法与指纹见 opt/BUILD_REPRO.md" >&2
+        VBAD=1; continue
+    fi
+    got=$(sha256sum "$f" | cut -c1-16)
+    VSUM="${VSUM}${name}=${got}"$'\n'
+    if [ "$got" != "$want" ]; then
+        echo "FAIL: $name 实测 sha256/16=$got，本文全部结论的前提是 $want" >&2
+        echo "      数据不同 ⇒ ref_check 与时序数字都不可比。确认要测自己的包：VECTORS_CHECK=0 重跑" >&2
+        VBAD=1
+    fi
+done <<< "$V_EXPECT"
+if [ "$VBAD" != 0 ] && [ "$VECTORS_CHECK" = "1" ]; then exit 8; fi
+[ "$VBAD" = 0 ] || echo "WARN: 向量指纹与本文不同（VECTORS_CHECK=$VECTORS_CHECK 放行）—— 本轮数字**不许**与 BUILD_REPRO.md 对表" >&2
+
 N_PDBG=$(strings "$BEXE" | grep -c 'PDBG]' || true)
 [ "$N_PDBG" = "0" ] || { echo "FAIL: bench 里还有 $N_PDBG 处 [PDBG] 调试打印（PUSCH 关键路径上每 slot 三次 stderr），本轮数字不可用" >&2; exit 7; }
 
@@ -78,6 +106,7 @@ if [ "$NUMA" = "auto" ]; then
 fi
 
 mkdir -p "$OUT"
+printf '%s\n' "$VSUM" | sed '/^$/d' > "$OUT/vectors.sha256"
 sed -e "s|__TESTBENCH_DIR__|$BENCH|g" \
     -e "s|__TESTVECTORS_DIR__|$VECTORS|g" \
     -e "s|__GPU__|$GPU|g" \
@@ -127,6 +156,7 @@ SEEN=$(sort -u "$WATCH" | awk -F', ' -v u="$GPU_UUID" '$2==u{c++} END{print c+0}
 OTHER=$(sort -u "$WATCH" | awk -F', ' -v u="$GPU_UUID" '$2!=u{print $2}' | sort -u | tr '\n' ' ')
 {
   echo "rc=$RC mode=$MODE K=$K gpu=$GPU($GPU_UUID) numa=$NUMA bench=$(md5sum "$BEXE" | cut -c1-8)"
+  echo "vectors sha256/16: $(tr '\n' ' ' < "$OUT/vectors.sha256")(check=$VECTORS_CHECK)"
   echo "clocks_sm: before=${CLK_BEFORE:-?}MHz after=${CLK_AFTER:-?}MHz  lock_clocks=$LOCK_CLOCKS (0=交付口径不锁频)"
   echo "gpu_guard on_target=${SEEN:-0} other=[$OTHER]"
   { [ "${SEEN:-0}" -ge 1 ] && [ -z "${OTHER// /}" ]; } || echo "!!! GPU_GUARD_FAIL 有进程不在 GPU$GPU 上，本轮作废"
