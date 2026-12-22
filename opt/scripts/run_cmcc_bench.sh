@@ -25,6 +25,9 @@
 #   CONFIG=<repo>/opt/configs/cmcc_tdd_k50.yaml
 #                                测试配置。**交付档 K=49 用 cmcc_tdd_k49.yaml**（只差 SM 配额）
 #   LOCK=/tmp/gpu$GPU.lock       同卡互斥锁
+#   LOCK_CLOCKS=0                默认 0 ⇒ 给 measure.py 传 --no_gpu_config：**不碰** -lgc/-pl/-pm
+#                                （交付档的数就是不锁频测出来的，且共享机上没有 root）
+#                                =1 走上游严格路径：锁不上就整轮失败
 set -u
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -49,6 +52,15 @@ for v in S2_FOLD S2_THIN_GX1 CRC_PREP_MIN S2_NO_FUSE CUPHY_PUSCH_RX_PDBG; do
 done
 
 BEXE=$BENCH/cubb_gpu_test_bench/cubb_gpu_test_bench
+# 库搜索路径：**调用方给的排前面**，构建树里存在的目录只追加在后面。
+# bench 的 RUNPATH 是编译时的绝对路径 ⇒ 二进制一旦离开构建树就找不到 libcuphy/libcuphy_ldpc，
+# 而"一台机器编译、另一台机器计时"正是我们的常规做法。
+for _d in "$BUILD/cuPHY/src/cuphy" "$BUILD/cuPHY/util/aerial_utils" \
+          "$BUILD/cuPHY/nvlog" "$BUILD/_acar_fmtlog"; do
+    [ -d "$_d" ] || continue
+    LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$_d"
+done
+export LD_LIBRARY_PATH
 CONFIG=${CONFIG:-$REPO/opt/configs/cmcc_tdd_k50.yaml}
 [ -f "$CONFIG" ] || { echo "FAIL: 找不到配置 $CONFIG" >&2; exit 3; }
 [ -x "$BEXE" ] || { echo "FAIL: 找不到 bench：$BEXE（先跑 opt/scripts/build_repro.sh bench）" >&2; exit 3; }
@@ -57,6 +69,7 @@ N_PDBG=$(strings "$BEXE" | grep -c 'PDBG]' || true)
 [ "$N_PDBG" = "0" ] || { echo "FAIL: bench 里还有 $N_PDBG 处 [PDBG] 调试打印（PUSCH 关键路径上每 slot 三次 stderr），本轮数字不可用" >&2; exit 7; }
 
 GPU_UUID=$(nvidia-smi --query-gpu=uuid --format=csv,noheader -i "$GPU" | tr -d ' ')
+CLK_BEFORE=$(nvidia-smi --query-gpu=clocks.sm --format=csv,noheader -i "$GPU" | tr -dc '0-9')
 [ -n "$GPU_UUID" ] || { echo "FAIL: 取不到 GPU$GPU 的 uuid" >&2; exit 3; }
 if [ "$NUMA" = "auto" ]; then
     # nvidia-smi topo -m 每行第一列是设备名，末列是 "CPU_affinity NUMA..."；取该行第一个纯数字列
@@ -74,14 +87,25 @@ grep -q "__" "$OUT/cmcc_k$K.yaml" && { echo "FAIL: yaml 还有未渲染的占位
 
 EXTRA=""
 [ "$MODE" = "golden" ] && EXTRA="--enable_ref_check"
+# 频率口径必须和交付测量一致：不锁频。上游 measure.py 无条件 `sudo nvidia-smi -lgc <freq>`
+# 且 check=True ⇒ 没有 root 的机器上裸 clone 照文档跑，会在 bench 启动**之前**抛
+# CalledProcessError 直接死掉（12-22 在 .30 用假 nvidia-smi 钉死：strict 分支
+# `sudo nvidia-smi -i 0 -lgc 1980` 退出码 1、整轮未开始；--no_gpu_config 分支一次都没碰配置）。
+LOCK_CLOCKS=${LOCK_CLOCKS:-0}
+[ "$LOCK_CLOCKS" = "1" ] || EXTRA="$EXTRA --no_gpu_config"
 
 touch "$OUT/.stamp"
 LOCK=${LOCK:-/tmp/gpu$GPU.lock}
 WATCH=$OUT/gpu_watch.txt; : > "$WATCH"
-# ⚠ 只 grep 进程名会把同机**别人的** bench（或你在别的 cwd 起的探针）一起算进 other=[...]，
-#   12-22 就因此给一次完全正常的 golden 误打 GPU_GUARD_FAIL。measure.py 拼的命令行是
-#   `-i <vectors> -r ... `（measure/TDD/configure_*.py），所以带上本轮的 $VECTORS 才只命中自己。
-MINE="cubb_gpu_test_bench -i $VECTORS"
+# ⚠ 只 grep 进程名会把同机**别人的** bench（或你在别的 cwd 起的探针）一起算进 other=[...]。
+# ⚠⚠ 但也**不能**写成 `-i $VECTORS`：bench 的 -i 参数不是向量目录，而是 measure.py 现生成在
+#   cwd 里的 `<PERM>/vectors-<K>.yaml`。12-22 在 .31 拿活着的 bench 实测过：
+#     `cubb_gpu_test_bench -i <VECTORS>` 命中 0    `cubb_gpu_test_bench -i <PERM>/vectors` 命中 2
+#   ⇒ 旧写法让 SEEN 恒 0，每一轮都被自己盖成 GPU_GUARD_FAIL —— 照文档复现的人第一眼看到的
+#     是"我这轮作废了"，而这不是任何真信息。
+#   ⇒ 认**绝对 exe 路径 + `-i`**：既锁定本轮那颗二进制（别人的 bench 路径不同、别的臂也不同），
+#     又天然要求它真在跑这条 sweep。
+MINE="$BEXE -i"
 ( for i in $(seq 1 1440); do sleep 5
     for p in $(pgrep -f "$MINE" 2>/dev/null); do
       nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader 2>/dev/null | grep "^$p,"
@@ -98,10 +122,12 @@ export CUDA_VISIBLE_DEVICES=$GPU
 RC=$?
 
 sleep 2; kill "$WATCH_PID" 2>/dev/null
+CLK_AFTER=$(nvidia-smi --query-gpu=clocks.sm --format=csv,noheader -i "$GPU" | tr -dc '0-9')
 SEEN=$(sort -u "$WATCH" | awk -F', ' -v u="$GPU_UUID" '$2==u{c++} END{print c+0}')
 OTHER=$(sort -u "$WATCH" | awk -F', ' -v u="$GPU_UUID" '$2!=u{print $2}' | sort -u | tr '\n' ' ')
 {
   echo "rc=$RC mode=$MODE K=$K gpu=$GPU($GPU_UUID) numa=$NUMA bench=$(md5sum "$BEXE" | cut -c1-8)"
+  echo "clocks_sm: before=${CLK_BEFORE:-?}MHz after=${CLK_AFTER:-?}MHz  lock_clocks=$LOCK_CLOCKS (0=交付口径不锁频)"
   echo "gpu_guard on_target=${SEEN:-0} other=[$OTHER]"
   { [ "${SEEN:-0}" -ge 1 ] && [ -z "${OTHER// /}" ]; } || echo "!!! GPU_GUARD_FAIL 有进程不在 GPU$GPU 上，本轮作废"
   grep -ihE "ref_check|mismatch|undefined symbol|slots run" "$OUT/run.log" | head -6

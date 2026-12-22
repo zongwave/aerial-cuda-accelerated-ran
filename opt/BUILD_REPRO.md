@@ -55,6 +55,8 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | 7 | bench 自己的 stderr：`pusch_rx.cpp` 的 `[PDBG]` 每-launch 打印 | 我们自己的调试日志留在 PUSCH worker 关键路径上 ⇒ **所有延迟数字自带测量工装开销**（.12 的历史数字同样带着它） | `1677e65`：宏默认关（用宏而非 `if(0)`，否则格式串留在 `.rodata`，`strings` 门失效） |
 | 8 | toolchain：**交付的两颗 `allreg` TU 出自 ptxas 12.6，其余出自 12.8（混合工具链）** | 同一份文本 12.8 会把 `ldpc2_BG1_index_fp_x2_allreg_*` 里 6 颗核各编少 16~24 条（`8944/7768/9040/9040/8944/7768` → `8928/7752/...`） | **已结**（12-22）：默认构建**留在 12.8**（整树降 12.6 反而多 8 处差异且 host 侧编不动）；要与交付逐核对齐跑 `opt/scripts/mk_allreg126.sh`。详见下面『第 8 格已结』 |
 | 9 | configure 配方里 **CUPTI 的 targets triplet**：sbsa 版 CUDA 只有 `targets/sbsa-linux`，而配方里的 `ARCH=aarch64-linux-gnu` | 拿 `$ARCH` 拼 CUPTI 路径必然 miss ⇒ 旧写法回退到 sbsa 上根本不存在的 `extras/CUPTI/lib64` 且**不验存在性**：configure 全绿，一直到链接 `cuphy` 才报 `没有规则可制作目标 …/libcupti.so`。更阴的是那时 `cuphy_ldpc` 已编完 ⇒ 只编 ldpc 的实验看得见"成功"，只有 `TARGET=bench` 暴露（12-22 从 fork 全新克隆整树编译时踩中） | `configure_repro.sh` 改为按候选表解析且**全找不到就停**（显式给的 `CUPTI_LIB` 不存在也直接停，拒绝静默换路径）；`check_env.sh` 新增 `libcupti.so` 硬门 |
+| 10 | `testBenches/perf/measure.py` 进门就 `sudo nvidia-smi -lgc <freq>`，且 `_nvsmi` 是 `check=True` | **没有 root 的机器上裸 clone 照本文跑，bench 根本不会启动**：yaml 里 `freq: 1980` ⇒ 第一次 nvidia-smi 配置调用就抛 `CalledProcessError` 整轮死掉。而我们的交付口径恰恰是**不锁频**（共享机不给 root），能锁频的机器又会测出**比交付更好**的数 ⇒ 两种都不是复现 | measure.py 新增 `--no_gpu_config`：跳过 `-lgc/-pl/-pm` **及其 restore**，并打印 `[gpu-config] apply=False requested_freq=… clocks_at_start=…`；`run_cmcc_bench.sh` 默认传它（`LOCK_CLOCKS=1` 才走上游严格路径），`summary.txt` 另存 `clocks_sm before/after` |
+| 11 | `run_cmcc_bench.sh` 自己的 GPU 守卫图案 | 守卫认 `-i $VECTORS`，可 bench 的 `-i` 参数**不是向量目录**而是 measure.py 现生成在 cwd 的 `<PERM>/vectors-<K>.yaml` ⇒ 图案命中 **0** 个进程 ⇒ `SEEN` 恒 0 ⇒ **每一轮**被自己盖成 `GPU_GUARD_FAIL 本轮作废`。照文档复现的人第一眼看到的是假的失败 | 认**绝对 exe 路径 + `-i`**（`MINE="$BEXE -i"`）。12-22 拿 `.31` 上活着的 bench 实测：旧图案 0 命中 / 新图案 2 命中（包装 + 真身）|
 
 （host 编译器版本**无关**：`allreg_base.o`(g++-12) 与 `allreg_gcc11.o` 逐核指令数完全相同，对象差 144B 只在
 `.comment`/符号表。别再往 gcc 版本上找。）
@@ -179,11 +181,16 @@ VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   ⚠ **`[36,56]` 是冲 K=50 的判据档，不是交付档** —— 这两档在 12-22 之前被文档混写过一次。
   ⚠ 诚实声明：`.12` 训练机下线时把原始文件 `pp54_a103_pool92_x_q59s32r1K46.yaml` 带走了，
   这份是**按报告 §7.15 / §7.23.6 表 64 记录的配额重建**的，其余字段与冻结配置逐字相同。
-* `run_cmcc_bench.sh` 有两道防作弊门：① 环境里出现 `S2_*`/`CRC_PREP_MIN`/`CUPHY_PUSCH_RX_PDBG`
+* `run_cmcc_bench.sh` 有三道防作弊门：① 环境里出现 `S2_*`/`CRC_PREP_MIN`/`CUPHY_PUSCH_RX_PDBG`
   直接拒绝跑分；② 每 5s 采 `nvidia-smi --query-compute-apps` 比对目标卡 uuid，对不上就标
-  `GPU_GUARD_FAIL 本轮作废`（就是为堵第 6 格而生的）。
-  ⚠ 守卫认的是 `-i <vectors>` 全串（不是光进程名）——否则共享机上别人的 bench 会让你一次
-  完全正常的 golden 被误判成 `GPU_GUARD_FAIL`（12-22 实测踩过一次，判定请看 `gpu_watch.txt` 的 PID→uuid）。
+  `GPU_GUARD_FAIL 本轮作废`（就是为堵第 6 格而生的）；③ 频门口径写进 `summary.txt`
+  （`clocks_sm before/after` + `lock_clocks=`），谁的轮锁了频一眼就能看出来。
+  ⚠ 守卫认的是**绝对 exe 路径 + `-i`**，不是向量目录也不是光进程名（第 11 格）：目录那条
+  永不命中，光进程名会把同机别人的 bench 算进 `other=[...]`。判定请看 `gpu_watch.txt` 的 PID→uuid。
+* **频率口径 = 不锁频**（`LOCK_CLOCKS=0`，默认）。这条不是偷懒：交付档那 10 轮全部是在
+  不锁频的共享卡上测的，`-lgc 1980` 在 L20 上也不是"锁到 1980"那么安静的事——它会改**别人**
+  也在用的卡的状态并在退出时 restore。要复现"那 10 轮"就得连这个条件一起复现。
+  要按上游口径锁频跑（需要 root）：`LOCK_CLOCKS=1 …`。
 * 取数别再用 `cp sweep_*.json`：结果真名是 `<前缀>_sweep_graphs_<uc>_<pattern>.json`
   （`sweep` **不在词首**，见 `measure/TDD/run.py:747`），那个 glob **永远抓不到** ⇒ 轮跑完了产物被静默丢掉。
   脚本现按 mtime 认本轮新产物，写 `runs/<tag>/result.json` 并留 `buffer-<K>.txt`（原始 stdout，
@@ -259,5 +266,10 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
   教训入册：判"挂死"之前先看 `loadavg` + `VmRSS` 两点斜率 + 进程 CPU 时间，再决定要不要下 `timeout`；
   `timeout` 值必须来自一次真实耗时测量，否则会把"慢"当成"死"，还会留下占着 GPU 的孤儿进程。
   **`[PDBG]` 无罪**，默认关闭这步照旧成立（它省的是 PUSCH 关键路径上的真实开销）。
+* **裸 clone 的**计时/位级**证据还差一次上板**（代码侧的两条拦路坑 = 第 10、11 格已修并在 .30
+  用假 nvidia-smi + 活 bench 验过；但"`opt/scripts/run_cmcc_bench.sh` 一条命令跑出
+  `[ref_check 49 cells] PASS`"这句话要的是 GPU 窗口，不能靠推演写成本文已完成）。
+  板上待跑：`VECTORS=… GPU=<卡> NUMA=<节点> CONFIG=opt/configs/cmcc_tdd_k49.yaml
+  BENCH=<clone 构建的 testBenches> bash opt/scripts/run_cmcc_bench.sh golden 49`。
 * **`K=50` 还没拿到板上 cap 判定**：`.31` 上此前那轮 `--gpu 4` 的数全部作废（第 6 格），已过的
   `[ref_check 50 cells] PASS` 也是 GPU#0 上跑的（数值口径有效，但不是目标卡）。**现交付档 = 单卡 K=49。**
