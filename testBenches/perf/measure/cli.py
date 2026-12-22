@@ -120,6 +120,21 @@ def arguments(*, detect_gpu: bool = True):
         required=True,
     )
     base.add_argument(
+        "--no_gpu_config",
+        action="store_true",
+        dest="no_gpu_config",
+        default=False,
+        help=(
+            "Measure with the GPU left exactly as you found it: skip 'nvidia-smi -lgc/-pl/-pm'. "
+            "Those three calls need root, and locking the clocks is not always the condition a "
+            "number was produced under -- e.g. the single-L20 CMCC deliverable is measured with "
+            "clocks unlocked, so on a shared node without sudo the upstream strict path aborts "
+            "before the bench starts. With this flag --freq is informational only: it is printed "
+            "next to the actual clocks so every log states the frequency the run really ran at. "
+            "Default is unchanged (upstream): apply the GPU config. See opt/BUILD_REPRO.md."
+        ),
+    )
+    base.add_argument(
         "--graph",
         action="store_true",
         dest="is_graph",
