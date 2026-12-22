@@ -283,8 +283,8 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 
 | 等式 | 说什么 | 判据（怎么算成立） | 实测结论 |
 |---|---|---|---|
-| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 18:5x 重放到 `0322db2`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编） |
-| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 把该 clone 对齐 tip `0322db2` 重编，md5 **一字不差**（`82f41c66 / 639ca66a / e5db91ea`）⇒ 成立 |
+| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 **19:38 UTC 重放到 tip `7d7acb0`**：`dirty=0`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编） |
+| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 对齐 `0322db2` 重编 md5 **一字不差**；**19:38 再对齐 tip `7d7acb0` 增量重编仍是 `82f41c66 / e5db91ea`**（六件全同）⇒ 成立 |
 | **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 2/6 轮 ⇒ **行为等式还没跑满** |
 
 ③ 是这三条里唯一需要 GPU 窗口的，也是唯一**还没结清**的：位级已经落地，容量轮次在计时机排队。
@@ -347,7 +347,7 @@ gpu_guard on_target=63 other=[]
   交付基准 = 报告 §7.15 表 45 那 **10/10 全过**，`PUSCH1` max 1229.8~1239.9µs（预算 1250 ⇒ 余量 10~20µs 档）。
 * **K=50 判据档**（`opt/configs/cmcc_tdd_k50.yaml`，`PDSCH=[36,56]`）：12-22 `.31`/GPU#4 裸 clone 自产栈
   实测两轮 `zE_r1` 最差余量 **+16.6µs**（PDSCH max 358.4 / PUSCH1 1215.0 / PUSCH2 1198.5 / PRACH 377.8）、
-  `zE_r2` **+17.6µs**；同一台机器同一晚**交付那颗 ldpc**（`90b64846`）同期最好只有 **+6.4µs**
+  `zE_r2` **+17.6µs**、`zE_r3` **+16.6µs**（三轮散度 ≤1.0µs）；同一台机器同一晚**交付那颗 ldpc**（`90b64846`）同期最好只有 **+6.4µs**
   ⇒ clone 自产栈不比交付慢（差的就是那颗 sp4）。**轮次还没跑满 6 轮，所以 K=50 仍不是交付档。**
 * 判据本身在 `opt/scripts/score_run.py` 里（与本文一致，别在文档外面维护第二份）：
   四通道齐 `PDSCH 28 / PUSCH1 4 / PUSCH2 4 / PRACH 4` + 逐 slot max + **最差余量 ≥15µs**。
@@ -399,6 +399,7 @@ green_context_sm_alloc: GPU has 92 SMs, total SMs allocated across 3 enabled cha
   ⚠ golden 轮**只证位级**：它带着 `--enable_ref_check`，时序数字不可用（`score_run.py` 会把这种轮判成 NA）。
 * **`K=50` 的板上 cap 判定 = 进行中，未达标**：早先那轮 `--gpu 4` 的数全部作废（第 6 格），
   已过的 `[ref_check 50 cells] PASS` 是在 GPU#0 上跑的（数值口径有效但不是目标卡）。
-  12-22 起在 `.31`/GPU#4 用裸 clone 自产栈重打：`zE_r1` +16.6µs / `zE_r2` +17.6µs（**2/6**），
+  12-22 起在 `.31`/GPU#4 用裸 clone 自产栈重打：`zE_r1` +16.6µs / `zE_r2` +17.6µs / `zE_r3` +16.6µs（**3/6**），
+  同窗交错跑的**交付那颗 ldpc**（A 臂 `90b64846`）三全无效（+6.4 / 超时 / +8.4µs），
   判据还缺"同臂 ≥6 轮"和一次 `other=[]` 的 K=50 位级轮。
   **现交付档 = 单卡 K=49。**
