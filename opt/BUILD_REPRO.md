@@ -54,6 +54,7 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | 6 | `testBenches/perf/measure/**/configure.py` 走 MPS 的那条分支 | `--gpu` **只喂 nvidia-smi**；bench 落在哪张物理卡只由 `CUDA_VISIBLE_DEVICES` 决定 ⇒ 多卡机上无论 `--gpu` 写几都跑成 device 0，**数字看着正常但测的是别人的卡** | `6c5adf6`：TDD+FDD 两条 MPS 分支都补 CVD。跑分壳另有运行期硬断言（见下） |
 | 7 | bench 自己的 stderr：`pusch_rx.cpp` 的 `[PDBG]` 每-launch 打印 | 我们自己的调试日志留在 PUSCH worker 关键路径上 ⇒ **所有延迟数字自带测量工装开销**（.12 的历史数字同样带着它） | `1677e65`：宏默认关（用宏而非 `if(0)`，否则格式串留在 `.rodata`，`strings` 门失效） |
 | 8 | toolchain：**交付的两颗 `allreg` TU 出自 ptxas 12.6，其余出自 12.8（混合工具链）** | 同一份文本 12.8 会把 `ldpc2_BG1_index_fp_x2_allreg_*` 里 6 颗核各编少 16~24 条（`8944/7768/9040/9040/8944/7768` → `8928/7752/...`） | **已结**（12-22）：默认构建**留在 12.8**（整树降 12.6 反而多 8 处差异且 host 侧编不动）；要与交付逐核对齐跑 `opt/scripts/mk_allreg126.sh`。详见下面『第 8 格已结』 |
+| 9 | configure 配方里 **CUPTI 的 targets triplet**：sbsa 版 CUDA 只有 `targets/sbsa-linux`，而配方里的 `ARCH=aarch64-linux-gnu` | 拿 `$ARCH` 拼 CUPTI 路径必然 miss ⇒ 旧写法回退到 sbsa 上根本不存在的 `extras/CUPTI/lib64` 且**不验存在性**：configure 全绿，一直到链接 `cuphy` 才报 `没有规则可制作目标 …/libcupti.so`。更阴的是那时 `cuphy_ldpc` 已编完 ⇒ 只编 ldpc 的实验看得见"成功"，只有 `TARGET=bench` 暴露（12-22 从 fork 全新克隆整树编译时踩中） | `configure_repro.sh` 改为按候选表解析且**全找不到就停**（显式给的 `CUPTI_LIB` 不存在也直接停，拒绝静默换路径）；`check_env.sh` 新增 `libcupti.so` 硬门 |
 
 （host 编译器版本**无关**：`allreg_base.o`(g++-12) 与 `allreg_gcc11.o` 逐核指令数完全相同，对象差 144B 只在
 `.comment`/符号表。别再往 gcc 版本上找。）

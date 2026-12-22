@@ -86,6 +86,19 @@ else
 fi
 if [ -x /usr/local/cuda-12.8/bin/cuobjdump ]; then ok "cuobjdump(普查用)" "/usr/local/cuda-12.8/bin/cuobjdump"
 else warn "cuobjdump(普查用)" "opt/tools/sassmulti.py 硬编码 /usr/local/cuda-12.8/bin/cuobjdump，没有就改工具里的路径或跳过门 c"; fi
+# CUPTI：链接 cuphy 用（bench 树必需）。12-22 全新克隆就是栽在这枚上——configure_repro.sh
+# 旧写法把 targets 目录按 $ARCH 拼（正确 triplet 是 sbsa-linux），miss 后回退到 sbsa 上根本不存在的
+# extras/CUPTI/lib64 且**不验存在性** ⇒ configure 全绿，链接期才报"没有规则可制作目标 libcupti.so"，
+# 而那时 cuphy_ldpc 已经编完，只编 ldpc 的实验根本看不见。所以这枚必须是硬门。
+CUPTI_HIT=""
+for _c in "$CUDA/targets/sbsa-linux/lib/libcupti.so" "$CUDA/targets/aarch64-linux/lib/libcupti.so" \
+          "$CUDA/targets/$ARCH/lib/libcupti.so" "$CUDA/extras/CUPTI/lib64/libcupti.so" \
+          "$PREFIX/lib/libcupti.so"; do
+  [ -e "$_c" ] || continue; CUPTI_HIT="$_c"; break
+done
+if [ -n "$CUPTI_HIT" ]; then ok "libcupti.so" "$CUPTI_HIT"
+else bad "libcupti.so" "$CUDA 下没有 libcupti.so（sbsa 真值在 targets/sbsa-linux/lib）⇒ cuphy 链不动；configure_repro.sh 会直接停，别硬跑"
+fi
 case "$(uname -m)" in
   aarch64) ok "宿主架构" "aarch64（与配方里 ARCH=$ARCH 一致）";;
   *) warn "宿主架构" "$(uname -m) ≠ aarch64 ⇒ 必须同时改 configure_repro.sh 的 ARCH 与三棵树，否则必挂";;
