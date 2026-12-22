@@ -55,6 +55,29 @@
 // #include "graph_group_count.h"
 // #define USE_NVTX 1
 
+// ---------------------------------------------------------------------------
+// [PDBG] launch-config dump used while bringing up S2 fuse / graph-exec updates.
+//
+// It was added in 93d1067 to work around a cuGraphUpload SIGSEGV on driver
+// 570.86.10 (aarch64), and it stayed in the hot path of the PUSCH worker:
+// three stderr writes per slot per cell (deRM / ldpc-per-TB / CRC), i.e. it is
+// pure measurement-tooling overhead that silently biases every latency number
+// we take. It is therefore compiled OUT by default.
+//
+// Re-enable with -DCUPHY_PUSCH_RX_PDBG=1 when debugging graph node params.
+// ---------------------------------------------------------------------------
+#ifndef CUPHY_PUSCH_RX_PDBG
+#define CUPHY_PUSCH_RX_PDBG 0
+#endif
+
+#if CUPHY_PUSCH_RX_PDBG
+#define CUPHY_PDBGF(...) fprintf(stderr, __VA_ARGS__)
+#else
+// Must drop the format string itself, not just the call: the acceptance gate is
+// `strings <bench> | grep -c PDBG` == 0, so an `if (0) fprintf(...)` is not enough.
+#define CUPHY_PDBGF(...)     do {                    } while (0)
+#endif
+
 namespace {
 
 void* alignPointer(void* ptr, size_t alignment)
@@ -6281,7 +6304,7 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_resetRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.resetKernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_rateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.kernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_clampRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.clampKernelNodeParamsDriver)));
-            fprintf(stderr,"[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
+            CUPHY_PDBGF("[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
             if (m_rateMatchNodeEnabled[fullSlotProcMode] != 1)
             {
                 m_rateMatchNodeEnabled[fullSlotProcMode] = 1;
@@ -6309,7 +6332,7 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
                 auto& tb = std::get<TbLdpcState>(m_ldpcState);
                 for(int i = 0; i < (s_noLdpc?0:tb.decode_desc_set.count()); ++i)
                 {
-                    fprintf(stderr,"[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
+                    CUPHY_PDBGF("[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
                     CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], tb.decoder_nodes[fullSlotProcMode][i], &tb.launch_configs[i].kernel_node_params_driver));
                     if(tb.decoder_nodes_enabled[fullSlotProcMode][i] != 1)
                     {
@@ -6361,7 +6384,7 @@ void PuschRx::updateFullSlotGraph(bool disableAllNodes, cuphyPuschFullSlotProcMo
         }
 
         if(!s_noCrc) {
-        fprintf(stderr,"[PDBG] crc shm=%u/%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_crcLaunchCfgs[0].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[1].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimZ,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimZ);
+        CUPHY_PDBGF("[PDBG] crc shm=%u/%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_crcLaunchCfgs[0].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[1].kernelNodeParamsDriver.sharedMemBytes,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.blockDimZ,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimX,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimY,m_crcLaunchCfgs[0].kernelNodeParamsDriver.gridDimZ);
         CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_crcNodes[fullSlotProcMode][0], &(m_crcLaunchCfgs[0].kernelNodeParamsDriver)));
         CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_crcNodes[fullSlotProcMode][1], &(m_crcLaunchCfgs[1].kernelNodeParamsDriver)));
         }
@@ -6703,7 +6726,7 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_resetRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.resetKernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_rateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.kernelNodeParamsDriver)));
             CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], m_clampRateMatchNode[fullSlotProcMode], &(m_rateMatchLaunchCfg.clampKernelNodeParamsDriver)));
-            fprintf(stderr,"[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
+            CUPHY_PDBGF("[PDBG] deRM shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",m_rateMatchLaunchCfg.kernelNodeParamsDriver.sharedMemBytes,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.blockDimZ,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimX,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimY,m_rateMatchLaunchCfg.kernelNodeParamsDriver.gridDimZ);}
             if (m_rateMatchNodeEnabled[fullSlotProcMode] != 1)
             {
                 m_rateMatchNodeEnabled[fullSlotProcMode] = 1;
@@ -6742,7 +6765,7 @@ void PuschRx::updateFullSlotOffloadingGraph(bool disableAllNodes, cuphyPuschFull
                 auto& tb = std::get<TbLdpcState>(m_ldpcState);
                 for(int i = 0; i < (s_noLdpc?0:tb.decode_desc_set.count()); ++i)
                 {
-                    fprintf(stderr,"[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
+                    CUPHY_PDBGF("[PDBG] ldpc i=%d shm=%u b=(%u,%u,%u) g=(%u,%u,%u)\n",i,tb.launch_configs[i].kernel_node_params_driver.sharedMemBytes,tb.launch_configs[i].kernel_node_params_driver.blockDimX,tb.launch_configs[i].kernel_node_params_driver.blockDimY,tb.launch_configs[i].kernel_node_params_driver.blockDimZ,tb.launch_configs[i].kernel_node_params_driver.gridDimX,tb.launch_configs[i].kernel_node_params_driver.gridDimY,tb.launch_configs[i].kernel_node_params_driver.gridDimZ);
                     CU_CHECK_EXCEPTION(cuGraphExecKernelNodeSetParams(graph_exec[2], tb.decoder_nodes[fullSlotProcMode][i], &tb.launch_configs[i].kernel_node_params_driver));
                     if(tb.decoder_nodes_enabled[fullSlotProcMode][i] != 1)
                     {
