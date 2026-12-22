@@ -25,7 +25,11 @@ def configure(args, mig, mig_gpu, connections, command, vectors, mode, k, target
         system = f"CUDA_DEVICE_MAX_CONNECTIONS={connections}"
     else:
         if args.mig is None:
-            system = f"CUDA_MPS_PIPE_DIRECTORY=. CUDA_LOG_DIRECTORY=. CUDA_DEVICE_MAX_CONNECTIONS={connections}"
+            # 必须显式带上 CUDA_VISIBLE_DEVICES={args.gpu}：--gpu 在本脚本里只喂 nvidia-smi（查名字/锁频/MIG），
+            # bench 真正用哪张物理卡只由 CVD 决定。缺了它 ⇒ 无论 --gpu 写几，bench 都落到进程内 device 0
+            # （= 物理 GPU#0），多卡机器上测出来的时延属于别人的卡，全部作废。
+            # 对照：上面 is_no_mps 分支本来就带 CVD，只有走 MPS 这条路漏了。
+            system = f"CUDA_VISIBLE_DEVICES={args.gpu} CUDA_MPS_PIPE_DIRECTORY=. CUDA_LOG_DIRECTORY=. CUDA_DEVICE_MAX_CONNECTIONS={connections}"
         else:
             system = f"CUDA_MPS_PIPE_DIRECTORY={mig_gpu} CUDA_LOG_DIRECTORY={mig_gpu} CUDA_DEVICE_MAX_CONNECTIONS={connections}"
 
