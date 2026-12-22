@@ -58,6 +58,8 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | 10 | `testBenches/perf/measure.py` 进门就 `sudo nvidia-smi -lgc <freq>`，且 `_nvsmi` 是 `check=True` | **没有 root 的机器上裸 clone 照本文跑，bench 根本不会启动**：yaml 里 `freq: 1980` ⇒ 第一次 nvidia-smi 配置调用就抛 `CalledProcessError` 整轮死掉。而我们的交付口径恰恰是**不锁频**（共享机不给 root），能锁频的机器又会测出**比交付更好**的数 ⇒ 两种都不是复现 | measure.py 新增 `--no_gpu_config`：跳过 `-lgc/-pl/-pm` **及其 restore**，并打印 `[gpu-config] apply=False requested_freq=… clocks_at_start=…`；`run_cmcc_bench.sh` 默认传它（`LOCK_CLOCKS=1` 才走上游严格路径），`summary.txt` 另存 `clocks_sm before/after` |
 | 11 | `run_cmcc_bench.sh` 自己的 GPU 守卫图案 | 守卫认 `-i $VECTORS`，可 bench 的 `-i` 参数**不是向量目录**而是 measure.py 现生成在 cwd 的 `<PERM>/vectors-<K>.yaml` ⇒ 图案命中 **0** 个进程 ⇒ `SEEN` 恒 0 ⇒ **每一轮**被自己盖成 `GPU_GUARD_FAIL 本轮作废`。照文档复现的人第一眼看到的是假的失败 | 认**绝对 exe 路径 + `-i`**（`MINE="$BEXE -i"`）。12-22 拿 `.31` 上活着的 bench 实测：旧图案 0 命中 / 新图案 2 命中（包装 + 真身）|
 
+| 12 | **`CUDA_DEVICE_MAX_CONNECTIONS` 到底谁定的**：`configure.py` 的公式，不是 launcher 的 `export` | 自研计时壳里那句 `export CUDA_DEVICE_MAX_CONNECTIONS=8` 看着像交付口径的一部分，实际**被 `configure.py` 的命令前缀覆盖**（`CUDA_DEVICE_MAX_CONNECTIONS={connections}` 是**行内赋值**，优先于继承的环境）⇒ 板上 bench 自证的是 `originally 16 / is 16`。两个方向都会出事：① 有人以为"仓库路径少了这枚开关"于是往 `run_cmcc_bench.sh` 补 8 ⇒ 凭空造出**第二个流并发口径**（8 vs 16），而数字看着都正常；② 有人拿我们旧壳的 8 去解释历史数字 ⇒ 解释错了 | **已实测钉死**：公式 `min(32, 2^floor(log2(96/(len(target)+1))))`（`measure/TDD/execute.py`），我们 `target=[8,42,42]` ⇒ **16**；仓库路径与自研壳**同值** ⇒ 复现无缺口。`run_cmcc_bench.sh` 现把 bench 自证的 `… is 16` + 三通道 `split_start / SM count` + 过订倍率一起抓进 `summary.txt`，口径由 bench 自证，不由谁的环境变量说了算 |
+
 （host 编译器版本**无关**：`allreg_base.o`(g++-12) 与 `allreg_gcc11.o` 逐核指令数完全相同，对象差 144B 只在
 `.comment`/符号表。别再往 gcc 版本上找。）
 
@@ -341,6 +343,24 @@ gpu_guard on_target=63 other=[]
   四通道齐 `PDSCH 28 / PUSCH1 4 / PUSCH2 4 / PRACH 4` + 逐 slot max + **最差余量 ≥15µs**。
   它还会替你挡三种把结论算反的坑：多 `UC+YY` 键漏样本、SDK 把空通道 `v>=0` 丢掉后那句假
   "100% on time"、以及 `constraints` 悄悄退回 SDK 默认 1500µs 的松口径。
+
+### ③ 的"同一份配置"怎么证：让 bench 自己认罪
+
+yaml 对不上不等于跑错，**bench 打印的实跑口径**才是证据。`run_cmcc_bench.sh` 现在把这三件抓进
+`summary.txt`（K=50 判据档 / K=49 交付档 实测原样）：
+
+```
+[TESTBENCH] CUDA_DEVICE_MAX_CONNECTIONS is 16                    # configure.py 现算，不是 launcher 导出的 8
+PDSCH     ctx[1]  PdschTxTestWorker     split_start: 36  SM count: 56   # K=50 判据档 [36,56]
+PDSCH     ctx[1]  PdschTxTestWorker     split_start: 32  SM count: 59   # K=49 交付档 [32,59]
+green_context_sm_alloc: GPU has 92 SMs, total SMs allocated across 3 enabled channels = 240 (2.6x oversubscription)
+```
+
+* `green_context_sm_alloc` 的语义是 **`[split_start, sm_count]`**（不是 SM-ID 区间，`split_start` 要按
+  granularity=2 取整）⇒ 判"配额对不对"只能看这三行，不能看 yaml 里的两个数字（第 6 条纪律同形）。
+* 板上 K=50 判据档与 `opt/configs/cmcc_tdd_k50.yaml`、K=49 交付档与 `opt/configs/cmcc_tdd_k49.yaml`
+  已逐字段对过（`diff` 只差 `testbench_folder`/`testvectors_folder`/`.h5` 路径与 `gpu`/`numa` 四处占位）
+  ⇒ **产出这些数字的配置 = 仓库里冻结的那份**，这是"clone 即复现"里配置那一半的证据。
 
 ## 还没结的账（写在这里，别当成已完成）
 

@@ -150,3 +150,15 @@ for f in "$PERM"/buffer-*.txt; do [ -f "$f" ] && mv -f "$f" "$OUT/"; done
 if [ "$MODE" = "cap" ] && [ -f "$OUT/result.json" ]; then
     "${PYTHON:-python3}" "$REPO/opt/scripts/score_run.py" "$OUT" >&2 || true
 fi
+
+# 实跑口径**自证**：把 bench 自己打印的三件抄进 summary.txt —— 口径由 bench 说了算，
+# 不由谁的环境变量或 yaml 的"应该值"说了算（12-22 实测：K=50 判据档 split_start 36/SM 56、
+# K=49 交付档 32/59；CUDA_DEVICE_MAX_CONNECTIONS 是 configure.py 现算的 16，不是 launcher 导出的 8）。
+# 必须在搬 buffer 之后做：save_buffers 的原始 stdout 已经落在 $OUT 里。
+ATT=$(grep -hE "CUDA_DEVICE_MAX_CONNECTIONS is|split_start: .*SM count:|total SMs allocated across" \
+        "$OUT"/buffer-*.txt 2>/dev/null \
+      | sed -E 's/^[0-9:.]+ [^ ]+ [A-Z]+\[[0-9]+\] //; s/^ +//' | sort -u | head -8)
+if [ -n "$ATT" ]; then
+    { echo "--- 实跑口径自证（bench 原始 stdout，非 yaml 转述）---"; echo "$ATT"; } >> "$OUT/summary.txt"
+    echo "$ATT" >&2
+fi
