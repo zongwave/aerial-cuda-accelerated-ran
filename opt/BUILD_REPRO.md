@@ -53,15 +53,105 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | 5 | 链接期导出白名单 `cuPHY/src/cuphy/cuphy.map`（尾部 `local: *`） | 重建的 bench 链接期 undefined reference，极易误判成"交付删了调用点" | `fd28d2e`：四枚 fuse 旋钮进 `global:`。改前改后 `libcuphy.so` 的 SASS md5 相同 ⇒ 只动 `.dynsym` |
 | 6 | `testBenches/perf/measure/**/configure.py` 走 MPS 的那条分支 | `--gpu` **只喂 nvidia-smi**；bench 落在哪张物理卡只由 `CUDA_VISIBLE_DEVICES` 决定 ⇒ 多卡机上无论 `--gpu` 写几都跑成 device 0，**数字看着正常但测的是别人的卡** | `6c5adf6`：TDD+FDD 两条 MPS 分支都补 CVD。跑分壳另有运行期硬断言（见下） |
 | 7 | bench 自己的 stderr：`pusch_rx.cpp` 的 `[PDBG]` 每-launch 打印 | 我们自己的调试日志留在 PUSCH worker 关键路径上 ⇒ **所有延迟数字自带测量工装开销**（.12 的历史数字同样带着它） | `1677e65`：宏默认关（用宏而非 `if(0)`，否则格式串留在 `.rodata`，`strings` 门失效） |
-| 8 | toolchain：**交付 ldpc 的真实 ptxas 是 12.6，不是 12.8** | 同一份文本 12.8 会把 `allreg` 家族 8 颗核编少若干条指令（`8944/7768/9040/9040/8944/7768` → `8928/7752/...`） | 未定版：等 C 臂（同文本 + 12.6 重编那两颗对象）与 B 臂同窗比价的结论；结论为"有效"则把"重建钉 ptxas 12.6"变成脚本硬约束 |
+| 8 | toolchain：**交付的两颗 `allreg` TU 出自 ptxas 12.6，其余出自 12.8（混合工具链）** | 同一份文本 12.8 会把 `ldpc2_BG1_index_fp_x2_allreg_*` 里 6 颗核各编少 16~24 条（`8944/7768/9040/9040/8944/7768` → `8928/7752/...`） | **已结**（12-22）：默认构建**留在 12.8**（整树降 12.6 反而多 8 处差异且 host 侧编不动）；要与交付逐核对齐跑 `opt/scripts/mk_allreg126.sh`。详见下面『第 8 格已结』 |
 
 （host 编译器版本**无关**：`allreg_base.o`(g++-12) 与 `allreg_gcc11.o` 逐核指令数完全相同，对象差 144B 只在
 `.comment`/符号表。别再往 gcc 版本上找。）
+
+## 第 8 格已结：交付是**混合工具链**（ptxas 12.6 只碰了两颗 TU）
+
+12-22 把三种构建口径全部与交付 `libcuphy_ldpc.so(90b64846)` 做了逐核普查（`opt/tools/sassmulti.py`，
+`kernels_total=361`）：
+
+| 构建方式 | 与交付差几颗核 | 差的到底是什么 |
+|---|---|---|
+| **默认**：整树 CUDA 12.8（= `opt/scripts/build_repro.sh` 不传任何参数） | **7** | 1 颗 = 有意的 sp4（`crcDownlinkPdschCodeBlocksKernel` 1120→1472）<br>6 颗 = `ldpc2_BG1_index_fp_x2_allreg_*`，12.8 各少 16~24 条（8944/7768/9040/9040/8944/7768 → 8928/7752/9016/9024/8928/7752） |
+| 整树改用 CUDA 12.6 | **13，而且编不完** | allreg 那 6 颗**对上了**，但反过来多出 8 颗：`fused_post_rm_scrambling{,_fast}`/`fused_dl_rm_and_modulation{,_fast}` 6 颗（47k~49k 条的 DL 主路径融合核，各差 36~48 条）、`ldpc2_BG2_reg_index_fp_desc_dyn_small{,_fp32}_tb` 与 `ldpc2_BG2_shm_index_fp_desc_dyn{,_tb}` 4 颗（差 16~120 条）、`crcDownlinkPdschTransportBlockKernel`/`crcUplinkPuschTransportBlockKernel` 各差 8 条。<br>host 侧更直接：**`cupti_helper.cpp` 用的 `CUpti_ActivityDeviceGraphTrace` 是 12.8 CUPTI 头里才有的类型** ⇒ `cuphy` 目标编译失败（`cuphy_ldpc` 能出，所以这条实验做得成） |
+| **默认 + 只把两颗 allreg TU 换成 12.6 产物**（`error_correction/ldpc2_index_fp_x2_allreg{,_regapp}.cu`） | **1** | 唯一那条就是上面那颗有意的 sp4 ⇒ **设备码与交付同一份**；另有 19 颗 allreg 核做过**逐条机器码**对拍，全同 |
+
+⇒ 三条纪律：
+
+1. **默认构建必须留在 CUDA 12.8**。"交付是 12.6 编的所以复现要整树钉 12.6"这个猜测是**错的**，
+   代价是把 6 颗 47k~49k 指令的 DL 融合核带偏。当时的命令留档在这里，别再重做：
+   `BUILD=... CUDA=/usr/local/cuda-12.6 CUPTI_LIB=/usr/local/cuda-12.8/targets/sbsa-linux/lib/libcupti.so
+   DELIVERED_LDPC=... bash opt/scripts/build_repro.sh lib`
+   （12.6 在 sbsa 上没有 `targets/*/lib/libcupti.so`，但有 `extras/CUPTI/lib64/libcupti.so`，
+   `configure_repro.sh` 的自动回退够用；真要硬上 12.6 整树，只给 CXX 追加 12.8 的 CUPTI `-isystem`，
+   别动 CUDA 编译器本身。）
+2. 要跟交付**逐字对齐设备码**：`BUILD=<构建树> DELIVERED_LDPC=<交付目录>/libcuphy_ldpc.so
+   bash opt/scripts/mk_allreg126.sh` —— 它从 build.make 里 `make -n` 抠出真实编译命令只换 nvcc 路径，
+   再用同一棵树的 `link.txt` 只替换那两枚 `.o` **+ `-o` 输出名（共 3 处，脚本会打印这 3 个
+   token 让你复核）**重链，产物只写 `$BUILD/allreg126/`，绝不覆盖构建树里那份。
+   12-22 脚本实测跑通：`kernels_total=361 differing=1`，唯一差异就是上表那对有意的 sp4。
+   （坑：`link.txt` 里**没有** `cd <dir> && ` 前缀——CMake 只对编译 recipe 把 `cd` 写进命令文本，
+   链接的工作目录是在 `cmake_link_script.cmake` 里用 `execute_process(WORKING_DIRECTORY …)` 给的。
+   所以工作目录取 target 的 bin 目录，别去 parse `link.txt`。）
+3. **还没结的是性能不是口径**：这 6 颗 allreg 在 12.8 下少 16~24 条指令，不等于更快
+   （这几颗是寄存器/延迟绑定）。判据只有一个：同一安静窗口与默认 12.8 构建交错比价 + 板上
+   `[ref_check 50 cells] PASS`。C 臂(`a2354089`) vs B 臂(`442f698a`) 的同窗比价在 `.31` 排队中
+   （共享机 load 60~75，高负载数一律不采信）。**在此之前交付档仍是单卡 K=49，别拿 12.6 产物替交付。**
+
+## 依赖三棵树 + 一个 python：仓库外的东西到底有哪些（12-22 补齐）
+
+"clone 下来就能编"这句话**只在代码层成立**。这条构建链真正的外部输入有 5 件，全部不在仓库里，
+而且它们不是"缺了会报错"这么温和——有的缺了是**静默换口径**：
+
+| 外部输入 | 缺了会怎样 | 怎么取 |
+|---|---|---|
+| `~/acar-prefix` | 一半的 `find_package` 用 `QUIET`（见 inject.cmake）⇒ 缺包**不报错**，编译期才炸或干脆链出另一套语义 | root-free deb：`~/acar-prefix/rdeb.sh <pkg>`（从 ubuntu-ports jammy-updates arm64 拉 deb 再 `dpkg-deb -x` 进前缀，无需 root）。新机**最快是整树 rsync** |
+| `~/acar-prefix-trt` | `NVINFER`/`NVONNXPARSER` 指空 ⇒ configure 直接失败（这一件是响的） | TensorRT 的 deb 解到 `usr/lib/aarch64-linux-gnu` |
+| `~/acar-src/fmtlog-2.0.0` | `cuPHY/nvlog` 要 link `fmtlog-shared/-static`；12-22 起 inject.cmake **直接 fatal**（以前是难看的中间态失败） | GitHub `fmtlib/fmtlog` tag v2.0.0 解出即可；`FMTLOG=<dir>` 可指过去 |
+| `~/acar-prefix-szip` | `acar-prefix/lib/libsz.so` 是**指向它的绝对软链** ⇒ 单独 rsync acar-prefix 就得到断链，`-lsz` 找不到（历史上是靠 `/tmp/linklibs` 临时绕的，那是第 9 格那种坑） | 一起 rsync，或在自有 `-L` 目录放一个 `libsz.so → libsz.so.2` |
+| 提供 pybind11 的 python（`PYBIN`） | `pybind11_DIR` 解析不出来 ⇒ configure 失败 | `python3 -m venv ~/wzong/venvs/oran && .../pip install pybind11` |
+
+（`CUTLASS` 那枚 `-isystem` 是**历史遗留**：全仓 grep 不到任何 `cutlass` 引用，缺了不影响
+`cuphy`/`cuphy_ldpc`/bench 三个 target。留着只为与原命令行逐字对齐，`check_env.sh` 记 INFO 不记 FAIL。）
+
+`.30`（本机，编译机）实测清单指纹，供"我拷的这三棵树对不对"对账：
+
+| 目录 | 条目数 | 字节 | 文件清单指纹（`find <d> -printf '%P %s\n' \| sort \| sha256sum` 前 16） |
+|---|---|---|---|
+| `~/acar-prefix` | 6401 | 317,443,839 | `6f5bc80dae612d8e` |
+| `~/acar-prefix-trt` | 49 | 1,678,789,495 | `3725d2d6f5f8dce2` |
+| `~/acar-src` | 7420 | 176,601,941 | `30cd1c476a0eb964` |
+| `~/acar-prefix-szip` | 11 | 40,152 | `9e926d1d4d53cf30` |
+
+```bash
+# 新机取依赖（整树拷贝口径，最省事；注意 acar-prefix-szip 必须一起拷）
+rsync -a --info=progress2 <src>:~/acar-prefix <src>:~/acar-prefix-trt <src>:~/acar-prefix-szip ~/
+rsync -a <src>:~/acar-src/fmtlog-2.0.0 ~/acar-src/          # 只需要 fmtlog 这一支
+# 计时机不需要这三棵树（.31 上就没有 acar-src）：它只跑编译机送过去的产物 + cuda12 运行库。
+```
+
+**别靠记忆体检**，跑这个（清单是从 `build-1222u/CMakeCache.txt` 与 inject.cmake 里实际生效的
+绝对路径逐条抄的）：
+
+```bash
+bash opt/scripts/check_env.sh            # 只体检构建；GPU=4 附带看目标计时卡的显存/负载
+```
+
+它把每一项打成 `PASS/FAIL/WARN/INFO` 并在有 FAIL 时非 0 退出，专门堵三种"看着像环境好的假绿"：
+doca/dpdk 的 `.pc` 不在（CMake 会**静默**落到 `$PREFIX/doca-stub`，报错点在很后面）、
+`libsz.so` 断链、`skip-worktree`/脏工作区让"这棵树"其实不等价于分支内容。
+
+### inject.cmake 已进仓库（12-22）
+
+`-DCMAKE_PROJECT_INCLUDE` 原来指向 `~/acar-prefix/cmake/inject.cmake`——那是**仓库外的一份构建配方**，
+里面定义着 `gsl_CONFIG_DEFAULTS_VERSION=1`（gsl-lite 语义开关）并把 fmtlog 做成
+`fmtlog-shared/-static` 两个 target 供 `cuPHY/nvlog` 直接 link。它丢了不会有人告诉你，
+二进制却已经换了一套语义 ⇒ 与"丢的是编译参数"那三次事故同形。现在：
+
+* 仓库内 `opt/cmake/inject.cmake` 是**默认**（`configure_repro.sh` 的 `PROJECT_INCLUDE` 指它）；
+* 与原件的唯一语义差异：fmtlog 源目录从写死 `/home/ft/acar-src/fmtlog-2.0.0` 改成读
+  `-DACAR_FMTLOG_SRC`（由 `FMTLOG` 变量传入，缺省 `$HOME/acar-src/fmtlog-2.0.0`），
+  目录不存在直接 `FATAL_ERROR`；同一台机器上解析结果相同 ⇒ 产物逐字节不变（见下面实测行）。
+* 想比对可显式 `PROJECT_INCLUDE=$HOME/acar-prefix/cmake/inject.cmake` 指回历史原件。
 
 ## 一条命令的复现路径
 
 ```bash
 git clone -b opt/cmcc-l20 https://github.com/zongwave/aerial-cuda-accelerated-ran.git && cd aerial-cuda-accelerated-ran
+bash opt/scripts/check_env.sh                         # 先体检仓库外那 5 件外部输入（有 FAIL 就别往下走）
 bash opt/scripts/build_repro.sh bench                 # configure→build→三道验收门（含 md5）
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50   # 位级门
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门
