@@ -86,6 +86,7 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | 11 | `run_cmcc_bench.sh` 自己的 GPU 守卫图案 | 守卫认 `-i $VECTORS`，可 bench 的 `-i` 参数**不是向量目录**而是 measure.py 现生成在 cwd 的 `<PERM>/vectors-<K>.yaml` ⇒ 图案命中 **0** 个进程 ⇒ `SEEN` 恒 0 ⇒ **每一轮**被自己盖成 `GPU_GUARD_FAIL 本轮作废`。照文档复现的人第一眼看到的是假的失败 | 认**绝对 exe 路径 + `-i`**（`MINE="$BEXE -i"`）。12-22 拿 `.31` 上活着的 bench 实测：旧图案 0 命中 / 新图案 2 命中（包装 + 真身）|
 
 | 12 | **`CUDA_DEVICE_MAX_CONNECTIONS` 到底谁定的**：`configure.py` 的公式，不是 launcher 的 `export` | 自研计时壳里那句 `export CUDA_DEVICE_MAX_CONNECTIONS=8` 看着像交付口径的一部分，实际**被 `configure.py` 的命令前缀覆盖**（`CUDA_DEVICE_MAX_CONNECTIONS={connections}` 是**行内赋值**，优先于继承的环境）⇒ 板上 bench 自证的是 `originally 16 / is 16`。两个方向都会出事：① 有人以为"仓库路径少了这枚开关"于是往 `run_cmcc_bench.sh` 补 8 ⇒ 凭空造出**第二个流并发口径**（8 vs 16），而数字看着都正常；② 有人拿我们旧壳的 8 去解释历史数字 ⇒ 解释错了 | **已实测钉死**：公式 `min(32, 2^floor(log2(96/(len(target)+1))))`（`measure/TDD/execute.py`），我们 `target=[8,42,42]` ⇒ **16**；仓库路径与自研壳**同值** ⇒ 复现无缺口。`run_cmcc_bench.sh` 现把 bench 自证的 `… is 16` + 三通道 `split_start / SM count` + 过订倍率一起抓进 `summary.txt`，口径由 bench 自证，不由谁的环境变量说了算 |
+| 15 | **yaml 里的 `gpu` / `numa` / `testbench_folder` 是"CLI 没给才生效"的默认值**（`testBenches/perf/measure/cli.py`：yaml 展开成 argv，但 `if flag in remaining_argv: continue`；别名 `testbench_folder→--cuphy`、`testvectors_folder→--vectors`） | 板上那份 K=50 计时 yaml 实测写着 **`gpu: 7`、`numa: 5`、`testbench_folder: <airan>/build-cp/testBenches`（这目录在计时机上根本不存在）**，而 E 轮真实跑的是 **GPU#4 / NUMA 4 / `bench_clone`** —— 全靠跑分壳显式传 `--gpu/--numa/--cuphy` 把它压掉。⇒ 两个方向都会出事：① 有人拿 yaml 去解释板上数字（"原来测的是 7 号卡？"）解释错了；② 有人写一支忘了传 `--numa` 的新壳 ⇒ yaml 的 5 被**静默注入**，换了一次 CPU/内存绑定而数字看着完全正常（`numactl` 绑定不进结果文件，事后无从发现） | 新增第五道门 **`opt/scripts/check_yaml_equiv.py`**：不靠肉眼 diff，直接**用 `measure.py` 自己那套 argparse** 把"板上 yaml"与"仓库冻结配置"各解析一遍，判据 = **解析后的 namespace 逐字段相同 + argparse 不收而下游直读的 YAML-only 段（`latency_budget`/`green_context_sm_alloc`/`override_test_vectors`/`start_delay`…）逐字相同**；原文差异另列并逐条 WARN"今天无害仅因壳显式传了 X"。两档实测 `EQUIV rc=0`，拿 k49 档去比 k50 现场 ⇒ `FAIL rc=1`（有牙） |
 | 14 | **跑分那颗 python 的运行期依赖**：`measure.py` 顶层 `import h5py/yaml/numpy`、`measure/nomig.py` 顶层 `from cuda.bindings import runtime` | configure 与编译**全绿**，一路到 MPS 配好、bench 起来之后才在 traceback 里死 ⇒ 几十分钟的板窗白等，而且形状看着像"板卡/环境问题"。（12-22 在 `.30` 拿裸 clone 构建树实测撞上：`ModuleNotFoundError: No module named 'cuda'`。注意跑分用的是 `PYTHON`，**不是**构建那颗 `PYBIN`(pybind11)） | `run_cmcc_bench.sh` 加 1 秒 preflight：缺 ⇒ **退出码 9** 并打印该装什么（`pip install pyyaml numpy h5py cuda-python`）；`check_env.sh` 新增 `跑分 python 运行期依赖` 一项，构建机用不着 ⇒ 记 **WARN** 不记 FAIL（编译机/计时机各管一段是本项目的常规，见上面第 3 条前提） |
 | 13 | **provenance 档案里的工具链版本是从 `PATH` 抄的**（我们自己那份 `build_stamp.E.txt` 就写成了 `nvcc=V13.0.88`） | 本文 ② 的 md5 指纹**前提是 nvcc/ptxas V12.8.93**，而档案说这堆 md5 出自 13.0 ⇒ 后来的人据此判定"文档钉 12.8 是错的"，于是拿 13.0 重编 ⇒ 设备码变、**指纹全废**（第 8 格那 6 颗 allreg 就是这么被牵出来的）。真相：那棵树的 `CMakeCache.txt` 里 `CMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc`，`build.make` 用的也是它，13.0 只是构建机 PATH 上的默认值 | `f6eff53`：`build_repro.sh` 在打 md5 **之前**先打三件真值（`CMakeCache` 的 `CMAKE_CUDA_COMPILER` + `$CUDA/bin/nvcc` + `$CUDA/bin/ptxas`），PATH 上版本不同就额外 WARN。纪律：**provenance 只记本次构建真正引用的那个 `$CUDA/bin`，PATH 版本单独标注为"非本次所用"** |
 
@@ -195,6 +196,8 @@ VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50 
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门（K=50 判据档）
 python3 opt/scripts/score_run.py runs/<cap 那轮的 tag>                        # 事后重放/换机复算用
 python3 opt/scripts/check_doc_refs.py                                         # 1 秒：文档引用的文件确实都在仓库里
+python3 opt/scripts/check_yaml_equiv.py <板上 yaml> opt/configs/cmcc_tdd_k50.yaml \
+    --cuphy <bench 目录> --vectors <向量目录> --gpu 0 --numa 0 --start 50 --cap 50 --render   # 配置等价门（离线 5 秒）
 #   ^ cap 模式**跑完自动打分**（结论直接打在 stderr，不用你记住还有第二个命令）；golden 模式不判
 
 # **复现已交付的那一档**（1 张 L20 ⇒ K=49，报告 §7.15 表 45：10/10、PUSCH1 max 1229.8~1239.9）
@@ -410,9 +413,26 @@ green_context_sm_alloc: GPU has 92 SMs, total SMs allocated across 3 enabled cha
 
 * `green_context_sm_alloc` 的语义是 **`[split_start, sm_count]`**（不是 SM-ID 区间，`split_start` 要按
   granularity=2 取整）⇒ 判"配额对不对"只能看这三行，不能看 yaml 里的两个数字（第 6 条纪律同形）。
-* 板上 K=50 判据档与 `opt/configs/cmcc_tdd_k50.yaml`、K=49 交付档与 `opt/configs/cmcc_tdd_k49.yaml`
-  已逐字段对过（`diff` 只差 `testbench_folder`/`testvectors_folder`/`.h5` 路径与 `gpu`/`numa` 四处占位）
+* 板上那份 yaml 与仓库冻结配置**等价**这件事现在有机器判据了（12-22 换成 `opt/scripts/check_yaml_equiv.py`，
+  在此之前本文写的是"肉眼 `diff` 只差四处占位"—— 那句话**不够**，因为 yaml 原文相同/不同都不等于口径相同，
+  真正的口径由 `cli.py` 的"CLI 覆盖 yaml"规则决定，见坑表第 15 格）。实测原样（`.31`，`oran31` 那颗 python）：
+  ```
+  # 板上 pp54_..._qH.yaml（K=50 计时档） vs opt/configs/cmcc_tdd_k50.yaml
+  --- yaml 原文差异（3 处）---  /gpu 板上=7|仓库=4   /numa 板上=5|仓库=4
+                               /testbench_folder 板上=…/build-cp/testBenches | 仓库=…/bench_clone
+  --- 解析后的 namespace 差异（0 处）---
+  cfld=…/bench_clone  vfld=…/cmcc  gpu=4  numa=4  start=50  cap=50  is_ref_check=False   （两边相同）
+  EQUIV: 解析后 namespace 逐字段相同，且 YAML-only 段无差异          rc=0
+  ```
+  K=49 交付档（`…_qH_k49.yaml` vs `opt/configs/cmcc_tdd_k49.yaml`）同一条命令同样 `EQUIV rc=0`。
   ⇒ **产出这些数字的配置 = 仓库里冻结的那份**，这是"clone 即复现"里配置那一半的证据。
+  ⚠ 那 3 处原文差异不是笔误，是历史 yaml 带着的旧机器字段（`gpu: 7` 是这台共享机最初的卡号），
+  今天全靠 CLI 显式参数压住 —— **别删那三行去"对齐"，也别信它们**：判口径只认脚本的解析结果。
+  重放（不需要 GPU，5 秒）：
+  ```bash
+  python3 opt/scripts/check_yaml_equiv.py <板上 yaml> opt/configs/cmcc_tdd_k50.yaml \
+      --cuphy <bench_clone 目录> --vectors <CMCC 向量目录> --gpu 4 --numa 4 --start 50 --cap 50 --render
+  ```
 * **运行时库解析也对过拍**（跨机跑分的必查项：编译在 A 机、计时在 B 机，`ldd` 一旦蹭到别的树，
   数字就是另一套语义）：同一颗 `bench_clone` 二进制，分别用两条跑分壳各自的 `LD_LIBRARY_PATH`
   跑 `ldd -r` ⇒ **53 条解析逐条相同，`not found` 均为 0**
