@@ -89,6 +89,7 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | 15 | **yaml 里的 `gpu` / `numa` / `testbench_folder` 是"CLI 没给才生效"的默认值**（`testBenches/perf/measure/cli.py`：yaml 展开成 argv，但 `if flag in remaining_argv: continue`；别名 `testbench_folder→--cuphy`、`testvectors_folder→--vectors`） | 板上那份 K=50 计时 yaml 实测写着 **`gpu: 7`、`numa: 5`、`testbench_folder: <airan>/build-cp/testBenches`（这目录在计时机上根本不存在）**，而 E 轮真实跑的是 **GPU#4 / NUMA 4 / `bench_clone`** —— 全靠跑分壳显式传 `--gpu/--numa/--cuphy` 把它压掉。⇒ 两个方向都会出事：① 有人拿 yaml 去解释板上数字（"原来测的是 7 号卡？"）解释错了；② 有人写一支忘了传 `--numa` 的新壳 ⇒ yaml 的 5 被**静默注入**，换了一次 CPU/内存绑定而数字看着完全正常（`numactl` 绑定不进结果文件，事后无从发现） | 新增第五道门 **`opt/scripts/check_yaml_equiv.py`**：不靠肉眼 diff，直接**用 `measure.py` 自己那套 argparse** 把"板上 yaml"与"仓库冻结配置"各解析一遍，判据 = **解析后的 namespace 逐字段相同 + argparse 不收而下游直读的 YAML-only 段（`latency_budget`/`green_context_sm_alloc`/`override_test_vectors`/`start_delay`…）逐字相同**；原文差异另列并逐条 WARN"今天无害仅因壳显式传了 X"。两档实测 `EQUIV rc=0`，拿 k49 档去比 k50 现场 ⇒ `FAIL rc=1`（有牙） |
 | 14 | **跑分那颗 python 的运行期依赖**：`measure.py` 顶层 `import h5py/yaml/numpy`、`measure/nomig.py` 顶层 `from cuda.bindings import runtime` | configure 与编译**全绿**，一路到 MPS 配好、bench 起来之后才在 traceback 里死 ⇒ 几十分钟的板窗白等，而且形状看着像"板卡/环境问题"。（12-22 在 `.30` 拿裸 clone 构建树实测撞上：`ModuleNotFoundError: No module named 'cuda'`。注意跑分用的是 `PYTHON`，**不是**构建那颗 `PYBIN`(pybind11)） | `run_cmcc_bench.sh` 加 1 秒 preflight：缺 ⇒ **退出码 9** 并打印该装什么（`pip install pyyaml numpy h5py cuda-python`）；`check_env.sh` 新增 `跑分 python 运行期依赖` 一项，构建机用不着 ⇒ 记 **WARN** 不记 FAIL（编译机/计时机各管一段是本项目的常规，见上面第 3 条前提） |
 | 13 | **provenance 档案里的工具链版本是从 `PATH` 抄的**（我们自己那份 `build_stamp.E.txt` 就写成了 `nvcc=V13.0.88`） | 本文 ② 的 md5 指纹**前提是 nvcc/ptxas V12.8.93**，而档案说这堆 md5 出自 13.0 ⇒ 后来的人据此判定"文档钉 12.8 是错的"，于是拿 13.0 重编 ⇒ 设备码变、**指纹全废**（第 8 格那 6 颗 allreg 就是这么被牵出来的）。真相：那棵树的 `CMakeCache.txt` 里 `CMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc`，`build.make` 用的也是它，13.0 只是构建机 PATH 上的默认值 | `f6eff53`：`build_repro.sh` 在打 md5 **之前**先打三件真值（`CMakeCache` 的 `CMAKE_CUDA_COMPILER` + `$CUDA/bin/nvcc` + `$CUDA/bin/ptxas`），PATH 上版本不同就额外 WARN。纪律：**provenance 只记本次构建真正引用的那个 `$CUDA/bin`，PATH 版本单独标注为"非本次所用"** |
+| 16 | **`opt/tools/sassmulti.py` 按符号名比对，而匿名 namespace 的内部符号名里嵌了源文件路径哈希** | 换了构建目录的裸 clone 拿它和打指纹那份对拍 `libcuphy.so` ⇒ 假报 `kernels_total=1152 differing=140`（70 只在前 / 70 只在后），形状完全像"少编或多编了一批核"，很容易被误判成 configure 少了某个 `find_package` 而回头折腾依赖树（第 9 格那种） | **加 `--norm`**（12-22 实测）：`nvcc` 给 `_GLOBAL__N__<8hex>_<len>_<file>_cu_<8hex>…` 加的**第一枚**哈希取自源文件路径 —— 换目录只变它，`_cu_` 后那枚不变 ⇒ 归一后同一对产物 **1082 颗核 differing=0**。牙齿：同一支带 `--norm` 去和交付 ldpc 对拍照样报 `differing=7`（1 有意 sp4 + 6 allreg ptxas 差）⇒ 它不是把差异一律抹平。`libcuphy_ldpc.so` 不受影响（361 颗全是 extern 名）—— 这格只在比 `libcuphy.so`/bench 时咬人 |
 
 （host 编译器版本**无关**：`allreg_base.o`(g++-12) 与 `allreg_gcc11.o` 逐核指令数完全相同，对象差 144B 只在
 `.comment`/符号表。别再往 gcc 版本上找。）
@@ -321,9 +322,9 @@ sha256（约 0.5 秒），缺文件或指纹不符 ⇒ **退出码 8**，在碰 
 
 | 等式 | 说什么 | 判据（怎么算成立） | 实测结论 |
 |---|---|---|---|
-| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 **19:38 UTC 重放到 tip `7d7acb0`**：`dirty=0`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编） |
-| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 对齐 `0322db2` 重编 md5 **一字不差**；**19:38 再对齐 tip `7d7acb0` 增量重编仍是 `82f41c66 / e5db91ea`**（六件全同）⇒ 成立 |
-| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 **3/6** 轮 ⇒ **行为等式还没跑满** |
+| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 **19:38 UTC 重放到 tip `7d7acb0`**：`dirty=0`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编）；12-22 **21:33 UTC 再重放到 tip `1c4151f`**，这次不是在同一棵树上 `checkout`，而是 `git clone -b opt/cmcc-l20 git@github.com:zongwave/aerial-cuda-accelerated-ran.git` **落到新目录** `repro-clone1223-2132`：`dirty=0`、**全量**重编，三门全绿（`PDBG]=0` / `.dynsym=2` / `kernels_total=361`）+ 离线门 `HOSTCHECK PASS`、`check_doc_refs PASS(45)`、两档 `check_yaml_equiv EQUIV rc=0` ⇒ 成立） |
+| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 对齐 `0322db2` 重编 md5 **一字不差**；**19:38 再对齐 tip `7d7acb0` 增量重编仍是 `82f41c66 / e5db91ea`**（六件全同。<br>⚠ 这条等式**绑构建路径**：21:33 那次换到新目录全量重编，六件里 5 件 md5 变了（`readelf -d` 实测 `RUNPATH` 印着构建树绝对路径），只有 `libfmtlog-shared.so` 逐字节不变 ⇒ 换目录时判据换成**逐核设备码**：ldpc `361 differing=0`、`libcuphy.so` 加 `--norm` 后 `1082 differing=0`、bench 6 颗 `differing=0`（下面前提 2 有全部数字）⇒ 仍成立，但要按换路径那条判 |
+| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测；K=50 容量按**臂**分开计：**裸 clone 自产的 E 臂 5/6 轮 PASS**（最差余量 +16.6 / +17.6 / +16.6 / +16.6 / +16.6µs，散度 ≤1.0µs，每轮自带 `loadprofile.txt`），**交付臂（混合工具链那颗 ldpc `90b64846`）同期 0/6**（最好只有 +6.4µs，卡在 PDSCH）⇒ **行为等式还没跑满；且 K=50 若要交付，交付件必须是 E 栈** |
 
 ③ 是这三条里唯一需要 GPU 窗口的，也是唯一**还没结清**的：位级已经落地，容量轮次在计时机排队。
 别把 ①② 成立说成"复现完成"。
@@ -335,7 +336,15 @@ sha256（约 0.5 秒），缺文件或指纹不符 ⇒ **退出码 8**，在碰 
 ⇒ 三门全绿（`PDBG]=0` / `.dynsym=2` / `kernels_total=361`）、六件 md5 与下表一字不差，
 而且**六件产物的 mtime 一个都没变**（仍是上一次全量构建的 12:36~12:52，本轮 20:25 UTC）
 ⇒ "零编译动作"是拿 mtime 证的，不是看 `Built target` 那几行猜的。
-除这两类之外的任何文件（哪怕 `cuPHY/` 里一个 `.h`）动了都必须重编重打 md5，不许引用本节。
+跑分侧 python（`testBenches/perf/measure.py`、`testBenches/perf/measure/cli.py`）**也不破坏 ②**，
+但这不是推定而是 12-22 实测：① 全仓 `CMakeLists.txt`/`*.cmake` grep 不到 `measure` 这个 target 输入
+（只有 cuMAC 里两句无关的 option 说明）⇒ 它不进任何编译输入；② 从打指纹那次用的 `b6987df` 到 tip
+`1c4151f`，`diff --name-only` 除了 `opt/**`+`README.md` 恰好只多出这两支 python，拿 tip 全新 clone
+**全量**重编后逐核普查与打指纹那份**全同**（`361` / `1082` / `6` 三条 differing 全 0）。
+⚠ 但它是 **③ 的一部分**：跑分壳行为变了就得重跑仓库壳那轮（`opt/scripts/run_cmcc_bench.sh`），
+不许只引用旧墙钟。
+除这三类（`opt/**`、分支根 `README.md`、跑分侧 python）之外的任何文件（哪怕 `cuPHY/` 里一个 `.h`）
+动了都必须重编重打 md5，不许引用本节。
 
 ### ② 的期望产物指纹（E 臂 = 裸 clone 自产整栈，当前 tip）
 
@@ -353,9 +362,15 @@ sha256（约 0.5 秒），缺文件或指纹不符 ⇒ **退出码 8**，在碰 
 1. 工具链必须是 **nvcc/ptxas V12.8.93**（`CUDA=/usr/local/cuda-12.8`）。12.6/13.0 都会改变设备码
    （第 8 格），`.30` 的**默认** `nvcc` 是 **V13.0.88** —— 所以 `configure_repro.sh` 里 CUDA 路径是
    **钉死缺省**而不是 `which nvcc`，`check_env.sh` 会先把它打出来。
-2. 构建**绝对路径**要一致：RUNPATH/调试串里嵌了绝对路径 ⇒ 换目录重编必然换 md5。换路径时用
-   `opt/tools/sassmulti.py` 比指令数（口径：与交付 `kernels_total=361 differing=1`，唯一那条就是 sp4；
-   不加 `mk_allreg126.sh` 时是 `differing=7`，多出的 6 颗是 allreg 的 ptxas 差）。
+2. 构建**绝对路径**要一致：RUNPATH/调试串里嵌了绝对路径 ⇒ 换目录重编必然换 md5。12-22 **21:33~22:35 UTC**
+   拿 GitHub tip `1c4151f` 全新 clone 到**新目录**（`repro-clone1223-2132`）**全量**重编实测：六件里
+   **5 件 md5 变，只有 `libfmtlog-shared.so` 逐字节不变**（它不嵌路径），且 `readelf -d` 直接印出
+   `RUNPATH=<构建树绝对路径>/…` ⇒ **md5 等式只在打指纹那棵树的路径上成立**，别拿它要求别人。
+   换路径改判**逐核设备码**（这才是"同一份码"的定义）：`libcuphy_ldpc.so` 与打指纹那份
+   **`kernels_total=361 differing=0`**；`libcuphy.so` 必须加 `--norm`（第 16 格）后 **`1082  differing=0`**；
+   bench 自身 **6 颗 differing=0** ⇒ 换目录的裸 clone 与板上那颗在设备码层同一份。
+   与**交付**对拍的口径不变：`kernels_total=361 differing=1`（跑过 `mk_allreg126.sh`）/
+   `differing=7`（默认 12.8，多出 6 颗 allreg 的 ptxas 版本差）。
 3. **计时机上编不了**：`.31`（共享 GPU 节点）只有 `/usr/local/cuda-13.0`，没有 12.8/12.6
    ⇒ `check_env.sh` 在 nvcc 那一项直接 FAIL。这是**特性**（挡住"顺手在计时机上编一份第二个真值"），
    常规做法就是现在这套：一台有 12.8 的机器编 + scp 产物到计时机跑。
