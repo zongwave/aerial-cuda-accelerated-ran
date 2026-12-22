@@ -89,11 +89,34 @@ LDFLAGS="-L$PREFIX/usr/lib/$ARCH -L$PREFIX_TRT/usr/lib/$ARCH -L$PREFIX/lib -L$PR
 # bench 树（build-1222u）实测**必须**多这一枚，否则 bench 链接期 undefined reference 直接 RC=2；
 # 原配方没写，是当时命令行后面手追的 —— 这里显式做成变量，只在 TARGET=bench 时进 EXE_LINKER_FLAGS。
 BENCH_LINK_FLAGS="${BENCH_LINK_FLAGS:--Wl,--allow-shlib-undefined}"
-# CUPTI：sbsa 上 CUPTI **不在** $CUDA/extras/CUPTI/lib64（那条路径在 sbsa 根本不存在，
-# 老配方里那是 x86 习惯），真值在 targets/<arch>/lib。build-1222/build-1222u 的 CMakeCache
-# 实测都是 $CUDA/targets/sbsa-linux/lib/libcupti.so ⇒ 以 cache 为准。
-CUPTI_LIB="${CUPTI_LIB:-$CUDA/targets/$ARCH/lib/libcupti.so}"
-[ -e "$CUPTI_LIB" ] || CUPTI_LIB="$CUDA/extras/CUPTI/lib64/libcupti.so"
+# CUPTI 的真值在 $CUDA/targets/<triplet>/lib/libcupti.so，而 **triplet 不等于 $ARCH**：
+# sbsa 版 CUDA 只有 `targets/sbsa-linux`，$ARCH 是 `aarch64-linux-gnu`，拿它拼路径必然不存在。
+# 12-22 从 fork 全新克隆整树编译时炸在这里，而且旧写法有两层错：
+#   ① 用 $ARCH 拼 targets 目录 ⇒ 一定 miss；
+#   ② miss 之后回退到 `$CUDA/extras/CUPTI/lib64/libcupti.so`（sbsa 上连目录都没有）却**不验存在性**，
+#      configure 照样绿；要到链接 `cuphy` 才报
+#      　make: *** 没有规则可制作目标 "…/extras/CUPTI/lib64/libcupti.so"
+#      更阴的是那时 `cuphy_ldpc` 已经编完 ⇒ 只编 ldpc 的实验看得见"成功"，只有 TARGET=bench 才暴露。
+# ⇒ 规则：**显式给的 CUPTI_LIB 必须存在，否则直接停**；没给就按候选表找，全找不到也停。
+CUPTI_CANDIDATES=(
+  "$CUDA/targets/sbsa-linux/lib/libcupti.so"
+  "$CUDA/targets/aarch64-linux/lib/libcupti.so"
+  "$CUDA/targets/$ARCH/lib/libcupti.so"
+  "$CUDA/extras/CUPTI/lib64/libcupti.so"
+  "$PREFIX/lib/libcupti.so"
+)
+if [ -n "${CUPTI_LIB:-}" ]; then
+  [ -e "$CUPTI_LIB" ] || { echo "configure_repro: 你给的 CUPTI_LIB=$CUPTI_LIB 不存在 —— 拒绝静默换路径" >&2; exit 2; }
+else
+  CUPTI_LIB=""
+  for _c in "${CUPTI_CANDIDATES[@]}"; do
+    [ -e "$_c" ] || continue
+    CUPTI_LIB="$_c"; break
+  done
+  [ -n "$CUPTI_LIB" ] || { echo "configure_repro: 找不到 libcupti.so，试过的路径：" >&2
+                           for _c in "${CUPTI_CANDIDATES[@]}"; do echo "  $_c" >&2; done
+                           echo "configure_repro: 用 CUPTI_LIB=<路径> 显式指定" >&2; exit 2; }
+fi
 ISYSTEM="-isystem $PREFIX/include -isystem $CUTLASS -isystem $PREFIX_TRT/usr/include/$ARCH"
 
 if [ "$TARGET" = bench ]; then
