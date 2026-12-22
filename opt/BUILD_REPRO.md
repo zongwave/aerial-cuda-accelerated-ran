@@ -270,8 +270,8 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 
 | 等式 | 说什么 | 判据（怎么算成立） | 实测结论 |
 |---|---|---|---|
-| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）钉到 tip `a9341d1`，跟踪文件干净 ⇒ 成立 |
-| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 增量重编后 md5 **一字不差**（`82f41c66 / 639ca66a / e5db91ea`）⇒ 成立 |
+| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip `0322db2`，checkout 后 `dirty=0` ⇒ 成立 |
+| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 把该 clone 对齐 tip `0322db2` 重编，md5 **一字不差**（`82f41c66 / 639ca66a / e5db91ea`）⇒ 成立 |
 | **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 2/6 轮 ⇒ **行为等式还没跑满** |
 
 ③ 是这三条里唯一需要 GPU 窗口的，也是唯一**还没结清**的：位级已经落地，容量轮次在计时机排队。
@@ -302,6 +302,19 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
    ⇒ `check_env.sh` 在 nvcc 那一项直接 FAIL。这是**特性**（挡住"顺手在计时机上编一份第二个真值"），
    常规做法就是现在这套：一台有 12.8 的机器编 + scp 产物到计时机跑。
    `libsz.so`/HDF5/CUPTI 那几件运行库另按 `check_env.sh` 的清单补齐。
+
+重放这三条的命令（第 15 分钟就能出结论，不需要 GPU）：
+
+```bash
+git fetch origin opt/cmcc-l20 && git checkout --detach "$(git rev-parse FETCH_HEAD)"
+git status --porcelain | grep -vc '^??'          # 必须是 0  —— 这是 ①
+BUILD=<构建树> bash opt/scripts/build_repro.sh bench   # ②：末尾那行 md5 必须等于上表
+git diff --name-only <上次打产物的 tip> HEAD | grep -vE '^opt/' && echo "有编译文件变了，指纹作废"
+```
+
+顺带一条**能省一次全量重编**的事实：只动 `opt/*.md`、`opt/scripts/*`、`opt/configs/*` 的提交
+（本文和打分脚本这两笔就是）碰不到任何编译输入 ⇒ 增量 `build_repro.sh` 什么都不做，产物 md5 不变。
+
 
 ### ③ 位级那一次的原样档案（12-22，`.31`/GPU#4，仓库自带脚本，env 里一个优化开关都没注入）
 
