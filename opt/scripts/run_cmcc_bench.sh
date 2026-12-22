@@ -20,7 +20,8 @@
 #   NUMA=auto                    该 GPU 的本地 NUMA 节点（auto = 从 nvidia-smi topo -m 取）
 #   BENCH=<build>/testBenches    cubb_gpu_test_bench 所在目录的父目录
 #   VECTORS=<dir>                测试向量目录（PEAK54_REF_*_gNB_CUPHY_s0p0.h5）
-#   PYTHON=python3               measure.py 解释器（要带 yaml/numpy）
+#   PYTHON=python3               measure.py 解释器。要带 yaml/numpy/h5py/cuda-python
+#                                （进门 1 秒 preflight，缺 ⇒ 退出码 9，见坑表第 14 格）
 #   BUILD=<repo>/build-repro     构建树
 #   CONFIG=<repo>/opt/configs/cmcc_tdd_k50.yaml
 #                                测试配置。**交付档 K=49 用 cmcc_tdd_k49.yaml**（只差 SM 配额）
@@ -92,6 +93,20 @@ while read -r want name; do
 done <<< "$V_EXPECT"
 if [ "$VBAD" != 0 ] && [ "$VECTORS_CHECK" = "1" ]; then exit 8; fi
 [ "$VBAD" = 0 ] || echo "WARN: 向量指纹与本文不同（VECTORS_CHECK=$VECTORS_CHECK 放行）—— 本轮数字**不许**与 BUILD_REPRO.md 对表" >&2
+
+# python 运行期依赖门（12-22）：measure.py 顶层 import h5py/yaml/numpy，
+# measure/nomig.py 顶层 from cuda.bindings import runtime。缺了它**不是少个功能**，而是
+# MPS 配好、bench 起来之后才在 traceback 里死 ⇒ 几十分钟的窗口白等（12-22 .30 真撞过）。
+# 1 秒的 preflight 换掉一次这种浪费。
+if ! "$PYTHON" -c 'import yaml,numpy,h5py' >/dev/null 2>&1; then
+    echo "FAIL: $PYTHON 缺 yaml/numpy/h5py 之一 ⇒ measure.py 根本起不来。装：$PYTHON -m pip install pyyaml numpy h5py" >&2
+    exit 9
+fi
+if ! "$PYTHON" -c 'from cuda.bindings import runtime' >/dev/null 2>&1; then
+    echo "FAIL: $PYTHON 没有 cuda-python（measure/nomig.py 顶层要 from cuda.bindings import runtime）" >&2
+    echo "      装：$PYTHON -m pip install cuda-python。注意跑分用的是 PYTHON，不是构建用的 PYBIN（pybind11）" >&2
+    exit 9
+fi
 
 N_PDBG=$(strings "$BEXE" | grep -c 'PDBG]' || true)
 [ "$N_PDBG" = "0" ] || { echo "FAIL: bench 里还有 $N_PDBG 处 [PDBG] 调试打印（PUSCH 关键路径上每 slot 三次 stderr），本轮数字不可用" >&2; exit 7; }

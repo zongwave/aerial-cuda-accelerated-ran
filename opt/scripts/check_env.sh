@@ -128,6 +128,29 @@ if [ -x "$PYBIN" ] && "$PYBIN" -c 'import pybind11' >/dev/null 2>&1; then
 else
   bad "pybind11 解释器" "$PYBIN 不存在或没有 pybind11 ⇒ pybind11_DIR 解析不出来。取法：python3 -m venv ~/wzong/venvs/oran && ~/wzong/venvs/oran/bin/pip install pybind11；或 PYBIN=<python> 覆盖"
 fi
+
+# 跑分用的是**另一颗** python（run_cmcc_bench.sh 的 PYTHON，缺省 python3），依赖和构建那颗不一样：
+# measure.py 顶层 `import h5py/yaml/numpy`，measure/nomig.py 顶层 `from cuda.bindings import runtime`。
+# 构建机用不着它们 ⇒ 记 WARN 不记 FAIL（两台机器各管一段是本项目的常规）；
+# 但"缺了会怎样"必须写在这里：不是少个功能，而是等 MPS 配好、bench 起来之后才在 traceback 里死，
+# 12-22 在 .30 上真撞过一次 ModuleNotFoundError: No module named 'cuda' —— 那一轮板时白等。
+RUNPY="${PYTHON:-python3}"
+if command -v "$RUNPY" >/dev/null 2>&1; then
+  _miss=""
+  for m in yaml numpy h5py; do
+    "$RUNPY" -c "import $m" >/dev/null 2>&1 || _miss="$_miss $m"
+  done
+  "$RUNPY" -c 'from cuda.bindings import runtime' >/dev/null 2>&1 || _miss="$_miss cuda.bindings(cuda-python)"
+  if [ -z "$_miss" ]; then
+    ok "跑分 python 运行期依赖" "$RUNPY：yaml/numpy/h5py/cuda.bindings 齐"
+  else
+    warn "跑分 python 运行期依赖" "$RUNPY 缺:$_miss ⇒ 只编不跑可忽略；要跑分先装"\
+"（$RUNPY -m pip install pyyaml numpy h5py cuda-python）。run_cmcc_bench.sh 会拒绝在这种 python 上起 bench"
+  fi
+else
+  warn "跑分 python 运行期依赖" "找不到 $RUNPY（PYTHON=<python> 覆盖）。只编不跑可忽略"
+fi
+
 if [ -f "$PREFIX/cmake/inject.cmake" ]; then
   if diff -q "$PREFIX/cmake/inject.cmake" "$SRC/opt/cmake/inject.cmake" >/dev/null 2>&1; then
     note "PREFIX 侧 inject.cmake" "与仓库内那份逐字相同"
