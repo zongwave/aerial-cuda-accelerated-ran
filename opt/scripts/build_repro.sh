@@ -51,6 +51,23 @@ else
 fi
 
 echo "=== [3/4] 产物 md5 ==="
+# 六件 md5 是**有条件的**指纹（BUILD_REPRO.md ②的适用前提）：它只对"本次真正用的那套工具链"成立。
+# 12-22 实测踩过：provenance 档案里从 PATH 抄来 nvcc=V13.0.88，而 build.make 里用的其实是
+# /usr/local/cuda-12.8/bin/nvcc ⇒ 后来的人拿档案一对，得出"这堆 md5 是 13.0 编的"这个错结论。
+# 所以 md5 之前先把**真用的**工具链打出来，PATH 上版本不同就单独警示。
+echo "--- 工具链自证（md5 等式的前提）---"
+echo "    CMakeCache CMAKE_CUDA_COMPILER = $(grep -m1 '^CMAKE_CUDA_COMPILER' "$BUILD/CMakeCache.txt" 2>/dev/null | cut -d= -f2-)"
+for t in nvcc ptxas; do
+  v="$("$CUDA/bin/$t" --version 2>/dev/null | { grep -oE 'release [0-9.]+' || true; })"
+  echo "    $t（本次用的 = \$CUDA/bin）     $CUDA: ${v:-缺失}"
+  pv=""
+  if command -v "$t" >/dev/null 2>&1; then
+    pv="$("$t" --version 2>/dev/null | { grep -oE 'release [0-9.]+' || true; })"
+  fi
+  if [ -n "$pv" ] && [ "$pv" != "$v" ]; then
+    echo "    WARN: PATH 上的 $t 是 ${pv}，**不是**本次用的那个 ⇒ 别把 PATH 版本抄进 provenance 档案"
+  fi
+done
 for f in "$LIB_CUPHY" "$LIB_LDPC"; do
   [ -f "$f" ] || { echo "FAIL: 缺产物 $f（configure/build 有一步没出东西）" >&2; exit 4; }
 done
