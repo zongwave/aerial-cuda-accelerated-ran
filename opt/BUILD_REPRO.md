@@ -155,7 +155,13 @@ git clone -b opt/cmcc-l20 https://github.com/zongwave/aerial-cuda-accelerated-ra
 bash opt/scripts/check_env.sh                         # 先体检仓库外那 5 件外部输入（有 FAIL 就别往下走）
 bash opt/scripts/build_repro.sh bench                 # configure→build→三道验收门（含 md5）
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50   # 位级门
-VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门
+VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门（K=50 判据档）
+
+# **复现已交付的那一档**（1 张 L20 ⇒ K=49，报告 §7.15 表 45：10/10、PUSCH1 max 1229.8~1239.9）
+VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
+  bash opt/scripts/run_cmcc_bench.sh golden 49    # 位级门（四通道逐位）
+VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
+  bash opt/scripts/run_cmcc_bench.sh cap    49    # 容量门，连跑 >=6 轮
 ```
 
 * `opt/scripts/configure_repro.sh` 是**逐条对齐两棵实测树 `CMakeCache.txt`** 烤出来的配方
@@ -167,9 +173,21 @@ VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50 
   PUSCH1·2 1250µs / PRACH 1196µs、`tdd_pattern dddsuudddd`、`green_context_sm_alloc`、
   `override_test_vectors.PUSCH.ldpc_algorithm_index: 103`），只留四个机器相关占位由脚本渲染。
   换小区数只用 `--start/--cap`，**不许改这份 yaml 的任何字段**。
+* `opt/configs/cmcc_tdd_k49.yaml` = **交付档 K=49**，与上面那份**只差一个字段**：
+  `green_context_sm_alloc.PDSCH` = `[32, 59]`（`[split_start, sm_count]` 语义 ⇒ 经 granularity=2
+  实配 60 个 SM；bench 会打印 `split_start: 32  SM count: 59` 自证）。
+  ⚠ **`[36,56]` 是冲 K=50 的判据档，不是交付档** —— 这两档在 12-22 之前被文档混写过一次。
+  ⚠ 诚实声明：`.12` 训练机下线时把原始文件 `pp54_a103_pool92_x_q59s32r1K46.yaml` 带走了，
+  这份是**按报告 §7.15 / §7.23.6 表 64 记录的配额重建**的，其余字段与冻结配置逐字相同。
 * `run_cmcc_bench.sh` 有两道防作弊门：① 环境里出现 `S2_*`/`CRC_PREP_MIN`/`CUPHY_PUSCH_RX_PDBG`
   直接拒绝跑分；② 每 5s 采 `nvidia-smi --query-compute-apps` 比对目标卡 uuid，对不上就标
   `GPU_GUARD_FAIL 本轮作废`（就是为堵第 6 格而生的）。
+  ⚠ 守卫认的是 `-i <vectors>` 全串（不是光进程名）——否则共享机上别人的 bench 会让你一次
+  完全正常的 golden 被误判成 `GPU_GUARD_FAIL`（12-22 实测踩过一次，判定请看 `gpu_watch.txt` 的 PID→uuid）。
+* 取数别再用 `cp sweep_*.json`：结果真名是 `<前缀>_sweep_graphs_<uc>_<pattern>.json`
+  （`sweep` **不在词首**，见 `measure/TDD/run.py:747`），那个 glob **永远抓不到** ⇒ 轮跑完了产物被静默丢掉。
+  脚本现按 mtime 认本轮新产物，写 `runs/<tag>/result.json` 并留 `buffer-<K>.txt`（原始 stdout，
+  判定时四通道样本数应为 `Slot pattern 4 / PDSCH 28 / PUSCH1 4 / PUSCH2 4 / PRACH 4`）。
 
 ## 两条**必须知道**的环境坑
 
