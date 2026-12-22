@@ -361,6 +361,11 @@ green_context_sm_alloc: GPU has 92 SMs, total SMs allocated across 3 enabled cha
 * 板上 K=50 判据档与 `opt/configs/cmcc_tdd_k50.yaml`、K=49 交付档与 `opt/configs/cmcc_tdd_k49.yaml`
   已逐字段对过（`diff` 只差 `testbench_folder`/`testvectors_folder`/`.h5` 路径与 `gpu`/`numa` 四处占位）
   ⇒ **产出这些数字的配置 = 仓库里冻结的那份**，这是"clone 即复现"里配置那一半的证据。
+* **运行时库解析也对过拍**（跨机跑分的必查项：编译在 A 机、计时在 B 机，`ldd` 一旦蹭到别的树，
+  数字就是另一套语义）：同一颗 `bench_clone` 二进制，分别用两条跑分壳各自的 `LD_LIBRARY_PATH`
+  跑 `ldd -r` ⇒ **53 条解析逐条相同，`not found` 均为 0**
+  （五件自研库全部落在 `libs/E`；CUDA 12 运行库由 `.31:.../cuda128/lib` 供，那台主机只有 13.0）。
+  复算：`ldd -r <bench> | awk '{print $1, $3}' | sort` 两份 `diff` 为空即可。
 
 ## 还没结的账（写在这里，别当成已完成）
 
