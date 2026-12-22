@@ -158,12 +158,14 @@ bash opt/scripts/check_env.sh                         # 先体检仓库外那 5 
 bash opt/scripts/build_repro.sh bench                 # configure→build→三道验收门（含 md5）
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50   # 位级门
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门（K=50 判据档）
+python3 opt/scripts/score_run.py runs/<cap 那轮的 tag>                        # 把 result.json 判成一句结论
 
 # **复现已交付的那一档**（1 张 L20 ⇒ K=49，报告 §7.15 表 45：10/10、PUSCH1 max 1229.8~1239.9）
 VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   bash opt/scripts/run_cmcc_bench.sh golden 49    # 位级门（四通道逐位）
 VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   bash opt/scripts/run_cmcc_bench.sh cap    49    # 容量门，连跑 >=6 轮
+python3 opt/scripts/score_run.py --need 6 runs/<cap 那轮的 tag>*               # 交付判据：6 轮全过
 ```
 
 > ⚠ **跑过一次之后 `git status` 不会再是空的 —— 那不是"clone 不裸"，别据此判失败。**
@@ -261,6 +263,71 @@ ptxas 那格还没定版（等 C 臂 = 把这两颗对象换成 12.6 产物 与 
 sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 
 
+## 「clone→编译→复现」拆成三条硬等式（12-22 逐条核过：①② 已钉死，③ 还差轮次）
+
+"从分支 clone 再编译就能复现优化结果"这句话太大，容易在**没定义的那一环**上翻车。它其实是三条
+互相独立的等式，逐条给判据、逐条给档案：
+
+| 等式 | 说什么 | 判据（怎么算成立） | 实测结论 |
+|---|---|---|---|
+| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）钉到 tip `a9341d1`，跟踪文件干净 ⇒ 成立 |
+| **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 增量重编后 md5 **一字不差**（`82f41c66 / 639ca66a / e5db91ea`）⇒ 成立 |
+| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 2/6 轮 ⇒ **行为等式还没跑满** |
+
+③ 是这三条里唯一需要 GPU 窗口的，也是唯一**还没结清**的：位级已经落地，容量轮次在计时机排队。
+别把 ①② 成立说成"复现完成"。
+反过来，**本文这类只动 `opt/*.md` 与 `opt/scripts/*` 的提交不破坏 ②**（零编译文件）——
+`git diff --name-only <打产物时那个 tip> HEAD | grep -vE '^opt/'` 必须为空，跑一次这个再宣称指纹有效。
+
+### ② 的期望产物指纹（E 臂 = 裸 clone 自产整栈，当前 tip）
+
+| 件 | md5 | 备注 |
+|---|---|---|
+| `libcuphy_ldpc.so` | `e5db91eab85ac1d8b2eba0466a3213e4` | 与交付那颗 `90b64846…` 的差别 = **一颗有意的 sp4**（DL CB-CRC 分段化）+ 6 颗 allreg 的 ptxas 版本差 |
+| `libcuphy.so` | `639ca66aebf24881471e54f963adeb96` | DL 侧 |
+| `libnvlog.so` | `f979922005c10a973c72c5eea6706870` | |
+| `libaerial_utils.so` | `a263e87133cf7349d4960751216284f9` | |
+| `libfmtlog-shared.so` | `10032ee8ae2a0397221d916344cc3387` | fmtlog v2.0.0，由 inject.cmake 现编 |
+| `cubb_gpu_test_bench` | `82f41c6675dbca7e998f856817c9b5da` | harness 干净（`PDBG]` 计数 0） |
+
+⚠ **md5 等式的适用前提**，不满足就别拿 md5 对表，改用逐核 SASS 普查：
+
+1. 工具链必须是 **nvcc/ptxas V12.8.93**（`CUDA=/usr/local/cuda-12.8`）。12.6/13.0 都会改变设备码
+   （第 8 格），`.30` 的**默认** `nvcc` 是 **V13.0.88** —— 所以 `configure_repro.sh` 里 CUDA 路径是
+   **钉死缺省**而不是 `which nvcc`，`check_env.sh` 会先把它打出来。
+2. 构建**绝对路径**要一致：RUNPATH/调试串里嵌了绝对路径 ⇒ 换目录重编必然换 md5。换路径时用
+   `opt/tools/sassmulti.py` 比指令数（口径：与交付 `kernels_total=361 differing=1`，唯一那条就是 sp4；
+   不加 `mk_allreg126.sh` 时是 `differing=7`，多出的 6 颗是 allreg 的 ptxas 差）。
+3. **计时机上编不了**：`.31`（共享 GPU 节点）只有 `/usr/local/cuda-13.0`，没有 12.8/12.6
+   ⇒ `check_env.sh` 在 nvcc 那一项直接 FAIL。这是**特性**（挡住"顺手在计时机上编一份第二个真值"），
+   常规做法就是现在这套：一台有 12.8 的机器编 + scp 产物到计时机跑。
+   `libsz.so`/HDF5/CUPTI 那几件运行库另按 `check_env.sh` 的清单补齐。
+
+### ③ 位级那一次的原样档案（12-22，`.31`/GPU#4，仓库自带脚本，env 里一个优化开关都没注入）
+
+```
+rc=0 mode=golden K=49 gpu=4(GPU-98ff209b-feda-e5d4-2a06-fe29f5ae3648) numa=4 bench=82f41c66
+clocks_sm: before=2520MHz after=2475MHz  lock_clocks=0 (0=交付口径不锁频)
+gpu_guard on_target=63 other=[]
+[ref_check 49 cells] PASS (PDSCH: PASS, PUSCH: PASS, PRACH: PASS)
+```
+
+`other=[]` 是必要条件之一：同一轮里同机别人的 bench 会把墙钟污染（`.12`/`.31` 各踩过一次），
+`run_cmcc_bench.sh` 因此每 5s 采 `--query-compute-apps` 比对目标卡 uuid。**只看 `PASS` 不看守卫 = 作废轮**。
+
+### ③ 的期望数字（复现"到什么程度"才算复现）
+
+* **K=49 交付档**（`opt/configs/cmcc_tdd_k49.yaml`，`green_context_sm_alloc.PDSCH=[32,59]`）：
+  交付基准 = 报告 §7.15 表 45 那 **10/10 全过**，`PUSCH1` max 1229.8~1239.9µs（预算 1250 ⇒ 余量 10~20µs 档）。
+* **K=50 判据档**（`opt/configs/cmcc_tdd_k50.yaml`，`PDSCH=[36,56]`）：12-22 `.31`/GPU#4 裸 clone 自产栈
+  实测两轮 `zE_r1` 最差余量 **+16.6µs**（PDSCH max 358.4 / PUSCH1 1215.0 / PUSCH2 1198.5 / PRACH 377.8）、
+  `zE_r2` **+17.6µs**；同一台机器同一晚**交付那颗 ldpc**（`90b64846`）同期最好只有 **+6.4µs**
+  ⇒ clone 自产栈不比交付慢（差的就是那颗 sp4）。**轮次还没跑满 6 轮，所以 K=50 仍不是交付档。**
+* 判据本身在 `opt/scripts/score_run.py` 里（与本文一致，别在文档外面维护第二份）：
+  四通道齐 `PDSCH 28 / PUSCH1 4 / PUSCH2 4 / PRACH 4` + 逐 slot max + **最差余量 ≥15µs**。
+  它还会替你挡三种把结论算反的坑：多 `UC+YY` 键漏样本、SDK 把空通道 `v>=0` 丢掉后那句假
+  "100% on time"、以及 `constraints` 悄悄退回 SDK 默认 1500µs 的松口径。
+
 ## 还没结的账（写在这里，别当成已完成）
 
 * ~~`[PDBG]` 关掉之后死锁~~ —— **已否证，是我误判**（12-22 更正，别照着错误的东西去改代码）：
@@ -274,10 +341,15 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
   教训入册：判"挂死"之前先看 `loadavg` + `VmRSS` 两点斜率 + 进程 CPU 时间，再决定要不要下 `timeout`；
   `timeout` 值必须来自一次真实耗时测量，否则会把"慢"当成"死"，还会留下占着 GPU 的孤儿进程。
   **`[PDBG]` 无罪**，默认关闭这步照旧成立（它省的是 PUSCH 关键路径上的真实开销）。
-* **裸 clone 的**计时/位级**证据还差一次上板**（代码侧的两条拦路坑 = 第 10、11 格已修并在 .30
-  用假 nvidia-smi + 活 bench 验过；但"`opt/scripts/run_cmcc_bench.sh` 一条命令跑出
-  `[ref_check 49 cells] PASS`"这句话要的是 GPU 窗口，不能靠推演写成本文已完成）。
-  板上待跑：`VECTORS=… GPU=<卡> NUMA=<节点> CONFIG=opt/configs/cmcc_tdd_k49.yaml
-  BENCH=<clone 构建的 testBenches> bash opt/scripts/run_cmcc_bench.sh golden 49`。
-* **`K=50` 还没拿到板上 cap 判定**：`.31` 上此前那轮 `--gpu 4` 的数全部作废（第 6 格），已过的
-  `[ref_check 50 cells] PASS` 也是 GPU#0 上跑的（数值口径有效，但不是目标卡）。**现交付档 = 单卡 K=49。**
+* ~~**裸 clone 的位级证据还差一次上板**~~ —— **已结**（12-22 17:40 UTC，`.31`/GPU#4）：
+  用**仓库自带** `opt/scripts/run_cmcc_bench.sh`（env 里一个优化开关都没注入，`LOCK_CLOCKS=0`）
+  跑 K=49 golden ⇒ `[ref_check 49 cells] PASS (PDSCH: PASS, PUSCH: PASS, PRACH: PASS)`，
+  `gpu_guard on_target=63 other=[]`。第 10、11 格那两条拦路坑（无 root 进门就 `sudo -lgc` 死、
+  GPU 守卫图案永不命中）修完才跑得通；原始 `summary.txt`/`run.log`/`gpu_watch.txt` 随调优报告档案入库
+  （本分支不放，因为里面有客户测试向量的绝对路径与卡号）。
+  ⚠ golden 轮**只证位级**：它带着 `--enable_ref_check`，时序数字不可用（`score_run.py` 会把这种轮判成 NA）。
+* **`K=50` 的板上 cap 判定 = 进行中，未达标**：早先那轮 `--gpu 4` 的数全部作废（第 6 格），
+  已过的 `[ref_check 50 cells] PASS` 是在 GPU#0 上跑的（数值口径有效但不是目标卡）。
+  12-22 起在 `.31`/GPU#4 用裸 clone 自产栈重打：`zE_r1` +16.6µs / `zE_r2` +17.6µs（**2/6**），
+  判据还缺"同臂 ≥6 轮"和一次 `other=[]` 的 K=50 位级轮。
+  **现交付档 = 单卡 K=49。**
