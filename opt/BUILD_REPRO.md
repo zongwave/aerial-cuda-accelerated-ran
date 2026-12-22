@@ -166,6 +166,14 @@ VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   bash opt/scripts/run_cmcc_bench.sh cap    49    # 容量门，连跑 >=6 轮
 ```
 
+> ⚠ **跑过一次之后 `git status` 不会再是空的 —— 那不是"clone 不裸"，别据此判失败。**
+> 跑 golden/cap 会在源树里留下 `testBenches/perf/vectors-<K>.yaml`（measure.py 现生成在 bench 的 cwd）
+> 和一圈 `testBenches/perf/measure/**/__pycache__/`（12-22 实测：K=49 golden 跑完 = 7 条 `??`，
+> 而 `git diff` 是空的 ⇒ 源码一个字没动）。
+> 判"是不是裸 clone"要判**跟踪文件**：`git status --porcelain | grep -vc '^??'` 必须为 `0`
+> （等价写法 `git diff --quiet HEAD`），`??` 的**条数**记进你的 provenance 而不是当失败。
+> 自研工装 12-22 就是用自己那条 `status --porcelain | wc -l` 断言把自己锁在门外一次，改了才重放通。
+
 * `opt/scripts/configure_repro.sh` 是**逐条对齐两棵实测树 `CMakeCache.txt`** 烤出来的配方
   （`89-real`、`AERIAL_SDK_VERSION=26-2-cubb96`、`-lz -lsz`、两串 isystem、bench 树那枚
   `-Wl,--allow-shlib-undefined`、sbsa 上 CUPTI 的真路径 `targets/sbsa-linux/lib` 等）。
