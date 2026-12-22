@@ -92,6 +92,34 @@ VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50 
    而**不重链**，验收门 b 读到的是旧 `.dynsym`（假绿/假红都可能）。动过 map 必须手跑一次
    `$BUILD/cuPHY/src/cuphy/CMakeFiles/cuphy.dir/link.txt` 再判。
 
+## 实测：从 clone 重建 vs 交付库的对账（12-22，aarch64 + CUDA 12.8）
+
+从本分支文本（不加任何 `-D`、不加任何环境变量）整树重建，产物：
+`libcuphy_ldpc.so ff80bf65` / `libcuphy.so b16ba241` / `cubb_gpu_test_bench 6cc0b4ac`。三道门：
+
+| 门 | 结果 | 判读 |
+|---|---|---|
+| a `strings bench \| grep -c "PDBG]"` | **0** | 干净 harness 是**默认构建**的产物，不再需要外部脚本换对象 |
+| b `nm -D libcuphy.so \| grep -cE 'cuphySetRmFuseDelta\|cuphyGetRmScatDbg'` | **2** | `cuphy.map` 那格生效，bench 链接 RC=0（以前必须手补 `.map` 才链得动） |
+| c `sassmulti.py 交付 重建` | **kernels_total=361 differing=7** | 见下，**7 颗全部可归因** |
+
+`differing=7` 的逐条归因（这就是"归因门"的样子，多一条都算版本问题）：
+
+* `crcDownlinkPdschCodeBlocksKernel` 1120 → **1472** = 有意优化 sp4（DL CB-CRC 分段化，板测
+  PDSCH max 359.4 / −13.3µs，bit-exact 已过），**这颗本来就该不同**。
+* `ldpc2_BG1_index_fp_x2_allreg_{tb,highp_tb,regapp_tb,regapp_highp_tb}(+_no_accessories)` 共 6 颗，
+  每条只差 16~24 条指令（`8944/7768/9040/9040/8944/7768` → `8928/7752/9016/9024/8928/7752`）
+  = **第 8 格 ptxas**：交付那两颗 `allreg` 对象是 ptxas **12.6** 编的，仓库默认构建用 12.8。
+  同文本用 12.6 编能精确复现交付（且 19 颗 allreg 核 SASS 逐条机器码全同）。
+* 其余 **354 颗核指令数完全一致**。
+
+⇒ 结论：**除"有意的 sp4"+"ptxas 版本"这两格，clone+编译与交付是同一份设备码。**
+ptxas 那格还没定版（等 C 臂 = 把这两颗对象换成 12.6 产物 与 B 臂同窗比价）：若 12.6 更快，
+就把"重建必须用 12.6 编这两颗"做成脚本硬约束；若 12.8 更快，则改交付口径并重新坐实 golden。
+
+⚠ `libcuphy.so`（DL 侧）**没有对账基线**：交付那份 `5320b3a7` 只在已下线的 .12 上，
+所以现在只能证明"它能从仓库文本建出来且 bit-exact 过"，不能证明"与交付逐核一致"。
+
 ## 还没结的账（写在这里，别当成已完成）
 
 * **`[PDBG]` 关掉之后出现过一次死锁**：12-22 在 .31/GPU#4 上，B 臂 + 干净 harness，PUSCH worker
