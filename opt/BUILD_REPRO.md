@@ -271,7 +271,7 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 
 | 等式 | 说什么 | 判据（怎么算成立） | 实测结论 |
 |---|---|---|---|
-| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip `0322db2`，checkout 后 `dirty=0` ⇒ 成立 |
+| **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 18:5x 重放到 `0322db2`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编） |
 | **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 把该 clone 对齐 tip `0322db2` 重编，md5 **一字不差**（`82f41c66 / 639ca66a / e5db91ea`）⇒ 成立 |
 | **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 2/6 轮 ⇒ **行为等式还没跑满** |
 
