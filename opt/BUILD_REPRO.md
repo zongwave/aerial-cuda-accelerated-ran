@@ -33,7 +33,17 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 2. **对象真实源路径**：`strings -a <lib>.so | grep -oE "/.*\.(cu|cpp)$"` —— 交付对象的绝对路径暴露了
    它真正的源在哪个目录，先确认手上那份文本是不是同一份。
 3. **位级门**：板上 `[ref_check 50 cells] PASS`（PDSCH/PUSCH/PRACH 全 PASS）是唯一有效的 bit-exact 判据；
-   CRC 类改动在上板前先过离线穷尽门 `crcseg_hostcheck.py`（ADV32 穷尽 2^24 状态 + 端到端 16,960 例逐位）。
+   CRC 类改动在上板前先过离线穷尽门（纯 CPU，约 3 秒，不占板卡）：
+   ```bash
+   python3 opt/tools/crcseg_hostcheck.py     # 期望最后一行 HOSTCHECK PASS，退出码 0
+   ```
+   被测体 `cbCrcSeg24` **直接从 `cuPHY/src/cuphy/crc/crc.cu` 里原样抠出**（默认值，不抄第二份），
+   跑四件事：ADV32 表穷尽 2^24 状态、单项式表 `P[k]==ADV32(P[k+1])` 全项递推、
+   `mulModCRCPolyLUT == RingMul∘MulLut`、端到端 16,960 例逐位（size 0..264 × {24A,24B} × SEG{4,8} × rev{0,1} × 4 图样）。
+   ⚠ 唯一的外部前提：三张 `G_CRC_24_*_P_LUT.h` **不在版本库里**，是构建期 `genLUT` 现生成的
+   （`cuPHY/src/cuphy/CMakeLists.txt` 的 `CRCLUTGEN`）⇒ 全新 clone 要先编过一次，
+   或 `--luts <build>/cuPHY/src/cuphy/LUTS` 指过去；找不到会以**退出码 3** 停下并打印生成命令，
+   绝不静默换表。退出码口径：0 PASS / 1 有 FAIL / 2 编不过 / 3 缺表。
 
 ## 口径备忘
 
