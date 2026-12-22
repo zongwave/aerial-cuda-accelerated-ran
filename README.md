@@ -1,3 +1,30 @@
+> ## 本分支不是上游：`opt/cmcc-l20` = CMCC L20 单卡调优分支
+>
+> 这一支在 [NVIDIA 上游](https://github.com/NVIDIA/aerial-cuda-accelerated-ran) 之上做了
+> 面向 CMCC 测试规范的 cuPHY 算子优化与跑分修复，改动集中在 `cuPHY/`、`cuPHY-CP/`、`testBenches/`
+> 与仓库自带的复现工装 `opt/`。
+>
+> * **改了什么 / 为什么 / 各自赚了多少** → `opt/OPTIMIZATIONS.md`
+> * **从本分支重建并对上交付库（验收门 + 坑表 + 产物 md5 指纹）** → `opt/BUILD_REPRO.md`
+> * **已交付档**：**单张 L20**、不锁频、不改精度、与 CMCC 参考逐位一致 ⇒ **K=49 小区 10/10 通过**
+>   （`PUSCH1` max 1229.8~1239.9µs，预算 1250µs）。K=50 是更紧的判据档，尚未按"同臂 ≥6 轮"结清。
+>
+> 复现路径（编译机需 CUDA **12.8**；三个 `.h5` 测试向量由 CMCC 提供、不在仓库里，
+> 取到后**先对 `opt/BUILD_REPRO.md` 里的 sha256**，跑分脚本现在也会自己验）：
+>
+> ```bash
+> git clone -b opt/cmcc-l20 https://github.com/zongwave/aerial-cuda-accelerated-ran.git
+> cd aerial-cuda-accelerated-ran
+> bash opt/scripts/check_env.sh                      # 先体检仓库外的 5 件外部输入
+> bash opt/scripts/build_repro.sh bench              # configure→编译→验收门→产物 md5
+> VECTORS=<CMCC向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
+>   bash opt/scripts/run_cmcc_bench.sh golden 49     # 位级门：期望 [ref_check 49 cells] PASS
+> VECTORS=<CMCC向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
+>   bash opt/scripts/run_cmcc_bench.sh cap 49        # 容量门：同臂连跑 >=6 轮
+> ```
+>
+> 一句话口径：**代码、编译配方、CMCC 冻结配置、跑分与判据脚本全在这一支里；缺的只有 CMCC 的测试数据包。**
+
 # NVIDIA Aerial™ CUDA-Accelerated RAN
 
 ## Overview

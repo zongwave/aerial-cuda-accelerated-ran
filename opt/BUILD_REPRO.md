@@ -49,6 +49,9 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
    ```bash
    python3 opt/scripts/check_doc_refs.py      # 期望 check_doc_refs: PASS，退出码 0
    ```
+   覆盖范围 = `opt/**/*.md` **+ 分支根 `README.md`**（12-22 起）：横幅是新人第一眼看到的一屏，
+   它引用 `opt/scripts/*.sh` 与 `opt/configs/*.yaml`，所以必须在门里。实测 38 处引用；
+   往横幅里临时加一句 `opt/scripts/__bogus_missing__<X>__.sh`（去掉 `<X>` 占位才生效，见门 4 末尾）⇒ `MISS README.md:…` 且退出码 1。
    它把 `opt/**/*.md` 里所有**看起来像仓库内路径**的引用（行内反引号 + 代码块）逐个验存在性。
    为什么要这么一道看着多余的门：12-22 一天之内抓到两次同一个形状 ——
    `crcseg_hostcheck.py`（文档让跑它，可脚本从没进过版本库，`7d7acb0` 才补进来）与
@@ -179,6 +182,10 @@ doca/dpdk 的 `.pc` 不在（CMake 会**静默**落到 `$PREFIX/doca-stub`，报
 
 ## 一条命令的复现路径
 
+> 入口提示：分支根 `README.md` 顶部的横幅就是下面这几条的摘录（GitHub 切到本分支时落地页只显示
+> 那一屏）。两处若有出入，**以本文为准**；`opt/scripts/check_doc_refs.py` 现在把根 `README.md`
+> 一起扫，横幅里的 `opt/…` 引用悬空会以退出码 1 停下。
+
 ```bash
 git clone -b opt/cmcc-l20 https://github.com/zongwave/aerial-cuda-accelerated-ran.git && cd aerial-cuda-accelerated-ran
 bash opt/scripts/check_env.sh                         # 先体检仓库外那 5 件外部输入（有 FAIL 就别往下走）
@@ -291,6 +298,17 @@ ptxas 那格还没定版（等 C 臂 = 把这两颗对象换成 12.6 产物 与 
 代码、编译配方、CMCC 配置、跑分工装全在分支里；测试数据包要另行取，取到后**先对上面三个
 sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 
+**这句话 12-22 起由脚本自己执行，不再靠人自觉**：`run_cmcc_bench.sh` 进门就算三份 `.h5` 的
+sha256（约 0.5 秒），缺文件或指纹不符 ⇒ **退出码 8**，在碰 GPU 之前就停下。理由和坑表同形：
+以前指纹不符的现场是"跑了 40 分钟 ⇒ `ref_check` FAIL ⇒ 花半天去猜是代码变了还是数据换了"。
+本轮实测的三份指纹同时写进 `runs/<tag>/vectors.sha256` 和 `summary.txt` 的
+`vectors sha256/16: … (check=1)` 那行 ⇒ 档案自带数据来源身份。
+确实要拿自己的数据包测（那结论就不许再和本文对表）：`VECTORS_CHECK=0`，脚本会打
+`WARN: 向量指纹与本文不同…不许与 BUILD_REPRO.md 对表` 并继续。
+上表三条期望值 12-22 用 `.31` 上**正在参与跑分**的那三份重新 `sha256sum` 复核过，逐字节吻合。
+四条形为实测：缺目录 rc=8 / 单份被换 rc=8（打印 实测 vs 期望）/ 真指纹放行且 `summary.txt` 留痕 /
+`VECTORS_CHECK=0` 放行但留 WARN。
+
 
 ## 「clone→编译→复现」拆成三条硬等式（12-22 逐条核过：①② 已钉死，③ 还差轮次）
 
@@ -301,12 +319,16 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 |---|---|---|---|
 | **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 **19:38 UTC 重放到 tip `7d7acb0`**：`dirty=0`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编） |
 | **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 对齐 `0322db2` 重编 md5 **一字不差**；**19:38 再对齐 tip `7d7acb0` 增量重编仍是 `82f41c66 / e5db91ea`**（六件全同）⇒ 成立 |
-| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 2/6 轮 ⇒ **行为等式还没跑满** |
+| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测，K=50 容量 **3/6** 轮 ⇒ **行为等式还没跑满** |
 
 ③ 是这三条里唯一需要 GPU 窗口的，也是唯一**还没结清**的：位级已经落地，容量轮次在计时机排队。
 别把 ①② 成立说成"复现完成"。
-反过来，**本文这类只动 `opt/*.md` 与 `opt/scripts/*` 的提交不破坏 ②**（零编译文件）——
-`git diff --name-only <打产物时那个 tip> HEAD | grep -vE '^opt/'` 必须为空，跑一次这个再宣称指纹有效。
+反过来，**只动 `opt/**` 或分支根 `README.md` 的提交不破坏 ②**（两者都不在任何 target 的编译输入里）——
+自检命令：`git diff --name-only <打产物时那个 tip> HEAD | grep -vE '^(opt/|README\.md$)'` **必须为空**，
+跑一次这个再宣称指纹有效。
+`README.md` 这条豁免 12-22 是**实测**出来的而不是推定：加横幅之后在裸 clone 上增量重跑
+`BUILD=… bash opt/scripts/build_repro.sh bench` ⇒ 零编译动作、六件 md5 一字不差。
+除这两类之外的任何文件（哪怕 `cuPHY/` 里一个 `.h`）动了都必须重编重打 md5，不许引用本节。
 
 ### ② 的期望产物指纹（E 臂 = 裸 clone 自产整栈，当前 tip）
 

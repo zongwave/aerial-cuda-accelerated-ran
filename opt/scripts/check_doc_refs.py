@@ -56,20 +56,27 @@ def main():
     # 怎么验这门有牙：往任一 opt/*.md 末尾临时加一行 `opt/scripts/__bogus_missing__.sh`，
     # 必须打印 MISS 并以 1 退出（12-22 实测如此），然后删掉再加回去应当回到 PASS。
     bad, checked = [], 0
+    targets = []
     for root, _dirs, files in os.walk(os.path.join(REPO, 'opt')):
         for fn in sorted(files):
-            if not fn.endswith('.md'):
+            if fn.endswith('.md'):
+                targets.append(os.path.join(root, fn))
+    # 分支根的 README.md 顶部有"本分支复现路径"横幅（12-22 加的），同样引用 `opt/` 里的脚本。
+    # GitHub 切到本分支时落地页显示的就是这一篇 —— 读它的人最多，所以它必须在门里，
+    # 否则"文档指向不存在的文件"这个形状会在新人第一眼看到的地方复发。
+    readme = os.path.join(REPO, 'README.md')
+    if os.path.exists(readme):
+        targets.append(readme)
+    for p in targets:
+        text = open(p, encoding='utf-8').read()
+        for tok, line in refs_in(text):
+            if not tok.startswith(PREFIX) or tok in NOT_A_PATH:
                 continue
-            p = os.path.join(root, fn)
-            text = open(p, encoding='utf-8').read()
-            for tok, line in refs_in(text):
-                if not tok.startswith(PREFIX) or tok in NOT_A_PATH:
-                    continue
-                if PLACEHOLDER_RE.search(tok) or tok in GEN:
-                    continue
-                checked += 1
-                if not os.path.exists(os.path.join(REPO, tok)):
-                    bad.append((os.path.relpath(p, REPO), line, tok))
+            if PLACEHOLDER_RE.search(tok) or tok in GEN:
+                continue
+            checked += 1
+            if not os.path.exists(os.path.join(REPO, tok)):
+                bad.append((os.path.relpath(p, REPO), line, tok))
     for f, line, tok in sorted(bad):
         print('MISS  %s:%d  引用了不存在的 %s' % (f, line, tok))
     if bad:
