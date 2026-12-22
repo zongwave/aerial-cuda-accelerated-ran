@@ -114,8 +114,21 @@ static __device__ __forceinline__ void crcCopyStagedBytes(uint8_t* __restrict__ 
 }
 
 
+// OPT1221: the per-UE base offsets (tbBase / cbBase / nCodeBlocksSum) depend only on
+// (desc, blockIdx.y), so the 1..blockIdx.y prefix recurrence is evaluated once per block by
+// thread 0 and broadcast through shared memory instead of being recomputed by every thread
+// along a chain of dependent global loads.
+//
+// ⚠ THE DEFAULT IS 1 ON PURPOSE. The delivered / CMCC-validated build (K=49 delivery and the
+// K=50 golden-PASS runs) has this path enabled. It used to default to 0 and be switched on
+// only by a hand-written "-DOPT1221_T0PREFIX=1" that never made it into CMake, so a plain
+// rebuild from this repository silently dropped it and lost ~12us on PUSCH1 -- same text,
+// crcUplinkPuschCodeBlocksKernel = 952 SASS instructions enabled vs 944 disabled.
+// Revert switch: -DOPT1221_T0PREFIX=0 restores the upstream per-thread recurrence.
+// Bit-exactness: same recurrence, same order of operations; only how many threads evaluate
+// it changes, and the broadcast values are the producer's own registers.
 #ifndef OPT1221_T0PREFIX
-#define OPT1221_T0PREFIX 0
+#define OPT1221_T0PREFIX 1
 #endif
 
 // KERNEL copmputing CRC of Code Blocks and assembling the Transport Block
