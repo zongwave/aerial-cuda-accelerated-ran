@@ -1363,11 +1363,22 @@ void dlfpReport(cudaStream_t strm)
 // kernel publishes it to a device global; the graph edge prepare->CRC orders the write before the reads.
 // -DCRC_FOLD_CHECK=1 (implies the fingerprint build) keeps prepare *and* the staged copy and compares
 // every word the CB/TB kernels consume against the folded value: mismatch must stay 0.
+// Defaults are **ON**.  12-22 forensics: the delivered L20 library (libcuphy_ldpc.so 90b64846) was built
+// with -DCRC_FOLD_PREPARE=1 -DCRC_PREP_MIN=1, but those two defines only ever lived on a hand-written nvcc
+// command line in /tmp -- they were never in CMake, so every rebuild from this tree silently dropped them.
+// Interleaved A/B at K=50 (CMCC config, same GPU, same window, so not thermal drift):
+//     both defines : PUSCH1 med 1219.9us (8/8 inside 1250)  PDSCH med 353.3us max 370.7   0/56 misses
+//     without them : PUSCH1 med 1305.5us (8/8 over)         PDSCH med 376.8us max 393.2  31/56 misses
+// => +85.6us on the UL chain and +23.5us on PDSCH.  Most of the UL part is the 26875-block no-op prepare
+// grid that CRC_PREP_MIN deletes: 8..22.6us of dispatch per DL slot that also keeps the UL chain waiting.
+// Verified reproducible: with these defaults, crc.cu compiled by the *plain CMake command* has the same
+// SASS instruction count per kernel as the delivered object (cuobjdump census, 5/5 kernels equal).
+// Escape hatches: -DCRC_FOLD_PREPARE=0 -DCRC_PREP_MIN=0 (build time), CRC_PREP_MIN=0 (runtime env).
 #ifndef CRC_FOLD_PREPARE
-#define CRC_FOLD_PREPARE 0
+#define CRC_FOLD_PREPARE 1
 #endif
 #ifndef CRC_PREP_MIN
-#define CRC_PREP_MIN 0
+#define CRC_PREP_MIN 1
 #endif
 #ifndef CRC_PREP_H2D
 #define CRC_PREP_H2D 0
