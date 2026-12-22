@@ -253,6 +253,10 @@
                 cuphy_cupti_helper_push_external_id;
                 cuphy_cupti_helper_pop_external_id;
                 cuphylaunchKernelCopy;
+                cuphySetRmFuseDesc;
+                cuphySetRmFuseDelta;
+                cuphyGetRmFuseDelta;
+                cuphyGetRmScatDbg;
          local:
                 *;
 };
