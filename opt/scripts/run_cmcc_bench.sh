@@ -145,3 +145,8 @@ done
 for f in "$PERM"/buffer-*.txt; do [ -f "$f" ] && mv -f "$f" "$OUT/"; done
 [ -f "$OUT/result.json" ] || echo "⚠ 没抓到 result.json —— 本轮没有可复算的原始数据，别按 PASS 记账" >&2
 [ "$RC" = "0" ] || echo "见 $OUT/run.log" >&2
+# 结论由**冻结判据**算出来，不靠人眼扫 40 个浮点数（cap 模式才判；golden 轮带 ref_check，时序不可用）。
+# 软调用：打分本身失败不该把跑分的 rc 盖掉 —— 真正的 rc 在上面那行已经打出来了。
+if [ "$MODE" = "cap" ] && [ -f "$OUT/result.json" ]; then
+    "${PYTHON:-python3}" "$REPO/opt/scripts/score_run.py" "$OUT" >&2 || true
+fi

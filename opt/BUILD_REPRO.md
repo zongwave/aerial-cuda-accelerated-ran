@@ -158,14 +158,15 @@ bash opt/scripts/check_env.sh                         # 先体检仓库外那 5 
 bash opt/scripts/build_repro.sh bench                 # configure→build→三道验收门（含 md5）
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50   # 位级门
 VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门（K=50 判据档）
-python3 opt/scripts/score_run.py runs/<cap 那轮的 tag>                        # 把 result.json 判成一句结论
+python3 opt/scripts/score_run.py runs/<cap 那轮的 tag>                        # 事后重放/换机复算用
+#   ^ cap 模式**跑完自动打分**（结论直接打在 stderr，不用你记住还有第二个命令）；golden 模式不判
 
 # **复现已交付的那一档**（1 张 L20 ⇒ K=49，报告 §7.15 表 45：10/10、PUSCH1 max 1229.8~1239.9）
 VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   bash opt/scripts/run_cmcc_bench.sh golden 49    # 位级门（四通道逐位）
 VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
-  bash opt/scripts/run_cmcc_bench.sh cap    49    # 容量门，连跑 >=6 轮
-python3 opt/scripts/score_run.py --need 6 runs/<cap 那轮的 tag>*               # 交付判据：6 轮全过
+  bash opt/scripts/run_cmcc_bench.sh cap    49    # 容量门，连跑 >=6 轮（每轮末尾自动出结论）
+python3 opt/scripts/score_run.py --need 6 runs/<cap 那轮的 tag>*               # 6 轮凑齐才算达标（退出码 0）
 ```
 
 > ⚠ **跑过一次之后 `git status` 不会再是空的 —— 那不是"clone 不裸"，别据此判失败。**
