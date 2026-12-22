@@ -16,6 +16,7 @@
 # 可覆盖变量（全部 ${VAR:-默认} 形式）：
 #   SRC（默认=本脚本上两级=仓库根）PREFIX(~$HOME/acar-prefix) PREFIX_TRT(~$HOME/acar-prefix-trt)
 #   CUTLASS(~$HOME/acar-src/cutlass-3.8.0/include) CUDA(/usr/local/cuda-12.8) CUPTI_LIB(自动探测)
+#   FMTLOG(~$HOME/acar-src/fmtlog-2.0.0) PROJECT_INCLUDE(仓库内 opt/cmake/inject.cmake)
 #   BUILD($PWD/build-repro) PYBIN(~$HOME/wzong/venvs/oran/bin/python)
 #   TARGET(lib|bench) BENCH_LINK_FLAGS(-Wl,--allow-shlib-undefined)
 #
@@ -42,6 +43,17 @@ SRC="${SRC:-$(cd "$SCRIPT_DIR/../.." && pwd)}"          # 仓库根（opt/script
 PREFIX="${PREFIX:-$HOME/acar-prefix}"                   # 无 root 依赖包树
 PREFIX_TRT="${PREFIX_TRT:-$HOME/acar-prefix-trt}"        # TensorRT 单独一棵
 CUTLASS="${CUTLASS:-$HOME/acar-src/cutlass-3.8.0/include}"
+FMTLOG="${FMTLOG:-$HOME/acar-src/fmtlog-2.0.0}"            # inject.cmake 靠它做 fmtlog-shared/-static 两个 target
+# 注入配方（gsl_CONFIG_DEFAULTS_VERSION=1 + fmtlog target + imported 提升 GLOBAL）都在里面。
+# 12-22 起默认用**仓库内**那份 opt/cmake/inject.cmake；历史原件在 $PREFIX/cmake/inject.cmake，
+# 想比对可 PROJECT_INCLUDE=$HOME/acar-prefix/cmake/inject.cmake 显式指回去（两边语义应等价）。
+PROJECT_INCLUDE="${PROJECT_INCLUDE:-$SCRIPT_DIR/../cmake/inject.cmake}"
+PROJECT_INCLUDE="${PROJECT_INCLUDE/#\~/$HOME}"                       # 允许写 ~/...
+case "$PROJECT_INCLUDE" in
+  /*) ;;
+  *) PROJECT_INCLUDE="$PWD/$PROJECT_INCLUDE" ;;                      # cmake 需要绝对路径
+esac
+[ -f "$PROJECT_INCLUDE" ] || { echo "configure_repro: 注入配方不存在 PROJECT_INCLUDE=$PROJECT_INCLUDE（仓库里的应在 opt/cmake/inject.cmake；被 sparse-checkout 裁掉也会这样）" >&2; exit 4; }
 CUDA="${CUDA:-/usr/local/cuda-12.8}"
 BUILD="${BUILD:-$PWD/build-repro}"
 PYBIN="${PYBIN:-$HOME/wzong/venvs/oran/bin/python}"      # pybind11 的来源解释器
@@ -92,7 +104,8 @@ fi
 
 ARGS=(
   -S "$SRC" -B "$BUILD"
-  "-DCMAKE_PROJECT_INCLUDE=$PREFIX/cmake/inject.cmake"
+  "-DCMAKE_PROJECT_INCLUDE=$PROJECT_INCLUDE"
+  "-DACAR_FMTLOG_SRC=$FMTLOG"
   "-DCMAKE_TOOLCHAIN_FILE=$SRC/cuPHY/cmake/toolchains/native"
   "-DCMAKE_CUDA_COMPILER=$CUDA/bin/nvcc"
   "-DCMAKE_CUDA_ARCHITECTURES=89-real"
