@@ -16,8 +16,9 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 三者现在都已**烤进 `cuPHY/src/cuphy/crc/crc.cu` 的源码默认值**（比塞进 CMake 更防呆：换构建系统
 也不会再丢），并各自留了回退口子 `-D<NAME>=0`。
 
-还有两枚**运行期**开关不是宏，别混淆：`S2_FOLD` / `S2_THIN_GX1` 由 `getenv` 读取，跑分环境必须带
-`S2_FOLD=1 S2_THIN_GX1=1`。
+还有两枚**运行期**开关不是宏，别混淆：`S2_FOLD` / `S2_THIN_GX1` 由 `getenv` 读取。12-22 起它们的
+**缺省分支就是交付态**（`S2_FOLD` 缺省 1、`S2_THIN_GX1` 缺省开），跑分**不要再注入**；只有做负对照
+时才显式设 `S2_FOLD=0` / `S2_THIN_GX1=0`，并写明那是负对照。
 
 ## 必跑的验收门
 
@@ -40,3 +41,64 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 * 交付库与重建库的 md5 前 8 位口径：交付 `libcuphy.so 5320b3a7` / `libcuphy_ldpc.so 90b64846`；
   交付期 crc 对象 = `crc_u_t0.o`（md5 前 8 位 `6a78f0af`，T0 前缀那支）。
 * **绝不重链交付 `libcuphy.so`**：做影子库时直接拷交付那份，只替换要归因的单个对象。
+
+## 后面又挖出来四处：坑不在编译参数里
+
+前三次都是 `-D`。但"仓库 ≠ 交付"这个形状还有另外四种藏法，任何一种都足以让复现失败，而且
+**逐核 SASS 普查看不见它们**：
+
+| # | 藏在哪 | 症状 | 修法（已进仓库） |
+|---|---|---|---|
+| 4 | `libcuphy_channels.a` 里的 `pusch_rx.cpp`（静态进 bench，不在两颗 `.so` 里） | 交付态那份 = tip + S2 fuse delta，而 tip 缺这枚 delta ⇒ bench 侧跨库调 `cuphySetRmFuseDelta` | `76d319e`：交付态文本进分支 |
+| 5 | 链接期导出白名单 `cuPHY/src/cuphy/cuphy.map`（尾部 `local: *`） | 重建的 bench 链接期 undefined reference，极易误判成"交付删了调用点" | `fd28d2e`：四枚 fuse 旋钮进 `global:`。改前改后 `libcuphy.so` 的 SASS md5 相同 ⇒ 只动 `.dynsym` |
+| 6 | `testBenches/perf/measure/**/configure.py` 走 MPS 的那条分支 | `--gpu` **只喂 nvidia-smi**；bench 落在哪张物理卡只由 `CUDA_VISIBLE_DEVICES` 决定 ⇒ 多卡机上无论 `--gpu` 写几都跑成 device 0，**数字看着正常但测的是别人的卡** | `6c5adf6`：TDD+FDD 两条 MPS 分支都补 CVD。跑分壳另有运行期硬断言（见下） |
+| 7 | bench 自己的 stderr：`pusch_rx.cpp` 的 `[PDBG]` 每-launch 打印 | 我们自己的调试日志留在 PUSCH worker 关键路径上 ⇒ **所有延迟数字自带测量工装开销**（.12 的历史数字同样带着它） | `1677e65`：宏默认关（用宏而非 `if(0)`，否则格式串留在 `.rodata`，`strings` 门失效） |
+| 8 | toolchain：**交付 ldpc 的真实 ptxas 是 12.6，不是 12.8** | 同一份文本 12.8 会把 `allreg` 家族 8 颗核编少若干条指令（`8944/7768/9040/9040/8944/7768` → `8928/7752/...`） | 未定版：等 C 臂（同文本 + 12.6 重编那两颗对象）与 B 臂同窗比价的结论；结论为"有效"则把"重建钉 ptxas 12.6"变成脚本硬约束 |
+
+（host 编译器版本**无关**：`allreg_base.o`(g++-12) 与 `allreg_gcc11.o` 逐核指令数完全相同，对象差 144B 只在
+`.comment`/符号表。别再往 gcc 版本上找。）
+
+## 一条命令的复现路径
+
+```bash
+git clone -b opt/cmcc-l20 https://github.com/zongwave/aerial-cuda-accelerated-ran.git && cd aerial-cuda-accelerated-ran
+bash opt/scripts/build_repro.sh bench                 # configure→build→三道验收门（含 md5）
+VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh golden 50   # 位级门
+VECTORS=<测试向量目录> GPU=0 bash opt/scripts/run_cmcc_bench.sh cap    50   # 容量门
+```
+
+* `opt/scripts/configure_repro.sh` 是**逐条对齐两棵实测树 `CMakeCache.txt`** 烤出来的配方
+  （`89-real`、`AERIAL_SDK_VERSION=26-2-cubb96`、`-lz -lsz`、两串 isystem、bench 树那枚
+  `-Wl,--allow-shlib-undefined`、sbsa 上 CUPTI 的真路径 `targets/sbsa-linux/lib` 等）。
+  它**拒绝**接收 `-DCRC_FOLD_PREPARE/-DCRC_PREP_MIN/-DOPT1221_*/-DCUPHY_DL_CRC_CB_SEG`：
+  这些已进源码默认值，命令行再传一次就是凭空造第二个真值。
+* `opt/configs/cmcc_tdd_k50.yaml` 是**冻结的 CMCC 配置**（`latency_budget` PDSCH 375µs /
+  PUSCH1·2 1250µs / PRACH 1196µs、`tdd_pattern dddsuudddd`、`green_context_sm_alloc`、
+  `override_test_vectors.PUSCH.ldpc_algorithm_index: 103`），只留四个机器相关占位由脚本渲染。
+  换小区数只用 `--start/--cap`，**不许改这份 yaml 的任何字段**。
+* `run_cmcc_bench.sh` 有两道防作弊门：① 环境里出现 `S2_*`/`CRC_PREP_MIN`/`CUPHY_PUSCH_RX_PDBG`
+  直接拒绝跑分；② 每 5s 采 `nvidia-smi --query-compute-apps` 比对目标卡 uuid，对不上就标
+  `GPU_GUARD_FAIL 本轮作废`（就是为堵第 6 格而生的）。
+
+## 两条**必须知道**的环境坑
+
+1. **稀疏检出会让 CMake 直接废掉**：本仓库的 cone 若只留 `cuPHY`/`cuPHY-CP`/`opt`/`testBenches`，
+   缺 `cmake/`、`aerial_common`、`pyaerial` ⇒ 任何触发 re-configure 的动作（包括 `cmake --build`
+   的 `cmake_check_build_system`）报 `include could not find requested file: cmake/cubb-utils.cmake`
+   然后 `Configuring incomplete`。复现请**全树检出**（或至少补上这三个锥）。另外 `testBenches/**`
+   可能带 `skip-worktree` 位（`git ls-files -v` 是小写 `h`），那样 `git commit -- <path>` 会"提交为空"。
+   拉取/LFS 一律 `GIT_LFS_SKIP_SMUDGE=1`（离线环境拉不到 LFS 对象，否则 checkout 会卡死）。
+2. **CMake 不把 `.map` 当链接依赖**：改过 `cuphy.map` 后 `cmake --build` 只会打印 `Built target cuphy`
+   而**不重链**，验收门 b 读到的是旧 `.dynsym`（假绿/假红都可能）。动过 map 必须手跑一次
+   `$BUILD/cuPHY/src/cuphy/CMakeFiles/cuphy.dir/link.txt` 再判。
+
+## 还没结的账（写在这里，别当成已完成）
+
+* **`[PDBG]` 关掉之后出现过一次死锁**：12-22 在 .31/GPU#4 上，B 臂 + 干净 harness，PUSCH worker
+  卡在 `cuMemFreeHost` 的 ioctl 里（栈：`EvalDataset`→`cuphyHDF5ReadDataset`→`cudaFreeHost`），
+  其余 worker 在 `cuPHYTestWorker::run` 的 barrier 上等主线程，GPU 0% 空转 30 分钟。
+  那些打印客观上是个计时扰动，可能一直在掩盖 aarch64 驱动/bench 侧的锁反转。**矩阵结论出来前，
+  不要宣称"干净 harness 已可交付"**；若确认由去打印触发，则第 7 格要重新定口径（宁可带着已知的
+  工装开销也不能有个会挂死的默认值）。
+* **`K=50` 还没拿到板上 cap 判定**：`.31` 上此前那轮 `--gpu 4` 的数全部作废（第 6 格），已过的
+  `[ref_check 50 cells] PASS` 也是 GPU#0 上跑的（数值口径有效，但不是目标卡）。**现交付档 = 单卡 K=49。**

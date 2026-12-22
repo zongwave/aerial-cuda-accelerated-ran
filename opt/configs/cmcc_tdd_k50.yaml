@@ -1,0 +1,266 @@
+# CMCC L20 容量扫描（cap 模式）配置 —— K=50 档，TDD pattern dddsuudddd
+#
+# 这是**冻结的测试配置**，不是可调参数：latency_budget（PDSCH 375us / PUSCH1·2 1250us /
+# PRACH 1196us）、tdd_pattern、slots、green_context_sm_alloc、override_test_vectors.PUSCH
+# （ldpc_algorithm_index: 103，其余 -1 = 用测试向量默认）都必须保持原值。
+# 换小区数只用 measure.py 的 --start/--cap，不要改这里的任何字段。
+#
+# 只有三处是**机器相关的占位**，由 opt/scripts/run_cmcc_bench.sh 渲染：
+#   __TESTBENCH_DIR__   cubb_gpu_test_bench 所在目录的父目录（即 <build>/testBenches）
+#   __TESTVECTORS_DIR__ 测试向量目录（PEAK54_REF_*_gNB_CUPHY_s0p0.h5，见 opt/BUILD_REPRO.md 的生成命令）
+#   __GPU__             目标 GPU 序号（单张 L20 ⇒ 0）
+#   __NUMA__            该 GPU 的本地 NUMA 节点（nvidia-smi topo -m 里 GPU 与 NIC/CPU 同侧的那个）
+# 交付硬件口径：**单张 L20**，不允许双卡分摊。
+config:
+  2cb_per_sm: true
+  GH200: false
+  cap: 12
+  check_traffic: false
+  csirs: false
+  cumac_options:
+    cumac_light_weight_flag:
+    - 1
+    - 2
+    - 2
+    - 2
+    - 2
+    - 2
+    - 2
+    - 2
+    - 2
+    - 2
+    half_precision: 0
+    hetero_ue_sel_cells: 0
+    modules_called:
+    - 1
+    - 1
+    - 1
+    - 1
+    perc_sm_num_thrd_blk:
+    - 6.0
+    - 2.0
+    - 2.0
+    - 2.0
+    - 2.0
+    - 2.0
+    - 2.0
+    - 2.0
+    - 2.0
+    - 2.0
+    sch_alg: 1
+  debug: false
+  debug_mode: nsys
+  delay: 10000
+  enable_mps_for_green_contexts: false
+  enable_nvprof: false
+  enable_ref_check: false
+  enable_sqlite: false
+  freq: 1980
+  gpu: __GPU__
+  graph: true
+  groups_dl: true
+  groups_pusch: true
+  iterations: 1
+  ldpc_parallel: true
+  mac: false
+  mac2: false
+  mac_timer: true
+  measure_power: false
+  no_pdsch: false
+  no_pusch: false
+  numa: __NUMA__
+  pack_pdsch: true
+  pdcch: false
+  pdcch_isolate: false
+  prach: true
+  prach_isolate: true
+  pucch: false
+  pucch_isolate: false
+  pusch_cascaded: true
+  pusch_subslot_proc: '0'
+  rec_bf: false
+  save_buffers: true
+  slots: 40
+  srs_isolate: false
+  ssb: false
+  ssb_isolate: false
+  start: 12
+  start_delay: &id001
+    MAC: 0
+    MAC2: 0
+    PDCCH: 0
+    PDCCH_CSIRS: 0
+    PDSCH: 120
+    PDSCH_DLBFW: 0
+    PRACH: 694
+    PUCCH1: 0
+    PUCCH2: 0
+    PUSCH1: 1796
+    PUSCH2: 0
+    SSB: 0
+    UL_ANCHOR: PUSCH
+  step_size: 1
+  target:
+  - '8'
+  - '42'
+  - '42'
+  tdd_pattern: dddsuudddd
+  tdd_priorities:
+    CSIRS: 1
+    DLBFW: 2
+    GPU_CMN: 0
+    MAC: 0
+    MAC2: 0
+    PDCCH: 1
+    PDSCH: 1
+    PRACH: 2
+    PUCCH: 2
+    PUCCH2: 2
+    PUSCH: 3
+    PUSCH2: 3
+    SRS: 3
+    SSB: 1
+    ULBFW: 3
+    UL_ORDER: 0
+    UL_SRS_ORDER: 0
+  tdd_slot_config:
+    dddsuudddd:
+      CSIRS:
+      - 0
+      - 0
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 0
+      MAC:
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      PBCH:
+      - 0
+      - 0
+      - 0
+      - 0
+      - 0
+      - 0
+      - 1
+      - 1
+      - 1
+      - 0
+      PDCCH:
+      - 0
+      - 0
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 0
+      PDSCH:
+      - 0
+      - 0
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 1
+      - 0
+  test: false
+  testbench_folder: __TESTBENCH_DIR__
+  testvectors_folder: __TESTVECTORS_DIR__
+  unsafe: false
+  use_green_contexts: true
+  usecase: F08
+  vector_files:
+    PDSCH:
+    - PEAK54_REF_DL_PDSCH_gNB_CUPHY_s0p0.h5
+    PRACH:
+    - TVnr_ULMIX_4417_PRACH_gNB_CUPHY_s0p0.h5
+    PUSCH:
+    - __TESTVECTORS_DIR__/PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p0.h5
+green_context_sm_alloc:
+  PDSCH:
+  - 36
+  - 56
+  PRACH:
+  - 0
+  - 92
+  PUSCH:
+  - 0
+  - 92
+
+latency_budget:
+  MAC: 500
+  MAC2: 500
+  PDCCH: 375
+  PDCCH_CSIRS: 375
+  PDSCH: 375
+  PDSCH_DLBFW: 375
+  PRACH: 1196
+  PUCCH1: 650
+  PUCCH2: 650
+  PUSCH1: 1250
+  PUSCH1_SUBSLOT_PROC: 650
+  PUSCH2: 1250
+  PUSCH2_SUBSLOT_PROC: 650
+  SSB: 375
+override_test_vectors:
+  PUCCH:
+    list_length: -1
+  PUSCH:
+    dmrs_channel_estimation_algorithm_index: -1
+    enable_cfo_correction: -1
+    enable_dft_sofdm: -1
+    enable_early_harq: -1
+    enable_per_prg_channel_estimation: -1
+    enable_rssi_measurement: -1
+    enable_sinr_measurement: -1
+    enable_static_dynamic_beamforming: -1
+    enable_to_estimation: -1
+    enable_weighted_average_cfo: -1
+    eq_coefficient_algorithm_index: -1
+    ldpc_algorithm_index: 103
+    ldpc_early_termination: -1
+    ldpc_flags: -1
+    ldpc_max_num_iterations: -1
+    ldpc_max_num_iterations_algorithm_index: 1
+    ldpc_use_half: -1
+    list_length: -1
+    tdi_mode: -1
+  SRS:
+    chEst_alg_selector: -1
+  enable_override: true  # ldpc2 T0 A/B (was false)
+start_delay: *id001
+tdd_priorities:
+  CSIRS: 1
+  DLBFW: 2
+  GPU_CMN: 0
+  MAC: 0
+  MAC2: 0
+  PDCCH: 1
+  PDSCH: 1
+  PRACH: 3
+  PUCCH: 3
+  PUCCH2: 3
+  PUSCH: 2
+  PUSCH2: 3
+  SRS: 3
+  SSB: 1
+  ULBFW: 3
+  UL_ORDER: 0
+  UL_SRS_ORDER: 0
