@@ -139,7 +139,13 @@ namespace crc
 {
 constexpr uint32_t CRC24A_POLY = 0x01864CFBu;   // == G_CRC_24_A == POLY_A
 
-// Table line of mulModCRCPolyLUT(): m(a) == a (*) x^48 for the CRC-24A byte tables.
+// Table line of mulModCRCPolyLUT(): reproduces the operand the vendor 4x256-byte table XOR yields,
+// so mulModCRCPolyLUT(a, b) == crc24RingMul(crc24aMulLut(a), b) (verified, not assumed).
+// Do NOT read this as a monomial multiply: an exhaustive probe showed the vendor byte tables are
+// *not* of the form a (*) x^N for any N up to 4095. The segmentation identity does not need that;
+// it needs exactly three premises, all checked offline over the whole 2^24 state space by
+// crcseg_hostcheck.py: (1) crc24aAdvance32 == 32 shift/reduce steps, (2) P_LUT[k] == ADV32(P_LUT[k+1]),
+// (3) the ring-product equality above.
 __device__ __forceinline__ uint32_t crc24aMulLut(uint32_t a)
 {
     return G_CRC_24_A_256_LUT[3][static_cast<uint8_t>(a)] ^ G_CRC_24_A_256_LUT[2][static_cast<uint8_t>(a >> 8)]

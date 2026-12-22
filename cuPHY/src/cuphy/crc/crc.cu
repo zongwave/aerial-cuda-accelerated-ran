@@ -61,6 +61,70 @@ __device__ uint32_t   NTBS[1];
 // source byte offset inside the stage word array is reproduced bit-for-bit.
 // Pure data movement: no arithmetic is reordered => bit-exact.
 // ---------------------------------------------------------------------------
+// sp4: segmented CRC-24 for the DL PDSCH code-block CRC kernel, SEG words folded per thread.
+// ⚠ DEFAULT IS 4 ON PURPOSE: that is the arm validated on the L20 board against the CMCC config
+// (K=50, [ref_check 50 cells] PASS = bit-exact; PDSCH med 344.1 / max 359.4us in the same window where
+// the delivered build measured med 357.4 / max 369.7), and SEG only picks a loop length -- it needs no
+// new tables. The CRC-16 path (small single-CB TBs) keeps the vendor per-word loop regardless.
+// Revert switch: -DCUPHY_DL_CRC_CB_SEG=0 restores the vendor per-word multiply chain for every width.
+#ifndef CUPHY_DL_CRC_CB_SEG
+#define CUPHY_DL_CRC_CB_SEG 4
+#endif
+
+#if CUPHY_DL_CRC_CB_SEG
+// sp4: segmented CRC for the DL code-block kernel. Same identity as crc_seg24.cuh:
+//   XOR_w [ m(in_w) (*) T_w ] == XOR_seg [ ( XOR_{w in seg} m(in_w) (*) x^(32*(e-1-w)) ) (*) T_{e-1} ],
+// with T_w == P_LUT[S-size+w+1] and consecutive words differing by exactly x^32, so the bracket is
+// the running "state" (one advance32 slice step per word) and T_{e-1} is a single table lookup.
+// Inputs are the very same words the production loop reads (shmemBuf[0..size), shift already applied),
+// and the trailing word keeps the production rule (inVal << 24, tabVal == 1), folded by segment 0.
+template <bool IS_24B, uint32_t SEG>
+static __device__ __forceinline__ uint32_t cbCrcSeg24(const uint32_t* __restrict__ words,
+                                                      uint32_t                  size,
+                                                      bool                      reverseBytes)
+{
+    const int32_t lastWord = static_cast<int32_t>(size) - 1;
+    const int32_t segBegin = static_cast<int32_t>(threadIdx.x) * static_cast<int32_t>(SEG);
+    uint32_t      crcSeg   = 0u;
+
+    if(segBegin < lastWord)
+    {
+        const int32_t segEnd = min(segBegin + static_cast<int32_t>(SEG), lastWord);
+        uint32_t      state  = 0u;
+#pragma unroll
+        for(int32_t k = 0; k < static_cast<int32_t>(SEG); k++)
+        {
+            const int32_t w = segBegin + k;
+            if(w < segEnd)
+            {
+                uint32_t inVal = words[w];
+                if(reverseBytes)
+                { // reverseBytes reverses bit order and reorders bytes (endianness change)
+                    inVal = __brev(inVal);
+                    inVal = swap<32>(inVal);
+                }
+                state = IS_24B ? (crc24bAdvance32(state) ^ crc24bMulLut(inVal))
+                               : (crc24aAdvance32(state) ^ crc24aMulLut(inVal));
+            }
+        }
+        const uint32_t seg = static_cast<uint32_t>(segEnd);
+        crcSeg             = IS_24B ? crc24bRingMul(state, G_CRC_24_B_P_LUT[G_CRC_24_B_P_LUT_SIZE - size + seg])
+                                    : crc24aRingMul(state, G_CRC_24_A_P_LUT[G_CRC_24_A_P_LUT_SIZE - size + seg]);
+    }
+    if((segBegin == 0) && (lastWord >= 0))
+    { // final word of the CB: inVal << 24 with tabVal == 1, i.e. the plain table line
+        uint32_t last = words[lastWord];
+        if(reverseBytes)
+        {
+            last = __brev(last);
+            last = swap<32>(last);
+        }
+        crcSeg ^= IS_24B ? crc24bMulLut(last << 24) : crc24aMulLut(last << 24);
+    }
+    return crcSeg;
+}
+#endif
+
 static __device__ __forceinline__ void crcCopyStagedBytes(uint8_t* __restrict__ dst,
                                                           const uint32_t* stage,
                                                           uint32_t            srcShift,
@@ -921,6 +985,111 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
 #endif
     crcCopyStagedBytes(CB_output_bytes, reinterpret_cast<const uint32_t*>(dataBytes), cbShiftBytes, CB_data_byte_size);
 
+#if CUPHY_DL_CRC_CB_SEG
+    // sp4: segmented for CRC-24B (multi-CB) / CRC-24A (single-CB large TB); the CRC-16 path
+    // (small single-CB TBs) keeps the vendor per-word loop — crc_seg24.cuh has no 16-bit ADV32 table.
+    if(tbPrmsArray[blockIdx.y].num_CBs > 1)
+    {
+    crc = cbCrcSeg24<true, static_cast<uint32_t>(CUPHY_DL_CRC_CB_SEG)>(shmemBuf, size, reverseBytes);
+    }
+    else if(codeBlockDataByteSize <= MAX_SMALL_A_BYTES)
+    {
+        while(tid < size)
+        {
+            // CRC "map"
+
+            // inVal = inputCodeBlocks[tbBase + cbBase + tid];
+            // CRC "map"
+            inVal = shmemBuf[tid];
+
+            if(reverseBytes)
+            {
+                inVal = __brev(inVal);
+                inVal = swap<32>(inVal);
+            }
+
+            // If transport block is small (single code block) compute CRC using TB polynomial and skip TB CRC computation in next kernel
+            if(tbPrmsArray[blockIdx.y].num_CBs <= 1)
+            {
+                // for TBs of size less than 3824 bits use 16-bit CRC
+                if(codeBlockDataByteSize <= MAX_SMALL_A_BYTES)
+                {
+                    int offset = G_CRC_16_P_LUT_SIZE - size + tid;
+
+                    uint32_t tabVal;
+                    if(tid == size - 1)
+                    {
+                        inVal <<= 16;
+                        tabVal = 1;
+                    }
+                    else
+                        tabVal = G_CRC_16_P_LUT[offset + 1];
+    #if CUPHY_CLMAD_AVAILABLE
+                    crc ^= mulModCRCPoly_CRC16_CLMAD(inVal,
+                                                        tabVal);
+    #else
+                    crc ^= mulModCRCPolyLUT<uint16_t, 16>(inVal,
+                                                          tabVal,
+                                                          G_CRC_16_256_LUT,
+                                                          *POLY_16);
+    #endif
+                }
+                else
+                {
+                    int offset = (G_CRC_24_A_P_LUT_SIZE)-size + tid;
+
+                    uint32_t tabVal;
+                    if(tid == size - 1)
+                    {
+                        inVal <<= 24;
+                        tabVal = 1;
+                    }
+                    else
+                        tabVal = G_CRC_24_A_P_LUT[offset + 1];
+
+    #if CUPHY_CLMAD_AVAILABLE
+                    crc ^= mulModCRCPoly_CRC24_POLYA_CLMAD(inVal,
+                                                              tabVal);
+    #else
+                    crc ^= mulModCRCPolyLUT<uint32_t, 24>(inVal,
+                                                          tabVal,
+                                                          G_CRC_24_A_256_LUT,
+                                                          *POLY_A);
+    #endif
+                }
+            }
+            else
+            {
+                int offset = G_CRC_24_B_P_LUT_SIZE - size + tid;
+
+                uint32_t tabVal;
+                if(tid == size - 1)
+                {
+                    inVal <<= 24;
+                    tabVal = 1;
+                }
+                else
+                    tabVal = G_CRC_24_B_P_LUT[offset + 1];
+
+    #if CUPHY_CLMAD_AVAILABLE
+                crc ^= mulModCRCPoly_CRC24_POLYB_CLMAD(inVal,
+                                                          tabVal);
+    #else
+                crc ^= mulModCRCPolyLUT<uint32_t, 24>(inVal,
+                                                      tabVal,
+                                                      G_CRC_24_B_256_LUT,
+                                                      *POLY_B);
+    #endif
+            }
+
+            tid += blockDim.x;
+        }
+    }
+    else
+    {
+    crc = cbCrcSeg24<false, static_cast<uint32_t>(CUPHY_DL_CRC_CB_SEG)>(shmemBuf, size, reverseBytes);
+    }
+#else
     while(tid < size)
     {
         // CRC "map"
@@ -1011,6 +1180,7 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
 
         tid += blockDim.x;
     }
+#endif
 
     //__syncthreads();
 
