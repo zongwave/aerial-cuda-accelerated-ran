@@ -1320,7 +1320,9 @@ void puschRxRateMatch::setup(uint16_t                          nSchUes,         
     // S2-optS2 (env S2_THIN_GX1): 融合态清洗段用 grid-stride，stride=gridDim.x*blockDim.x
     // => gridDim.x 2->1 覆盖集不变（清洗写值/地址逐位不变），主核块数减半。
     //    注意：只有融合态能收；非融合态数据段依赖 nFracCbs=2 覆盖 EMax。
-    static const bool s_optS2Gx1 = (std::getenv("S2_THIN_GX1") != nullptr);
+    // Delivered default = ON. S2_THIN_GX1=0 is the A/B escape hatch (any other value = on).
+    const char*   envS2Gx1   = std::getenv("S2_THIN_GX1");
+    static const bool s_optS2Gx1 = (nullptr == envS2Gx1) ? true : (envS2Gx1[0] != '0');
     if (s_optS2Gx1 && (g_s2RmFuseOnHost != 0) && (gridDim.x > 1u))
     {
         static bool s_optS2Gx1Logged = false;

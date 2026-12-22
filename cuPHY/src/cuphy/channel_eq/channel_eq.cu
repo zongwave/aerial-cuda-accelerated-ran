@@ -3503,8 +3503,13 @@ static int s2FoldHostOn()
     static int s2f = -1;
     if(s2f < 0)
     {
+        // Delivered default = fold ON (=1). Set S2_FOLD=0 to A/B against the
+        // unfused geometry, S2_FOLD=2 for the host-folded geometry without tiles.
+        // Shipping the default ON is what makes "clone + build + run" reproduce the
+        // measured CMCC numbers; before this the optimisation was invisible unless the
+        // launcher exported S2_FOLD=1, which silently halved the achievable cell count.
         const char* e = getenv("S2_FOLD");
-        s2f = ((e != nullptr) && (e[0] == '1')) ? 1 : (((e != nullptr) && (e[0] == '2')) ? 2 : 0);
+        s2f = (e == nullptr) ? 1 : (((e[0] == '1') ? 1 : ((e[0] == '2') ? 2 : 0)));
         if(s2f != 0)
         {
             if(cudaMemcpyToSymbol(g_s2Fold, &s2f, sizeof(s2f)) != cudaSuccess) { s2f = 0; }
