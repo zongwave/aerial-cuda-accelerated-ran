@@ -17,7 +17,7 @@
 
 | 序 | 提交主题 | 文件 | 变更后 md5(前8) | 报告 | 实测收益 |
 |---|---|---|---|---|---|
-| 0 | ⭐ 投递树就地编译修复（11-16 建库前置，非性能） | 11 个文件：`cupti_helper.cpp` / `ldpc2_split_index_bp_x2_desc_dyn.cu` / `cmake/toolchains/native` + `cuPHY-CP/*` | 见该提交锚点表 | — | 前置条件（缺它整树编不出来） |
+| 0 | ⭐ 投递树就地编译修复（11-16 建库前置，非性能） | 11 个文件：`cupti_helper.cpp` / `ldpc2_split_index_bp_x2_desc_dyn.cu` / `cuPHY/cmake/toolchains/native` + `cuPHY-CP/*` | 见该提交锚点表 | — | 前置条件（缺它整树编不出来） |
 | 1 | deRM 前置 helper 核空转消除 | `rate_matching/rate_matching.cu` | `7564d5c5` | §7.1 | 每 slot −39.6µs 空转；30→31 |
 | 2 | CRC-24 查表分段切片（+`crc_seg24.cuh`） | `crc/crc.cu` | `907da20f` | §7.3 | K=31 上行余 1.2%→3.1%；首个交付口径 |
 | 3 | CC 8.9 注册 ALGO201/203/103 | `error_correction/ldpc.cpp` | `473c0904` | §6/§7.5 | 打开替换通道；ALGO201 核时 −48.8% |
