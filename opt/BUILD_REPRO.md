@@ -326,8 +326,11 @@ sha256（约 0.5 秒），缺文件或指纹不符 ⇒ **退出码 8**，在碰 
 反过来，**只动 `opt/**` 或分支根 `README.md` 的提交不破坏 ②**（两者都不在任何 target 的编译输入里）——
 自检命令：`git diff --name-only <打产物时那个 tip> HEAD | grep -vE '^(opt/|README\.md$)'` **必须为空**，
 跑一次这个再宣称指纹有效。
-`README.md` 这条豁免 12-22 是**实测**出来的而不是推定：加横幅之后在裸 clone 上增量重跑
-`BUILD=… bash opt/scripts/build_repro.sh bench` ⇒ 零编译动作、六件 md5 一字不差。
+`README.md` 这条豁免 12-22 是**实测**出来的而不是推定：tip `cf432b3`（GitHub 侧 `git fetch origin`
+直接取到、checkout 后 `dirty=0`）在裸 clone 上增量重跑 `BUILD=… bash opt/scripts/build_repro.sh bench`
+⇒ 三门全绿（`PDBG]=0` / `.dynsym=2` / `kernels_total=361`）、六件 md5 与下表一字不差，
+而且**六件产物的 mtime 一个都没变**（仍是上一次全量构建的 12:36~12:52，本轮 20:25 UTC）
+⇒ "零编译动作"是拿 mtime 证的，不是看 `Built target` 那几行猜的。
 除这两类之外的任何文件（哪怕 `cuPHY/` 里一个 `.h`）动了都必须重编重打 md5，不许引用本节。
 
 ### ② 的期望产物指纹（E 臂 = 裸 clone 自产整栈，当前 tip）
