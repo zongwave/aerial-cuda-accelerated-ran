@@ -8,8 +8,9 @@
 # 设计原则（复现门）：
 #   * **不注入任何优化开关**。S2_FOLD / S2_THIN_GX1 / CRC_PREP_MIN / S2_NO_FUSE 已烤进源码
 #     默认值，环境里再出现它们就说明你在测第二个真值 —— 下面直接拒绝。
-#   * CMCC 测试配置冻结：配置来自 opt/configs/cmcc_tdd_k50.yaml，只渲染四个机器相关占位，
-#     小区数只通过 --start/--cap 传，不碰 yaml 里任何字段。
+#   * CMCC 测试配置冻结：配置来自 opt/configs/cmcc_tdd_k50.yaml（K=50 判据档，PDSCH[36,56]）
+#     或 CONFIG=opt/configs/cmcc_tdd_k49.yaml（**K=49 交付档**，PDSCH[32,59]），只渲染四个机器相关
+#     占位，小区数只通过 --start/--cap 传，不碰 yaml 里任何其它字段。
 #   * 物理卡有运行期断言：measure.py 的 --gpu 只喂 nvidia-smi，bench 落在哪张卡只由
 #     CUDA_VISIBLE_DEVICES 决定（fork 6c5adf6 才修好 MPS 分支这一枚）。每 5s 采一次
 #     --query-compute-apps 比对目标卡 uuid，不一致就在结果里标 GPU_GUARD_FAIL 作废。
@@ -21,6 +22,8 @@
 #   VECTORS=<dir>                测试向量目录（PEAK54_REF_*_gNB_CUPHY_s0p0.h5）
 #   PYTHON=python3               measure.py 解释器（要带 yaml/numpy）
 #   BUILD=<repo>/build-repro     构建树
+#   CONFIG=<repo>/opt/configs/cmcc_tdd_k50.yaml
+#                                测试配置。**交付档 K=49 用 cmcc_tdd_k49.yaml**（只差 SM 配额）
 #   LOCK=/tmp/gpu$GPU.lock       同卡互斥锁
 set -u
 
@@ -46,6 +49,8 @@ for v in S2_FOLD S2_THIN_GX1 CRC_PREP_MIN S2_NO_FUSE CUPHY_PUSCH_RX_PDBG; do
 done
 
 BEXE=$BENCH/cubb_gpu_test_bench/cubb_gpu_test_bench
+CONFIG=${CONFIG:-$REPO/opt/configs/cmcc_tdd_k50.yaml}
+[ -f "$CONFIG" ] || { echo "FAIL: 找不到配置 $CONFIG" >&2; exit 3; }
 [ -x "$BEXE" ] || { echo "FAIL: 找不到 bench：$BEXE（先跑 opt/scripts/build_repro.sh bench）" >&2; exit 3; }
 [ -f "$PERM/measure.py" ] || { echo "FAIL: 找不到 $PERM/measure.py（sparse-checkout 要带上 testBenches）" >&2; exit 3; }
 N_PDBG=$(strings "$BEXE" | grep -c 'PDBG]' || true)
@@ -64,16 +69,21 @@ sed -e "s|__TESTBENCH_DIR__|$BENCH|g" \
     -e "s|__TESTVECTORS_DIR__|$VECTORS|g" \
     -e "s|__GPU__|$GPU|g" \
     -e "s|__NUMA__|$NUMA|g" \
-    "$REPO/opt/configs/cmcc_tdd_k50.yaml" > "$OUT/cmcc_k$K.yaml"
+    "$CONFIG" > "$OUT/cmcc_k$K.yaml"
 grep -q "__" "$OUT/cmcc_k$K.yaml" && { echo "FAIL: yaml 还有未渲染的占位" >&2; exit 3; }
 
 EXTRA=""
 [ "$MODE" = "golden" ] && EXTRA="--enable_ref_check"
 
+touch "$OUT/.stamp"
 LOCK=${LOCK:-/tmp/gpu$GPU.lock}
 WATCH=$OUT/gpu_watch.txt; : > "$WATCH"
-( for i in $(seq 1 1200); do sleep 5
-    for p in $(pgrep -f "cubb_gpu_test_bench -i" 2>/dev/null); do
+# ⚠ 只 grep 进程名会把同机**别人的** bench（或你在别的 cwd 起的探针）一起算进 other=[...]，
+#   12-22 就因此给一次完全正常的 golden 误打 GPU_GUARD_FAIL。measure.py 拼的命令行是
+#   `-i <vectors> -r ... `（measure/TDD/configure_*.py），所以带上本轮的 $VECTORS 才只命中自己。
+MINE="cubb_gpu_test_bench -i $VECTORS"
+( for i in $(seq 1 1440); do sleep 5
+    for p in $(pgrep -f "$MINE" 2>/dev/null); do
       nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader 2>/dev/null | grep "^$p,"
     done
   done > "$WATCH" 2>/dev/null ) &
@@ -96,5 +106,16 @@ OTHER=$(sort -u "$WATCH" | awk -F', ' -v u="$GPU_UUID" '$2!=u{print $2}' | sort 
   { [ "${SEEN:-0}" -ge 1 ] && [ -z "${OTHER// /}" ]; } || echo "!!! GPU_GUARD_FAIL 有进程不在 GPU$GPU 上，本轮作废"
   grep -ihE "ref_check|mismatch|undefined symbol|slots run" "$OUT/run.log" | head -6
 } | tee "$OUT/summary.txt"
-cp -f "$PERM"/sweep_*.json "$OUT/result.json" 2>/dev/null
+# 取数：结果真名 = <前缀>_sweep_graphs_<uc>_<pattern>.json（"sweep" 不在词首，见
+#   measure/TDD/run.py:747）⇒ `cp sweep_*.json` 这种写法**永远抓不到**，轮跑完了产物被静默丢掉。
+#   ⇒ 用 mtime 标记认本轮新产物；顺带把 bench 的原始 stdout buffer-<K>.txt 一起留档
+#     （yaml 里 save_buffers: true 才有；measure.py 读完默认 os.remove）——判定要能脱离解析器复算。
+for f in $(find "$PERM" -maxdepth 1 -name '*.json' -newer "$OUT/.stamp" 2>/dev/null \
+           | grep -E 'sweep|power|error'); do
+  base=$(basename "$f")
+  case "$base" in *sweep*) cp -f "$f" "$OUT/result.json" ;; esac
+  mv -f "$f" "$OUT/$base"     # 从仓库树里拿走，避免下一轮把上一轮的产物当成本轮的
+done
+for f in "$PERM"/buffer-*.txt; do [ -f "$f" ] && mv -f "$f" "$OUT/"; done
+[ -f "$OUT/result.json" ] || echo "⚠ 没抓到 result.json —— 本轮没有可复算的原始数据，别按 PASS 记账" >&2
 [ "$RC" = "0" ] || echo "见 $OUT/run.log" >&2
