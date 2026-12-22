@@ -439,6 +439,37 @@ green_context_sm_alloc: GPU has 92 SMs, total SMs allocated across 3 enabled cha
   （五件自研库全部落在 `libs/E`；CUDA 12 运行库由 `.31:.../cuda128/lib` 供，那台主机只有 13.0）。
   复算：`ldd -r <bench> | awk '{print $1, $3}' | sort` 两份 `diff` 为空即可。
 
+### ③ 的"同一个跑分壳"怎么证：自研壳注入的三枚开关**逐枚判空转**（12-22）
+
+上面那节证的是**配置**这半，还剩**跑分壳**这半：K=50 的容量轮全部出自自研壳 `tools/run31.sh`，
+它显式注入三枚开关 —— `S2_FOLD=1 S2_THIN_GX1=1 CUDA_DEVICE_MAX_CONNECTIONS=8`；而照本文复现的人
+走仓库自带壳 `opt/scripts/run_cmcc_bench.sh`，那支**见到 `S2_*` 在环境里就 `exit 6`**。
+两条路必须同值，否则"clone 即复现"只对我自己成立。逐枚对着**源码缺省**判（不是对着记忆判）：
+
+| 注入值 | 源码里的缺省 | 判定 |
+|---|---|---|
+| `S2_FOLD=1` | `cuPHY/src/cuphy/channel_eq/channel_eq.cu` `s2FoldHostOn()`：`getenv` 为空 ⇒ `1`（第 3511-3512 行） | **空转** |
+| `S2_THIN_GX1=1` | `cuPHY/src/cuphy/rate_matching/rate_matching.cu`：`getenv` 为空 ⇒ `true`，非空时只认 `0` 为关（第 1324-1325 行） | **空转** |
+| `CUDA_DEVICE_MAX_CONNECTIONS=8` | measure **在 bench 命令前缀里现算并覆盖**：`FDD/execute.py:34` `connections=min(32, 2^floor(log2(96/(subs+1))))`，再由 `configure*.py` 拼成 `CUDA_DEVICE_MAX_CONNECTIONS={connections}`（`configure.py:27` 等三处） | **根本到不了 bench 进程** |
+
+第三枚最容易被当成"肯定有影响"的那枚，所以留了 bench 自己的认罪行（自研壳那几轮的 `run.log` 原样）：
+
+```
+cubb_gpu_test_bench.cpp:1461 CUDA_DEVICE_MAX_CONNECTIONS originally 16
+cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
+```
+
+—— launcher 导出的 8 没进去，进去的是 measure 现算的 16。两个附带结论：
+① 只有 `--device_max_connections` **不给**时才走这条计算（给了就改成往命令行加 `--C`，
+`configure*.py` 尾部那三处）；两档配置经 `check_yaml_equiv.py` 判 `EQUIV` ⇒ 两边都不给，同一条计算。
+② bench 自己那条"env 未设且无 `--C` ⇒ 硬编 20"的兜底（`cubb_gpu_test_bench.cpp:1470`）在这两条路上
+**都不可达**，因为前缀已经把 env 写成非 0 —— 别按"没设就是 20"去推断。
+
+⚠ **边界：这一节只证"启动环境相同"，不替代一次真数。** 静态分析判不了"两台机器的墙钟是否重合"，
+所以确认轮仍在排队：队列收摊 + 那次干净的 K=50 golden 之后，用**仓库自带壳零注入**再跑一轮 `cap 50`，
+与自研壳 `zE_r*` 各轮的"最差余量"中位数比，`|差| ≤ 3µs` 且过 15µs 线才算**跨壳一致**；
+差得多说明上面某枚开关其实不是空转（那就要回去查源码，而不是改判据）。
+
 ## 还没结的账（写在这里，别当成已完成）
 
 * ~~`[PDBG]` 关掉之后死锁~~ —— **已否证，是我误判**（12-22 更正，别照着错误的东西去改代码）：
@@ -464,4 +495,7 @@ green_context_sm_alloc: GPU has 92 SMs, total SMs allocated across 3 enabled cha
   12-22 起在 `.31`/GPU#4 用裸 clone 自产栈重打：`zE_r1` +16.6µs / `zE_r2` +17.6µs / `zE_r3` +16.6µs（**3/6**），
   同窗交错跑的**交付那颗 ldpc**（A 臂 `90b64846`）三全无效（+6.4 / 超时 / +8.4µs），
   判据还缺"同臂 ≥6 轮"和一次 `other=[]` 的 K=50 位级轮。
+  另外**跨壳确认轮**（仓库自带壳零注入跑 `cap 50`）已排到"队列收摊 + K=50 golden 之后"，
+  判读写在结果目录的 `cross_shell.txt`（见上一节）——在那一轮出数之前，本节三枚开关的"空转"
+  结论**只有源码级证据，没有墙钟级证据**。
   **现交付档 = 单卡 K=49。**
