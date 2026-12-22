@@ -139,11 +139,16 @@ sha256**，指纹不符就不要拿自己的数字和本文的结论比。
 
 ## 还没结的账（写在这里，别当成已完成）
 
-* **`[PDBG]` 关掉之后出现过一次死锁**：12-22 在 .31/GPU#4 上，B 臂 + 干净 harness，PUSCH worker
-  卡在 `cuMemFreeHost` 的 ioctl 里（栈：`EvalDataset`→`cuphyHDF5ReadDataset`→`cudaFreeHost`），
-  其余 worker 在 `cuPHYTestWorker::run` 的 barrier 上等主线程，GPU 0% 空转 30 分钟。
-  那些打印客观上是个计时扰动，可能一直在掩盖 aarch64 驱动/bench 侧的锁反转。**矩阵结论出来前，
-  不要宣称"干净 harness 已可交付"**；若确认由去打印触发，则第 7 格要重新定口径（宁可带着已知的
-  工装开销也不能有个会挂死的默认值）。
+* ~~`[PDBG]` 关掉之后死锁~~ —— **已否证，是我误判**（12-22 更正，别照着错误的东西去改代码）：
+  `.31/GPU#4` 上出现过"结果打完了但进程 30 分钟不退出"，gdb 抓到 PUSCH worker 停在
+  `cuMemFreeHost` 的 `ioctl`（`EvalDataset`→`cuphyHDF5ReadDataset`→`cudaFreeHost`）、其余 worker 在
+  `cuPHYTestWorker::run` 的 barrier 上等 —— 形状极像 12-19 那次"加打印就好了"的 `cuGraphUpload` 事故，
+  当时我写成了"去打印触发的锁反转"。**错**。用**带**打印的旧 harness 复现出**同一处**停顿，
+  随后三点证据说明它根本不是死锁：`VmRSS` 在稳定增长（463→488→528MB）、CPU 累计时间在走、
+  `dmesg` 无本卡 Xid、`/proc/loadavg` 已经是 **59~75**（这台 `.31` 是共享机，别人在跑训练/推理）。
+  ⇒ 真实机理是**共享机被打满时 setup 慢到像挂死**（bench 只拿到 ~9% 的单核）。
+  教训入册：判"挂死"之前先看 `loadavg` + `VmRSS` 两点斜率 + 进程 CPU 时间，再决定要不要下 `timeout`；
+  `timeout` 值必须来自一次真实耗时测量，否则会把"慢"当成"死"，还会留下占着 GPU 的孤儿进程。
+  **`[PDBG]` 无罪**，默认关闭这步照旧成立（它省的是 PUSCH 关键路径上的真实开销）。
 * **`K=50` 还没拿到板上 cap 判定**：`.31` 上此前那轮 `--gpu 4` 的数全部作废（第 6 格），已过的
   `[ref_check 50 cells] PASS` 也是 GPU#0 上跑的（数值口径有效，但不是目标卡）。**现交付档 = 单卡 K=49。**
