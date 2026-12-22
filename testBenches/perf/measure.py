@@ -132,6 +132,19 @@ if __name__ == "__main__":
     # guard difference between setup and restore.
     gpuStatSave['persistMode'] = parse_field(fields[2], str)
 
+    # --no_gpu_config: measure in place. Deliberately skips -lgc/-pl/-pm *and* their
+    # restore, so a run that never touched the GPU also never "restores" it (that would
+    # flip clocks we did not set). The line it prints is the evidence a reviewer needs:
+    # requested frequency vs the clocks actually on the card at run start.
+    apply_gpu_config = not getattr(args, "no_gpu_config", False)
+    print(
+        f"[gpu-config] apply={apply_gpu_config} requested_freq={args.freq}MHz "
+        f"clocks_at_start={gpuStatSave['clockFreq']}MHz "
+        f"power_limit={gpuStatSave['powerLimit']}W persistence={gpuStatSave['persistMode']}"
+        + ("" if apply_gpu_config else "  (GPU left untouched; --freq NOT applied)"),
+        flush=True,
+    )
+
     # check whether need to change GPU configs
     # Only change a setting when its original value is known, so restore (below) can put it
     # back symmetrically; an unreadable (N/A) original is left untouched rather than modified.
@@ -142,19 +155,19 @@ if __name__ == "__main__":
     # failed power-limit set after a successful clock-freq set would leave the GPU in
     # a modified state until the next reboot. See MR !5385 (Greptile P1).
     try:
-        if gpuStatSave['clockFreq'] is not None and gpuStatSave['clockFreq'] != args.freq:
+        if apply_gpu_config and gpuStatSave['clockFreq'] is not None and gpuStatSave['clockFreq'] != args.freq:
             lgc_args = ["-i", str(args.gpu), "-lgc", str(args.freq)]
             if args.is_GH200:
                 lgc_args.append("--mode=1")
             _nvsmi(lgc_args, sudo_prefix=sudo_prefix)
 
-        if (args.power is not None) and (gpuStatSave['powerLimit'] is not None) and (gpuStatSave['powerLimit'] != args.power):
+        if apply_gpu_config and (args.power is not None) and (gpuStatSave['powerLimit'] is not None) and (gpuStatSave['powerLimit'] != args.power):
             _nvsmi(["-i", str(args.gpu), "-pl", str(args.power)], sudo_prefix=sudo_prefix)
 
         # Symmetric with the restore branch below: both gate on the same
         # `== 'Disabled'` guard, so the None (N/A original) case is a no-op
         # on both sides and never permanently flips persistence mode.
-        if gpuStatSave['persistMode'] == 'Disabled':
+        if apply_gpu_config and gpuStatSave['persistMode'] == 'Disabled':
             _nvsmi(["-i", str(args.gpu), "-pm", "1"], sudo_prefix=sudo_prefix)
 
         # start testing
@@ -221,7 +234,7 @@ if __name__ == "__main__":
         # in one nvidia-smi call doesn't block the others. Without this, a clock-freq
         # restore failure would leave power-limit and persistence-mode unrestored
         # (Greptile P2 on MR !5385).
-        if gpuStatSave['clockFreq'] is not None and gpuStatSave['clockFreq'] != args.freq:
+        if apply_gpu_config and gpuStatSave['clockFreq'] is not None and gpuStatSave['clockFreq'] != args.freq:
             lgc_args = ["-i", str(args.gpu), "-lgc", str(gpuStatSave['clockFreq'])]
             if args.is_GH200:
                 lgc_args.append("--mode=1")
@@ -236,11 +249,11 @@ if __name__ == "__main__":
         # subsequent run without --power inherits that 350. This is intentional —
         # measure.py treats the on-entry state as ground truth for the current
         # session, not as a fixed reset point.
-        if gpuStatSave['powerLimit'] is not None and (args.power is not None) and (gpuStatSave['powerLimit'] != args.power):
+        if apply_gpu_config and gpuStatSave['powerLimit'] is not None and (args.power is not None) and (gpuStatSave['powerLimit'] != args.power):
             with suppress(subprocess.CalledProcessError):
                 _nvsmi(["-i", str(args.gpu), "-pl", str(gpuStatSave['powerLimit'])], sudo_prefix=sudo_prefix)
 
         # Mirror of the setup guard above; see comment there for the None-case rationale.
-        if gpuStatSave['persistMode'] == 'Disabled':
+        if apply_gpu_config and gpuStatSave['persistMode'] == 'Disabled':
             with suppress(subprocess.CalledProcessError):
                 _nvsmi(["-i", str(args.gpu), "-pm", "0"], sudo_prefix=sudo_prefix)
