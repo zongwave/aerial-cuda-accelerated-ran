@@ -1,3 +1,12 @@
+> ## ⚠ 这个分支是 **26-3 迁移基线**，不是交付档
+>
+> 本分支 = `opt/cmcc-l20`（26-2 基）rebase 到上游 `1e1dc27` "Release 26-3" 的结果。
+> **交付档仍在 `opt/cmcc-l20`**：下面 README/OPTIMIZATIONS/BUILD_REPRO 里所有 K 档位数、
+> 产物 md5 锚点、逐核 SASS 期望值、`S2_*` 旋钮，说的都是 **26-2 那一支**。
+> 26-3 上部分优化被上游用另一套设计取代（DL CRC 分段/aligned+consumeSegments、per-UE 偏移预计算），
+> S2 融合簇整簇回退 ⇒ 本分支**未在板上跑过任何一轮 golden / 容量**。
+> 逐枚处置、口径作废清单、构建配方变更、下一步验收顺序：见 **`opt/BASE_BUMP_26R3.md`**。
+
 # CMCC AI-RAN 单张 L20 交付链（12-18 ~ 12-22，容量上限 K=22/26 → K=49）
 
 本分支 `opt/cmcc-l20` = 这些天全部**已交付**优化的可复现历史。逐提交都是
@@ -9,8 +18,9 @@
 
 | | |
 |---|---|
-| 本分支基线 | **`4f65f97` "Release 26-2"**（`aerial-sdk-version` = `26-2-cubb`，板上串 `26-2-cubb96`）|
-| 上游 `main` | `1e1dc27`（`26-3-cubb`，2026-12-19）—— **已漂移，四个锚点全不命中，不可作基线** |
+| 下表数字所在的那一支 | **`opt/cmcc-l20` @ `4f65f97` "Release 26-2"**（`aerial-sdk-version` = `26-2-cubb`，板上串 `26-2-cubb96`，tag `prebase-26r2-1223`）|
+| **本分支（你在看的这一支）** | 已 rebase 到 `1e1dc27` "Release 26-3" ⇒ 上表所有 md5/收益**只在旧基上成立**，逐枚在 26-3 上的去向见 `opt/BASE_BUMP_26R3.md` |
+| 上游 `main` | `1e1dc27`（`26-3-cubb`，2026-12-19）—— 26-2 跑分期实测"四个锚点全不命中，不可作基线"；现已按上游正式迁移 |
 | 判定依据 | 板上投递树四个源文件 md5 与 `4f65f97` 逐字节相同：`rate_matching.cu 458db575` / `ldpc2_algo103.cu 3a17f431` / `pusch_rx.cpp e2549fee` / `channel_eq.cu 559d7139` |
 
 ## 1 提交序列与锚点表

@@ -1,3 +1,12 @@
+> ## ⚠ 这个分支是 **26-3 迁移基线**，不是交付档
+>
+> 本分支 = `opt/cmcc-l20`（26-2 基）rebase 到上游 `1e1dc27` "Release 26-3" 的结果。
+> **交付档仍在 `opt/cmcc-l20`**：下面 README/OPTIMIZATIONS/BUILD_REPRO 里所有 K 档位数、
+> 产物 md5 锚点、逐核 SASS 期望值、`S2_*` 旋钮，说的都是 **26-2 那一支**。
+> 26-3 上部分优化被上游用另一套设计取代（DL CRC 分段/aligned+consumeSegments、per-UE 偏移预计算），
+> S2 融合簇整簇回退 ⇒ 本分支**未在板上跑过任何一轮 golden / 容量**。
+> 逐枚处置、口径作废清单、构建配方变更、下一步验收顺序：见 **`opt/BASE_BUMP_26R3.md`**。
+
 > ## 本分支不是上游：`opt/cmcc-l20` = CMCC L20 单卡调优分支
 >
 > 这一支在 [NVIDIA 上游](https://github.com/NVIDIA/aerial-cuda-accelerated-ran) 之上做了

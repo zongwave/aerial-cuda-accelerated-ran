@@ -22,7 +22,10 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PREFIX = ('opt/', 'cuPHY/', 'cuPHY-CP/', 'testBenches/', 'cmake/', 'aerial_common/', 'pyaerial/')
-NOT_A_PATH = {'opt/cmcc-l20'}          # 分支名，长得像路径
+NOT_A_PATH = {                       # 分支名，长得像路径（git rev-parse --verify 可查到）
+    'opt/cmcc-l20',                    # 交付档分支（K=49）
+    'opt/cmcc-l20-rebase-26r3',        # 26-3 迁移基线分支（非交付档）
+}
 GEN = {
     # 构建期由 genLUT 生成到 CMake 的 LUTS_DIR（cuPHY/src/cuphy/CMakeLists.txt: CRCLUTGEN）
     'cuPHY/src/cuphy/LUTS': '构建期 genLUT 产物，不在版本库',

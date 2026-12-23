@@ -1,3 +1,12 @@
+> ## ⚠ 这个分支是 **26-3 迁移基线**，不是交付档
+>
+> 本分支 = `opt/cmcc-l20`（26-2 基）rebase 到上游 `1e1dc27` "Release 26-3" 的结果。
+> **交付档仍在 `opt/cmcc-l20`**：下面 README/OPTIMIZATIONS/BUILD_REPRO 里所有 K 档位数、
+> 产物 md5 锚点、逐核 SASS 期望值、`S2_*` 旋钮，说的都是 **26-2 那一支**。
+> 26-3 上部分优化被上游用另一套设计取代（DL CRC 分段/aligned+consumeSegments、per-UE 偏移预计算），
+> S2 融合簇整簇回退 ⇒ 本分支**未在板上跑过任何一轮 golden / 容量**。
+> 逐枚处置、口径作废清单、构建配方变更、下一步验收顺序：见 **`opt/BASE_BUMP_26R3.md`**。
+
 # 从本仓库重建 = 交付库：复现验收门
 
 CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 ≥15µs，且 `[ref_check 50 cells] PASS`
@@ -140,6 +149,21 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 | `~/acar-prefix-szip` | `acar-prefix/lib/libsz.so` 是**指向它的绝对软链** ⇒ 单独 rsync acar-prefix 就得到断链，`-lsz` 找不到（历史上是靠 `/tmp/linklibs` 临时绕的，那是第 9 格那种坑） | 一起 rsync，或在自有 `-L` 目录放一个 `libsz.so → libsz.so.2` |
 | 提供 pybind11 的 python（`PYBIN`） | `pybind11_DIR` 解析不出来 ⇒ configure 失败 | `python3 -m venv ~/wzong/venvs/oran && .../pip install pybind11` |
 
+### ⚠ 本分支（26-3 迁移基线）在此之上**多三件**，一条命令取齐
+
+```bash
+bash opt/scripts/get_26r3_deps.sh     # 幂等；钉 sha256/commit；不动上面 26-2 交付档共用的那两份
+```
+
+| 新增外部输入 | 为什么 26-3 必须要 | 落点 |
+|---|---|---|
+| `~/acar-prefix/mathdx-25.12`（cuFFTDx **1.6.0**，MathDx 25.12.0-cuda12，sha256 `aa89730f…`）| 26-3 的 PRACH 融合前端对 **8 个 arch 全实例化** `cufftdx::BlockDim<>`，1.5.0 里该特性是 `static_assert` 占位 ⇒ 整份 `prach_receiver.cu` 编不过。**不能拿 1.7.3**：它只随 cuda13 包发布，头里写死 `CUDA_VERSION >= 13000` | `$PREFIX/lib/cmake/mathdx-25.12/`（stub config，只给 include）|
+| `~/acar-prefix/include/NamedType`（`joboccara/NamedType@76668abe`，仓库自己钉的 commit）| 26-3 新用 `fluent::NamedType` 做 strong typedef；缺头时**不报"头文件找不到"**，只把 `using SampleCount = …` 整行作废 ⇒ 下游 ~90 条假错误 | 直接装进 `acar-prefix/include` |
+| `~/acar-src/fmtlog-2.0.0-26r3`（上表那份的副本 + 4 行访问说明符补丁）| 26-3 从类外调 `fmtlog::registerLogInfo/formatTo`（2.0.0 private，上游 master 已 public）| 补丁在 `opt/patches/fmtlog-2.0.0_acar26r3_visibility.patch` |
+
+机理、症状与判据见 **`opt/BASE_BUMP_26R3.md` §7b**（尤其"为什么这三个报错都不是我们的 patch 造成的"）。
+上一条 rsync 之后补跑这一条即可；`configure_repro.sh` 的 `MATHDX_CMAKE` / `FMTLOG` 已默认指到这三件。
+
 （`CUTLASS` 那枚 `-isystem` 是**历史遗留**：全仓 grep 不到任何 `cutlass` 引用，缺了不影响
 `cuphy`/`cuphy_ldpc`/bench 三个 target。留着只为与原命令行逐字对齐，`check_env.sh` 记 INFO 不记 FAIL。）
 
@@ -156,6 +180,8 @@ CMCC L20 调优的**交付判据**是"四通道全在预算内且最差余量 �
 # 新机取依赖（整树拷贝口径，最省事；注意 acar-prefix-szip 必须一起拷）
 rsync -a --info=progress2 <src>:~/acar-prefix <src>:~/acar-prefix-trt <src>:~/acar-prefix-szip ~/
 rsync -a <src>:~/acar-src/fmtlog-2.0.0 ~/acar-src/          # 只需要 fmtlog 这一支
+# 26-3 分支再补一句（cuFFTDx 1.6.0 + NamedType + fmtlog 副本，见下一节）：
+bash opt/scripts/get_26r3_deps.sh
 # 计时机不需要这三棵树（.31 上就没有 acar-src）：它只跑编译机送过去的产物 + cuda12 运行库。
 ```
 
