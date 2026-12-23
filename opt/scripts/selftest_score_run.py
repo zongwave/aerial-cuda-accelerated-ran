@@ -18,10 +18,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCORER = os.path.join(HERE, "score_run.py")
 GOOD_SO = "639ca66a /abs/libs/E/libcuphy.so\ne5db91ea /abs/libs/E/libcuphy_ldpc.so\n"
 GOOD_GUARD = "gpu_guard uuid=GPU-aaaa on_target=37 other=[]\nrc=0 mode=cap K=50 tag=t bench=82f41c66\n"
+GOOD_HARNESS = ("harness_md5=10c6e315a4abef148e68116a46b1b26f /abs/tools/run31.sh "
+                 "mtime=2026-12-22T14:12:23Z 回溯归档\n")
 
 
 def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra="",
-             with_summary=True, cfg=True, ref=False, margin=0.0):
+             with_summary=True, cfg=True, ref=False, margin=0.0, harness=GOOD_HARNESS):
     """造一份**本来完全合格**的轮目录，然后按需把某一处改坏。"""
     d = os.path.join(root, tag)
     os.makedirs(d)
@@ -39,6 +41,8 @@ def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra=
         io.open(os.path.join(d, "so_attr"), "w", encoding="utf-8").write(so + guard)
     if cfg:
         io.open(os.path.join(d, "cmcc_k50.yaml"), "w", encoding="utf-8").write("frozen: true\n")
+    if harness is not None:
+        io.open(os.path.join(d, "harness_provenance.txt"), "w", encoding="utf-8").write(harness)
     return d
 
 
@@ -92,24 +96,58 @@ def main():
         #     （12-23 实测 K=50 golden 那轮就是这个形状；不认 provenance 会被自家硬门误杀成"缺 so"）
         d3 = make_run(root, "reposhell", guard=None, summary_extra=GOOD_GUARD)
         io.open(os.path.join(d3, "provenance.txt"), "w", encoding="utf-8").write(
-            GOOD_SO.replace("639ca66a ", "639ca66aebf24881471e54f963adeb96 ")
-                    .replace("e5db91ea ", "e5db91eab85ac1d8b2eba0466a3213e4 "))
+            "e2_head=a9341d12f098912eeb466642cf2278fa1e944062\ne2_tracked_dirty=0\n"
+            + GOOD_SO.replace("639ca66a ", "639ca66aebf24881471e54f963adeb96 ")
+                      .replace("e5db91ea ", "e5db91eab85ac1d8b2eba0466a3213e4 "))
         rc, out = run([d3])
         cases.append(("仓库壳：so 指纹在 provenance.txt 也算数",
                       rc == 0 and "指纹不全" not in out and "libcuphy_ldpc.so=e5db91ea" in out, out))
-        # 4c) 同一颗 .so 两处记的不一样 ⇒ 以 so_attr（跑分壳现场算的）为准，不许挑好看的
-        d4 = make_run(root, "conflict")
-        io.open(os.path.join(d4, "provenance.txt"), "w", encoding="utf-8").write(
-            "ffffffffffffffffffffffffffffffff /abs/libs/A/libcuphy_ldpc.so\n")
-        rc, out = run([d4])
-        cases.append(("so 指纹冲突时以 so_attr 为准",
-                      rc == 0 and "libcuphy_ldpc.so=e5db91ea" in out and "ffffffff" not in out, out))
+        # 4c) 同一颗 .so 两处记的不一样 ⇒ 判 NA 并把两边打出来（不靠读取顺序决定谁赢）
+        #     两对都要测：so_attr vs provenance.txt、summary.txt vs so_attr
+        #     （12-23 复审：早先"以某一份为准"的实现其实靠 read_all 的顺序，顺序一改结论就变）
+        for cname, kw, extra in (
+                ("so_attr vs provenance", {}, "ffffffffffffffffffffffffffffffff /abs/libs/A/libcuphy_ldpc.so\n"),
+                ("summary vs so_attr",
+                 {"summary_extra": "ffffffffffffffffffffffffffffffff /abs/libs/A/libcuphy_ldpc.so\n"},
+                 "e2_head=a9341d12f098912eeb466642cf2278fa1e944062\n")):
+            d4 = make_run(root, "conf_" + cname.split()[0], **kw)
+            if extra:
+                io.open(os.path.join(d4, "provenance.txt"), "w", encoding="utf-8").write(extra)
+            rc, out = run([d4])
+            cases.append(("so 指纹冲突（%s）必须 NA 并报两边" % cname,
+                          rc == 1 and "md5 对不上" in out and "ffffffff" in out and "e5db91ea" in out, out))
+        # 4b2) 仓库壳的 uuid 只认 `rc=…  gpu=N(GPU-…)`；日志里别的 GPU-… 是诱饵
+        d8 = make_run(root, "decoy", guard=None,
+                      summary_extra="gpu_guard on_target=9 other=[]\n"
+                                    "rc=0 mode=cap K=50 numa=4 bench=82f41c66\n")
+        io.open(os.path.join(d8, "provenance.txt"), "w", encoding="utf-8").write(
+            "e2_head=a9341d12f098912eeb466642cf2278fa1e944062\n" + GOOD_SO)
+        io.open(os.path.join(d8, "run.log"), "w", encoding="utf-8").write(
+            "gpu_watcher: 同机还看到 GPU-ffffffff-0000-1111 上有别人的进程\n")
+        rc, out = run([d8])
+        cases.append(("诱饵 GPU uuid 不被当跑分卡", rc == 0 and "未记uuid" in out
+                      and "GPU-ffffffff-0000-1111" not in out, out))
+
+        # 4c2) 硬门 C-3：跑分壳身份没归档 ⇒ NA；放宽开关放行；换了壳 ⇒ 不许与原壳轮合并
+        d6 = make_run(root, "noharness", harness=None)
+        rc, out = run([d6])
+        cases.append(("harness 未归档必须 NA", rc == 1 and "harness)身份未归档" in out, out))
+        rc, out = run([d6], extra=["--allow-unrecorded-harness"])
+        cases.append(("放宽 harness 门可放行（并告知）", rc == 0 and "放宽" in out, out))
+        d7 = make_run(root, "armX_h")                       # 同一组 .so，但跑分壳换过
+        io.open(os.path.join(d7, "harness_provenance.txt"), "w", encoding="utf-8").write(
+            "harness_md5=ffffffffffffffffffffffffffffffff /abs/tools/run31.sh "
+            "mtime=2026-12-23T02:00:00Z 改动后\n")
+        rc, out = run([make_run(root, "base_h"), d7], need=2)
+        cases.append(("换了跑分壳不许凑同臂轮数", rc == 1 and "多个指纹" in out and "harness=md5:10c6e315" in out, out))
+
         # 4d) 仓库壳的 uuid 写在 `gpu=4(GPU-…)` 里，不在 gpu_guard 行 ⇒ 也要认得出来
         #     （否则硬门 C 的"同一张卡"这一维退化成常量，分组等于少一维）
         d5 = make_run(root, "nouuid", guard=None,
                       summary_extra="gpu_guard on_target=12 other=[]\n"
                                     "rc=0 mode=cap K=50 gpu=4(GPU-ccccdddd-11112222) numa=4 bench=82f41c66\n")
-        io.open(os.path.join(d5, "provenance.txt"), "w", encoding="utf-8").write(GOOD_SO)
+        io.open(os.path.join(d5, "provenance.txt"), "w", encoding="utf-8").write(
+            "e2_head=a9341d12f098912eeb466642cf2278fa1e944062\n" + GOOD_SO)
         rc, out = run([d5])
         cases.append(("仓库壳的 uuid 从 gpu=4(GPU-…) 取",
                       rc == 0 and "GPU-ccccdddd-11112222" in out and "未记uuid" not in out, out))
