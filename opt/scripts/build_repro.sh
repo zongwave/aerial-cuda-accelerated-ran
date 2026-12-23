@@ -97,19 +97,81 @@ else
   echo "NOTE: TARGET=lib 不出 bench，门 a 跳过（要验 harness 请用 bench 树）"
 fi
 
-# --- 门 b：cuphy.map 导出白名单（交付态 pusch_rx 跨库调这两枚，白名单漏了 bench 链不动）---
-# ⚠ 假绿/假红警告：**CMake 不把 .map 当链接依赖**，改过 cuPHY/src/cuphy/cuphy.map 之后
+# --- 门 b：cuphy.map 里不得再留 S2 fuse 导出（26-3 迁移后端点）-----------------------------
+# 旧基（26-2）这扇门要求 .dynsym 里**恰好 2 枚** S2 fuse 旋钮（交付态 pusch_rx 跨库调它们）。
+# 26-3 上 S2 融合簇整体没有落点（channel_eq.cu 已还原成上游原样，宿主侧门控也已回退，
+# 见 "rebase 26-3 排雷①"）⇒ 判据反向：**命中必须为 0**。留着导出 = 导出了没有定义体的符号，
+# 也会让下一个人以为融合路径还在。
+# ⚠ 假绿警告：**CMake 不把 .map 当链接依赖**，改过 cuPHY/src/cuphy/cuphy.map 之后
 #    cmake --build 只会打印 "Built target cuphy" 而**不重链**，这一门读到的还是旧 .dynsym。
 #    动过 map 必须手跑一次重链再判这门：
 #      cd $BUILD/cuPHY/src/cuphy && bash CMakeFiles/cuphy.dir/link.txt
 #    （$LINK_TXT）
-echo "--- gate b: cuphy.map 白名单导出 cuphySetRmFuseDelta / cuphyGetRmScatDbg ---"
-nmap="$(nm -D --defined-only "$LIB_CUPHY" | { grep -cE 'cuphySetRmFuseDelta|cuphyGetRmScatDbg' || true; })"
-echo "    .dynsym 命中 = $nmap（要求 2）  链接行：$LINK_TXT"
-if [ "${nmap:-0}" -ne 2 ]; then
-  echo "FAIL(b): 命中 $nmap ≠ 2 ⇒ 要么 cuphy.map 少了这两枚导出，要么改了 map 但**没重链**" >&2
-  echo "        （CMake 视 .map 为非依赖，只会 'Built target cuphy'）。手跑上面那行 link.txt 再判。" >&2
+echo "--- gate b: cuphy.map 不得残留 S2 fuse 导出（26-3 基：要求 0）---"
+nmap="$(nm -D --defined-only "$LIB_CUPHY" | { grep -cE 'cuphySetRmFuse|cuphyGetRmFuseDelta|cuphyGetRmScatDbg|cuphyGetRmLast' || true; })"
+echo "    .dynsym 命中 = $nmap（要求 0）  链接行：$LINK_TXT"
+if [ "${nmap:-0}" -ne 0 ]; then
+  echo "FAIL(b): 命中 $nmap ≠ 0 ⇒ cuphy.map 还留着 S2 fuse 导出，而 26-3 基上已经没有它们的定义体" >&2
+  echo "        （要么就是改了 map 但**没重链**：CMake 视 .map 为非依赖，只会 'Built target cuphy'。" >&2
+  echo "          手跑上面那行 link.txt 再判。）" >&2
   rc=1
+fi
+
+# --- 门 d：依赖树纯净性（硬门）----------------------------------------------------
+# 要防的是**依赖搜索命中 conda**（12-23 实际后果：conda 自带 fmt=v11 与前缀树的 v10 混进
+# 同一个 so ⇒ 报出来是 fmtlog.h 里 "arg_mapper is not a member of fmt::v11::detail" 这种
+# 与真实改动毫无关系的天书）。configure_repro.sh 已负责剔除 CONDA_*，这道门是兜底：
+# 有人绕过脚本直接 cmake，也必须在这里被拦下，而不是让产物带着混版本出门。
+#
+# ⚠ 有一类 conda 路径**不是**污染，别误杀（12-23 实测踩到，差点把这扇门整个关掉）：
+#   $PYBIN 那棵 venv 本身就是**用 miniconda 的 python 建的**（pyvenv.cfg 里 home=~/miniconda3/bin），
+#   所以凡是要 CPython 头的 target —— 26-3 的 gpu3GPPChan nanobind 模块 —— 必然带
+#   ~/miniconda3/include/python3.13。那是"**解释器自己的头**"，跟 find_package 命中 conda 依赖
+#   是两回事，而且它**不在交付面上**（交付只要 libcuphy / libcuphy_ldpc / cubb_gpu_test_bench，
+#   这三枚的 flags.make 实测 conda 命中 = 0）。
+#   ⇒ 白名单只放这一条**精确**路径（向 PYBIN 自己问 sysconfig include，不硬编码版本号），
+#     其余任何 conda 路径一律硬 FAIL；交付面的 target 连这条白名单都不许出现。
+#   交付配方里默认连那个 python 模块都不生成（configure_repro.sh 的
+#   ACAR_GPU3GPPCHAN_BUILD_NANOBIND=OFF），所以正常树应当 0 命中；出 WARN 就说明有人打开了它，
+#   照实看是哪几个 target，别当成"构建坏了"。
+echo "--- 门 d：依赖树纯净性（交付面不得混入 conda 依赖；CPython 自带头单列）"
+PYBIN="${PYBIN:-$HOME/wzong/venvs/oran/bin/python}"
+PYINC=""
+if [ -x "$PYBIN" ]; then
+  PYINC="$("$PYBIN" -c 'import sysconfig;print(sysconfig.get_paths()["include"])' 2>/dev/null || true)"
+fi
+echo "    解释器 $PYBIN  ⇒  CPython 头 $PYINC（仅此一条进白名单）"
+bad=""; warned=""; ndeliv=0; nflags=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  nflags=$((nflags+1))
+  hits="$(grep -o -E '[[:graph:]]*conda[[:graph:]]*' "$f" 2>/dev/null | sort -u || true)"
+  [ -n "$hits" ] || continue
+  # 比白名单前先剔掉 -I 前缀：flags.make 里同一枚目录可能写成
+  # `-I/path`、`-isystem /path` 或裸路径（nanobind 那两枚就是裸的），三种都得认。
+  if [ -n "$PYINC" ]; then
+    hits="$(printf '%s\n' "$hits" | sed 's/^-I//' | grep -v -F -x -- "$PYINC" || true)"
+  else
+    hits="$(printf '%s\n' "$hits" | sed 's/^-I//' || true)"
+  fi
+  [ -n "$hits" ] || { warned="${warned}${f}"$'\n'; continue; }
+  bad="${bad}${f}"$'\n        '="$(printf '%s\n' "$hits" | paste -sd' ')"$'\n'
+done < <(find "$BUILD" -name flags.make 2>/dev/null | sort)
+ndeliv="$(find "$BUILD" -path '*/cuPHY/*' -name flags.make 2>/dev/null | wc -l)"
+if [ -n "$bad" ]; then
+    echo "FAIL: 有 target 的编译参数里混进了 conda **依赖**路径（不是解释器自带头）："
+    printf '%s' "$bad" | sed 's#^#        #' | head -20
+    echo "  修法：用 opt/scripts/configure_repro.sh 重新配置（它会剔除 CONDA_*），"
+    echo "        并**换一个新的 BUILD 目录**重配 —— 旧 cache 已把 conda 路径记进 *_INCLUDE_DIR，"
+    echo "        光改环境变量不清 cache 没用。"
+    rc=1
+else
+    echo "PASS: $nflags 个 target 的编译参数均未混入 conda 依赖（其中交付面 cuPHY 侧 $ndeliv 个）"
+    if [ -n "$warned" ]; then
+        echo "WARN: 以下 target 只带了\$PYBIN 解释器自己的 CPython 头（conda 建的 venv ⇒ 必然如此，非污染）："
+        printf '%s' "$warned" | sed 's#^#        #' | head -6
+        echo "      交付配方本不该生成它们 ⇒ 检查顶层 ENABLE_GPU3GPPCHAN_PYTHON（缺省 ON）/ ENABLE_PYAERIAL 是否被打开。"
+    fi
 fi
 
 # --- 门 c：逐核 SASS 指令数普查（NOTE 软门，不当硬失败）------------------------------------
@@ -144,11 +206,15 @@ fi
 
 # --- 收尾：运行期口径提示 ---------------------------------------------------------------
 cat <<'NOTE'
-=== 运行期：零环境变量 ===
-  S2_FOLD / S2_THIN_GX1 / CRC_PREP_MIN / S2_NO_FUSE 现在都是**仓库默认值**
-  （channel_eq.cu / rate_matching.cu / crc.cu / pusch_rx.cpp 的缺省分支就是交付态口径）。
-  跑 bench **不要再注入**这些变量 —— 注入一次就等于把口径重新挂回环境上，
-  下一个人 clone 下来不复现。只有做 A/B 负对照时才临时设（S2_FOLD=0 / S2_THIN_GX1=0 /
-  CRC_PREP_MIN=0 / S2_NO_FUSE=1），且要在记录里写明是负对照。
+=== 运行期：零环境变量（26-3 基口径）===
+  本基上**没有** S2_FOLD / S2_THIN_GX1 / S2_NO_FUSE 这三个旋钮 —— S2 融合簇在 26-3 上还没有
+  落点（channel_eq.cu 与上游逐字节相同），设了也没人读；run_cmcc_bench.sh 照旧拒绝它们，
+  是为了防止把旧基（prebase-26r2-1223）的跑分环境原样搬过来。
+  CRC_PREP_MIN 在 26-3 上是**缺省 0 且无消费点**（optN/optU 被上游 aligned/consumeSegments 取代，
+  见 "rebase 26-3 排雷②"）。
+  仍然是"缺省即交付态"的编译期开关：CUPHY_PUSCH_RX_PDBG=0、CRC_DL_FP=0、CRC_FOLD_PREPARE=0、
+  CRC_PREP_MIN=0、CUPHY_DL_CRC_CB_SEG=0、ALGO1219K_ET_PROBE/LAG/MIN=2/1/3、
+  OPT1218 helper 塌缩（挂在上游 bufferGridDim 上）。
+  跑 bench 依然**不要注入任何开关**；做 A/B 负对照时才临时设，且要在记录里写明是负对照。
 NOTE
 exit "$rc"
