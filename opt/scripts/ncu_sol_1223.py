@@ -97,6 +97,29 @@ def stalls(rec):
     return out[:5]
 
 
+PIPE_RE_CYC = re.compile(r"^sm__pipe_(\w+)_cycles_active\.avg\.pct_of_peak_sustained_elapsed$", re.I)
+PIPE_RE_INST = re.compile(r"^sm__inst_executed_pipe_(\w+)\.avg\.pct_of_peak_sustained_elapsed$", re.I)
+
+
+def pipes(rec):
+    """把管道级计数器抓出来：`[(名字, 值, 口径)]`，按值降序。
+
+    为什么要单独抓：`sm__throughput` 只是**各子管道里的最大值**，它说"71.9%"却不说**是谁**。
+    同样是"算力受限"，ALU 打满（整数/位运算/索引算术）和 FMA/Tensor 打满是完全不同的改法，
+    而这两种在 L20 的 RAN 核里都常见。这些列本来就在 `--page raw` 里，不额外花板窗。
+    """
+    out = []
+    for k, v in rec.items():
+        m = PIPE_RE_CYC.match(k.strip())
+        if m:
+            out.append((m.group(1), num(rec, "^" + re.escape(k.strip()) + "$"), "cycles"))
+            continue
+        m = PIPE_RE_INST.match(k.strip())
+        if m:
+            out.append((m.group(1), num(rec, "^" + re.escape(k.strip()) + "$"), "inst"))
+    return sorted([x for x in out if x[1] is not None], key=lambda x: -x[1])
+
+
 def classify(d):
     """返回 `(标签, 依据, 建议)`。口径见文件头。"""
     dram, sm, mem = d.get("dram_pct"), d.get("sm_pct"), d.get("mem_pct")
@@ -109,8 +132,13 @@ def classify(d):
         return ("带宽受限", "dram %.1f%% ≥ %.0f%% 且不小 SM 10pp 以上" % (dram, BW_HEAVY),
                 "减 DRAM 往返：L2 驱逐提示（bit-exact 由构造保证）→ 再谈 EqCoef 往返融合")
     if sm >= SOL_HEAVY:
-        return ("算力受限", "sm__throughput %.1f%% ≥ %.0f%%" % (sm, SOL_HEAVY),
-                "指令级：索引算术/访存合并/bank 冲突；位级一致性靠 golden 兜")
+        p = d.get("pipes") or []
+        who = ("顶到屋顶的是 **%s** 管道（%.1f%%%s）"
+               % (p[0][0], p[0][1], "，" + p[1][0] + " %.1f%%" % p[1][1] if len(p) > 1 else "")
+               ) if p else "（本轮 CSV 里没有管道级计数器 ⇒ 只能说'SM 忙'，说不出**哪条**管道）"
+        return ("算力受限", "sm__throughput %.1f%% ≥ %.0f%%；%s" % (sm, SOL_HEAVY, who),
+                "指令级：**少发指令**才有效（把 warp 内同值的标量提到 uniform 通路、合并碎访问、"
+                "削减非常量除模）；位级一致性靠 golden 兜")
     return ("两个 roof 都没碰到（延迟/依赖主导）",
             "dram %.1f%% / sm %.1f%% 都 < %.0f%%" % (dram, sm if sm is not None else -1, SOL_HEAVY),
             "先看占用率与停顿原因（下面 top stalls），**不要**因为'数字都不高'就挑一个方向")
@@ -163,6 +191,9 @@ def main():
             d["dram_pct"] = d["dram_Bps"] / (a.peak_bw * 1e9) * 100.0
             d["dram_src"] = "（由 dram__bytes.sum.per_second 折算，是**下限**）"
         name = r.get("Kernel Name") or r.get("Kernel_Name") or "?"
+        # ⚠ 必须在 classify() **之前**塞进 d：否则"算力受限"那支永远读不到管道名，
+        #      只会重复一遍"SM 忙"——那正是这个函数要解决的问题。
+        d["pipes"] = pipes(r)
         tag, why, todo = classify(d)
         print("\n== launch %d  %s" % (i, name[:110]))
         if d.get("dur_us"):
@@ -186,6 +217,12 @@ def main():
         print("   L2 命中 %s%%  L1 命中 %s%%  达成占用 %s%%（理论 %s%%）  regs %s  waves %s"
               % (_f(d.get("l2_hit")), _f(d.get("l1_hit")), _f(d.get("occ_pct")),
                  _f(d.get("theo_occ")), _f(d.get("regs"), 0), _f(d.get("waves"))))
+        if d["pipes"]:
+            print("   管道：" + "  ".join("%s=%s(%s)" % (n, _f(v), k) for n, v, k in d["pipes"][:5]))
+        sp = num(r, r"^sass__inst_executed_register_spilling$")
+        if sp is not None:
+            print("   寄存器溢出指令 %d%s" % (sp, "" if sp == 0 else
+                  "  ⇒ **非 0 = 溢到 local，DRAM 流量会反增**（§5 里 deRM 那条就是这么判死的）"))
         st = stalls(r)
         if st:
             print("   top stalls：" + "  ".join("%s=%s" % (k.split(".")[0].split("__")[-1], _f(v, 2))

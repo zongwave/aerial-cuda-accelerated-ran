@@ -138,6 +138,29 @@ def main():
         rc, out = run(os.path.join(tmp, "empty_dir"))
         cases.append(("空目录 ⇒ 非 0 且写明没采到",
                       rc == 2 and "没采到" in out, out))
+        # 14) 管道级计数器在的时候，"算力受限"必须**指名哪条管道**——
+        #     sm__throughput 只是各子管道的最大值，说 71.9% 却不说"是谁"；
+        #     ALU 打满和 FMA/Tensor 打满是完全不同的改法。
+        head14 = HEAD + ["sm__pipe_alu_cycles_active.avg.pct_of_peak_sustained_elapsed",
+                         "sm__pipe_fmaheavy_cycles_active.avg.pct_of_peak_sustained_elapsed",
+                         "sm__inst_executed_pipe_lsu.avg.pct_of_peak_sustained_elapsed",
+                         "sass__inst_executed_register_spilling"]
+        units14 = UNITS + ["%", "%", "%", "inst"]
+        f = os.path.join(tmp, "pipes.csv")
+        io.open(f, "w", encoding="utf-8").write(
+            csv_of([row("202.3", "71.9", "33.1", "7.2", "30000000")
+                    + ["71.8", "48.1", "54.4", "0"]], head14, units14))
+        rc, out = run(f)
+        cases.append(("算力受限 ⇒ 指名 ALU 管道 + 溢出计数=0",
+                      "顶到屋顶的是 **alu**" in out and "管道：alu=71.8(cycles)" in out
+                      and "寄存器溢出指令 0" in out and rc == 0, out))
+        # 15) 溢出非 0 ⇒ 必须喊出来（§5 里 deRM 就是溢到 local 反增 DRAM 流量被判死的）
+        f = os.path.join(tmp, "spill.csv")
+        io.open(f, "w", encoding="utf-8").write(
+            csv_of([row("202.3", "71.9", "33.1", "7.2", "30000000")
+                    + ["71.8", "48.1", "54.4", "91000"]], head14, units14))
+        rc, out = run(f)
+        cases.append(("溢出非 0 ⇒ 明确警告溢到 local", "溢到 local" in out, out))
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
