@@ -58,8 +58,15 @@ echo "锁频 clocks.sm=$(q)MHz（yaml freq=$FREQ） ncu=$NCU  过滤 kernel~$KNA
 ACAR=$HOME/acar-prefix
 export LD_LIBRARY_PATH=$LIB:$ACAR/usr/lib/aarch64-linux-gnu:$ACAR/usr/lib/aarch64-linux-gnu/hdf5/serial/lib:$ACAR/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib
 export CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16
+# ⚠ **采的是哪几枚 launch，必须自己说清楚**（12-23 复盘出来的坑）：
+#   bench 侧是 `-w ${WARM:-200} -r 1` ⇒ 前 200 次迭代是 warmup；而 --launch-count 没有 skip 时
+#   取的是**最先命中的 N 枚** ⇒ 采到的其实是 **warmup 段的 launch**。
+#   "两枚 launch 尺寸逐条相同"≠"这是稳态"——warmup 段本来就在重复同一个形状。
+#   要拿稳态段就传 SKIP（≥ WARM 的枚数；一帧发射几枚要看 nsys，别拍脑袋），
+#   否则就把结论限定在"warmup 形状"上，别拿它的 µs 去乘帧。
 COMMON=(--clock-control none --replay-mode kernel --kernel-name "regex:$KNAME"
-        --launch-count "${LC:-2}" --kill 1 --section SpeedOfLight --section MemoryWorkloadAnalysis
+        --launch-skip "${SKIP:-0}" --launch-count "${LC:-2}" --kill 1
+        --section SpeedOfLight --section MemoryWorkloadAnalysis
         --section Occupancy --section WarpStateStats -f -o "$OUT/sol")
 # --kill 1：采够 --launch-count 就把 target 掐掉。没有它，ncu 采完之后 bench 还会
 # 按容量轮的节奏跑到底（约 37 分钟白等）；有了它才敢把 bench 侧 -w/-u 保持母本原值。

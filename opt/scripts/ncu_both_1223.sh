@@ -76,7 +76,7 @@ if [ "${SKIP_UL:-0}" = 1 ]; then
   log "第 1 棒跳过（SKIP_UL=1）：UL 档已在 runs31/ncu_ul_1223，重跑只会原地覆盖同一份产物"
 else
   log "板窗空出来 ⇒ 第 1 棒：上行 eqMmseSoftDemap（母本口径 vectors-50，与 §5.5 那份占比账对齐）"
-  KNAME=${KNAME:-eqMmseSoftDemap} OUT_DIR=$P/runs31/ncu_ul_1223 GPU_ID=$GPU_ID bash "$P/tools/ncu_ul_1223.sh"
+  KNAME=${KNAME:-eqMmseSoftDemap} OUT_DIR=$P/runs31/ncu_ul_1223 GPU_ID=$GPU_ID SKIP=${SKIP:-0} bash "$P/tools/ncu_ul_1223.sh"
   RC1=$?
   log "第 1 棒收摊 rc=$RC1 ⇒ 判读："; python3 "$P/tools/ncu_sol_1223.py" "$P/runs31/ncu_ul_1223/sol_raw.csv" 2>&1 | tail -12
 fi
@@ -101,7 +101,7 @@ else
     I=$((I + 1))
     log "  第 2-$I/$ND 棒：下行核 $k（LC=${LC:-1} ⇒ 约 $(( ${LC:-1} * 18 ))min，产物按核分目录）"
     KNAME="^${k}" OUT_DIR=$P/runs31/ncu_dl_1223/$k GPU_ID=$GPU_ID VECTORS_K="$KV" VECROOT="$VROOT" \
-      LC=${LC:-1} bash "$P/tools/ncu_ul_1223.sh"
+      LC=${LC:-1} SKIP=${SKIP:-0} bash "$P/tools/ncu_ul_1223.sh"
     rk=$?; [ "$rk" -ne 0 ] && RC2=$rk
     # --static-mb 0：默认那 184MB 是上行 eqMmseSoftDemap 的逻辑字节（§5.5.4），套下行核=假比值
     log "  第 2-$I 棒收摊 rc=$rk ⇒ 判读："; python3 "$P/tools/ncu_sol_1223.py" "$P/runs31/ncu_dl_1223/$k" --static-mb 0 2>&1 | tail -8
