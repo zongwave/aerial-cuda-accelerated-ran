@@ -684,6 +684,57 @@ gpu=GPU-98ff209b-… harness=md5:10c6e315 ⇒ PASS 6/6：zE_r1 zE_r2 zE_r3 zE_r4
 ⇒ 这 6 枚 PASS 在严格口径下**同指纹成组**（六轮的 `.so` 集合 / bench / K / 配置 md5 / GPU uuid / 跑分壳 md5 完全一致），
 退出码 1 是因为 `zE_r6` 真余量不足（+5.3µs），不是门没咬。
 
+### 硬门 E：位级（`--enable_ref_check`）轮的判定也只许有一处事实源（12-23 晚补）
+
+门 A~D 管的是**容量**；`score_run.py` 对 golden 轮只做一件事——把它从容量口径里**剔除**
+（disq "golden/--enable_ref_check 轮（只证位级，不证容量）"），**不判 PASS/FAIL**。
+于是"与 CMCC 配置位级一致"这句话长期只由 `tools/chain_golden50_1223.sh` 里一条 grep 守着：
+
+```bash
+has_pat() { ( set +o pipefail; cat "$D/summary.txt" "$D/so_attr" 2>/dev/null | grep -q "$1" ); }
+if has_pat "ref_check $K cells] PASS" && has_pat "other=\[\]"; then ...
+```
+
+它已经在 12-23 00:32 **真的把自己骗过一次**：golden 走仓库自带壳 ⇒ 目录里没有 `so_attr`
+⇒ `cat 缺失文件` 退 1 ⇒ `pipefail` 让整条管道为 1 ⇒ **grep 命中也被吞**，一枚好档案被报成
+"没拿到 PASS"（更正记录就写在那枚档案的 `GOLDEN_VERDICT.txt` 里）。一条 grep 同时漏掉了
+"cells 数不等于档位"、"外层 PASS 但子通道 FAIL"、"开关根本没开"这三种形状。
+
+* 判据的**单一事实源** = `opt/scripts/check_golden_run.py`（G1~G5），起轮链
+  `opt/scripts/goldlk_1223.sh` 只等窗 + 叫轮 + 转调它，**不在壳里复制任何门**：
+  * **G1 开关证据**：`--enable_ref_check is enabled` / `mode=golden` 必须出现在
+    **被验程序自己的输出**里（`summary.txt`/`run.log`/`provenance*.txt`）。
+    `CLOCK_LOCK_NOTE.txt` 里那句 `mode=golden` 是**跑分壳对"我叫了什么模式"的自述**，
+    壳写对了而二进制没开校验它盖不住 ⇒ **不进 G1 证据集**（自检 case 2 专门钉这条）。
+  * **G2 结论行**：必须有 `[ref_check <N> cells] PASS`；任一 `] FAIL` ⇒ FAIL；
+    开了校验却**没有结论行**（跑挂/日志没落盘）⇒ NA，不是"没抓到反例就算过"。
+  * **G3 规模**：`N` 必须等于本档 K（防"跑了 49 个小区、按 50 交"）；
+    括号里子通道任一 FAIL ⇒ FAIL。⚠ SDK 那行写的是裸 `PUSCH`（不是 `PUSCH1`/`PUSCH2`）
+    —— 子通道正则第一版就漏了它，被自检 case 6 当场抓住。
+  * **G4 守卫**：直接复用 `score_run.guard_verdict`（`summary.txt` 在 + `on_target>=1` + `other=[]`）
+    ⇒ 位级轮同样不许同窗混卡，且**不重新发明**判据。
+  * **G5 口径**：自述 `lgc*` 必须过硬门 D（两条腿都在）；给了 `--expect-clock lgc1980`
+    而本轮口径不是它 ⇒ **NA 不是 FAIL**——那可能是**另一个口径**下合法的位级证据，
+    只是不许冒充主口径。
+* 自检 `selftest_check_golden_run.py` **14/14**（合成档案，**不是 14 次 GPU 实测**）：
+  正常 PASS / 没开校验 NA / 结论行 FAIL / 无结论行 NA / cells≠K FAIL / 子通道 FAIL /
+  守卫缺失 FAIL / 自述锁频实测 2385 FAIL / 采样逃逸 FAIL / boost 冒充主口径 NA /
+  流水未覆盖 NA / 未挂流水 NA / tag 兜底认 K / K 取不到 NA。
+* **真档案交叉核账**（只读复跑，`.31`，判分器 md5 与仓库一致）：
+  ```
+  $ python3 tools/check_golden_run.py runs31/cloneE2_golden_k50 runs31/cloneE2_golden_k49 runs31/cloneE_k50_rc
+  cloneE2_golden_k50  PASS 50 cells PASS(子通道 PDSCH,PUSCH,PRACH) | 守卫 on_target=36 other=[] | boost
+  cloneE2_golden_k49  PASS 49 cells PASS(子通道 PDSCH,PUSCH,PRACH) | 守卫 on_target=63 other=[] | boost
+  cloneE_k50_rc       FAIL G4 GPU 守卫不合格：缺 summary.txt … | boost
+  $ python3 tools/check_golden_run.py --expect-clock lgc1980 …（同三枚）
+  -- 位级判读：PASS=0 FAIL=1 不计入(NA)=2 / 共 3 份
+  ```
+  ⇒ 判分器与历史人工结论一致（两枚好档案照旧 PASS，那枚 `GPU_GUARD_FAIL` 的照旧不放过），
+  同时把**真正的缺口**摊开了：**盘上现有 golden 全部是 `lock_clocks=0` 的 boost 口径**
+  ⇒ 主口径切到 `lgc1980` 之后，`--expect-clock lgc1980` 下**位级证据为零**。
+  补这一枚是 12-23 晚排在 ncu 之后的第一件事（`goldlk_1223.sh` 等窗自动接，K 取探针实测最高 PASS 档，
+  没有 PASS 锚点就不起 —— 拿已知跑不过的档做位级验收只是白烧 70~100min 板窗）。
+
 ### ③ 的"同一份配置"怎么证：让 bench 自己认罪
 
 yaml 对不上不等于跑错，**bench 打印的实跑口径**才是证据。`run_cmcc_bench.sh` 现在把这三件抓进
@@ -978,7 +1029,7 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   `score_run.py` / `cross_shell_check.py` / `selftest_score_run.py` / `clock_audit_1223.py` /
   `clock_window_1223.py` / `clocklog31.sh` / `kprof_slot_position.py` / `pdsch_slot_position.py` /
   `check_yaml_equiv.py` / `prof_priv_1223.sh` / `probe1980_1223.sh`（`1e8237b5`）/
-  `ncu_ul_1223.sh` / `ncu_sol_1223.py` / `selftest_ncu_sol.py`；**仓库独有**（构建与仓库侧自检，板上用不到）：
+  `ncu_ul_1223.sh` / `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
   `build_repro.sh` / `configure_repro.sh` / `check_env.sh` / `check_doc_refs.py` / `rdeb.sh` / `mk_allreg126.sh` /
   `run_cmcc_bench.sh`（板上跑的是 `run31.sh`）；**改名对应**：仓库 `lockrun_freq_locked.sh` == 板上 `lockrun_1223.sh`
   （`f95a88e0`，故意保留两个名字：仓库里用语义名，板上历史脚本名不动以免打断正在跑的队列）。
