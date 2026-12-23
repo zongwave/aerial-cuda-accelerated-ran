@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""selftest_score_run.py —— 用合成档案证明 score_run.py 的每道硬门**真的会咬人**。
+
+为什么要有这个文件：调优报告里的 PASS 数字很多，但"自动评分器能不能独立挡住不合格档案"这件事
+只能靠**反例**证明。每一例都是"把一个本来会 PASS 的档案改坏一处"，期望从 PASS 翻成 NA/FAIL。
+
+    python3 opt/scripts/selftest_score_run.py        # 全过 ⇒ 退出 0；任何一例翻车 ⇒ 退出 1
+"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCORER = os.path.join(HERE, "score_run.py")
+GOOD_SO = "639ca66a /abs/libs/E/libcuphy.so\ne5db91ea /abs/libs/E/libcuphy_ldpc.so\n"
+GOOD_GUARD = "gpu_guard uuid=GPU-aaaa on_target=37 other=[]\nrc=0 mode=cap K=50 tag=t bench=82f41c66\n"
+
+
+def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra="",
+             with_summary=True, cfg=True, ref=False, margin=0.0):
+    """造一份**本来完全合格**的轮目录，然后按需把某一处改坏。"""
+    d = os.path.join(root, tag)
+    os.makedirs(d)
+    base = {"PDSCH": 358.0 - margin, "PUSCH1": 1215.0, "PUSCH2": 1195.0, "PRACH": 375.0}
+    vals = {"PDSCH": [base["PDSCH"]] * n_pdsch, "PUSCH1": [base["PUSCH1"]] * 4,
+            "PUSCH2": [base["PUSCH2"]] * 4, "PRACH": [base["PRACH"]] * 4}
+    json.dump({"008_042_042": vals,
+               "constraints": {"PDSCH+DLBFW": 375.0, "PUSCH1": 1250.0,
+                               "PUSCH2": 1250.0, "PRACH": 1196.0}},
+              open(os.path.join(d, "result.json"), "w"))
+    if with_summary:
+        io.open(os.path.join(d, "summary.txt"), "w", encoding="utf-8").write(
+            "rc=0 mode=%s K=50 tag=%s bench=82f41c66\n%s\n" % ("golden" if ref else "cap", tag, summary_extra))
+    if guard is not None:
+        io.open(os.path.join(d, "so_attr"), "w", encoding="utf-8").write(so + guard)
+    if cfg:
+        io.open(os.path.join(d, "cmcc_k50.yaml"), "w", encoding="utf-8").write("frozen: true\n")
+    return d
+
+
+def run(paths, need=1, extra=()):
+    r = subprocess.run([sys.executable, SCORER, "--need", str(need)] + list(extra) + list(paths),
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def main():
+    cases = []
+    root = tempfile.mkdtemp(prefix="scoretest-")
+    try:
+        # 1) 基准：完全合格 ⇒ PASS 且 rc=0
+        a = make_run(root, "ok")
+        rc, out = run([a])
+        cases.append(("基准合格轮判 PASS", rc == 0 and " PASS " in out, out))
+
+        # 2) 硬门 A：PDSCH 只有 27 个样本
+        b = make_run(root, "badn", n_pdsch=27)
+        rc, out = run([b])
+        cases.append(("样本数 27≠28 必须 NA", rc == 1 and "样本数不符" in out, out))
+        rc, out = run([b], extra=["--allow-any-n"])
+        cases.append(("放宽开关能把 A 降回 NOTE", rc == 0 and "放宽" in out, out))
+
+        # 3) 硬门 B：守卫整条缺失 / other 非空 / on_target=0 / 缺 summary
+        for name, kw, why in (("守卫记录缺失", {"guard": ""}, "抓不到 gpu_guard"),
+                              ("other 非空", {"guard": "gpu_guard uuid=GPU-aaaa on_target=37 other=[GPU-bbbb]\n"}, "other="),
+                              ("on_target=0", {"guard": "gpu_guard uuid=GPU-aaaa on_target=0 other=[]\n"}, "on_target=0"),
+                              ("缺 summary.txt", {"with_summary": False}, "缺 summary.txt")):
+            d = make_run(root, "g_" + why.replace(" ", "_").replace("=", "")); shutil.rmtree(d)
+            d = make_run(root, "g_" + why.replace(" ", "_").replace("=", "_x").replace("[", "").replace("]", ""), **kw)
+            rc, out = run([d])
+            cases.append(("硬门 B：%s 必须 NA" % name, rc == 1 and why in out, out))
+
+        # 4) 硬门 C：指纹缺项 / 配置未归档 / 混臂
+        d = make_run(root, "noso", so="")
+        rc, out = run([d])
+        cases.append(("缺 .so 指纹必须 NA", rc == 1 and "指纹不全" in out, out))
+        d = make_run(root, "nocfg", cfg=False)
+        rc, out = run([d])
+        cases.append(("配置未归档必须 NA", rc == 1 and "配置指纹未归档" in out, out))
+        d2 = make_run(root, "prov")
+        shutil.rmtree(d2)
+        d2 = make_run(root, "prov", cfg=False)
+        io.open(os.path.join(d2, "cfg_provenance.txt"), "w", encoding="utf-8").write(
+            "cfg_md5=%s /abs/cmcc/pp54.yaml mtime=2026-12-22T00:33:46Z 回溯归档\n" % ("0" * 32))
+        rc, out = run([d2])
+        cases.append(("回溯 provenance 可当配置指纹", rc == 0 and "回溯" in out, out))
+        x = make_run(root, "armX")
+        y = make_run(root, "armY")
+        io.open(os.path.join(y, "so_attr"), "w", encoding="utf-8").write(
+            "90b64846 /abs/libs/A/libcuphy_ldpc.so\n639ca66a /abs/libs/A/libcuphy.so\n" + GOOD_GUARD)
+        rc, out = run([x, y], need=2)
+        cases.append(("混臂不许合并凑轮数", rc == 1 and "多个指纹" in out, out))
+
+        # 5) golden 轮（带 ref_check）不得判容量 PASS
+        d = make_run(root, "gold", ref=True, summary_extra="WARNING: --enable_ref_check is enabled.")
+        rc, out = run([d])
+        cases.append(("golden/ref_check 轮不证容量", rc == 1 and "只证位级" in out, out))
+
+        # 6) 真超预算 ⇒ FAIL（不是 NA）
+        d = make_run(root, "late", margin=-40.0)
+        rc, out = run([d])
+        cases.append(("超预算判 FAIL", rc == 1 and "FAIL" in out, out))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    bad = 0
+    for name, ok, out in cases:
+        print("%-34s %s" % (name, "OK" if ok else "翻车"))
+        if not ok:
+            bad += 1
+            print("---- 评分器原样输出 ----\n%s--------------------------" % out)
+    print("-- 自检：%d/%d 通过" % (len(cases) - bad, len(cases)))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
