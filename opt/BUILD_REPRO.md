@@ -786,10 +786,15 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   ⇒ 离线重放 13 份档案（`zE_r1..r10` + 三枚仓库壳轮 `cloneRepo_k49_r1/k50_r1/k50b_r1`）**全部落
   `clock=boost`**：E 臂同组 **6/6 未被追溯拆散**，且**跨壳比对的两侧本来就是同一口径**
   （这条要紧——否则我新加的维度会反过来把自己的跨壳结论判成"混口径"）。
-  用户 12-23 批准"可以按照 cmcc 测试配置里锁定频率" ⇒ 锁频臂自 `zE50lk_r1` 起单独成臂
-  （`.31:tools/lockrun_1223.sh`：频率**读 yaml 的 `freq` 字段**不是我另配的数；**不改 `run31.sh`** 以保持
-  harness md5 可比；口径落 `CLOCK_LOCK_NOTE.txt`；跑完 `-rgc` 还原；sudo 口令只走 stdin）。
-  **待办**：锁频臂要**自己**凑够 ≥6 轮才谈交付；换档拍板时必须同时决定"交付口径是否改成锁频"——
+  用户 12-23 批准"可以按照 cmcc 测试配置里锁定频率" ⇒ 锁频自 `zE50lk_r1` 起单独成臂。壳就是仓库里的
+  **`opt/scripts/lockrun_freq_locked.sh`**（板上 `.31:tools/lockrun_1223.sh` 的逐字副本，第三方照抄即可复现）：
+  频率**读 yaml 的 `freq` 字段**不是我另配的数；**不改 `run31.sh`** 以保持 harness md5 可比；
+  口径落 `CLOCK_LOCK_NOTE.txt`；跑完 `-rgc` 还原；sudo 口令只走 stdin；进门先 `flock` 原子占卡（坑 #17）；
+  并趁 bench 活着把它自己那条 `numactl --cpunodebind=N --membind=N` 抄进 `effective_affinity.txt`
+  ⇒ **生效 NUMA 由实测取证，不信 yaml**（归档 yaml 写 `numa: 5`，实测生效 `4/4`）。
+  `zE50lk_r1` 已因同卡并发作废（坑 #17），**锁频臂的有效 6 枚 = `zE50lk_r3..r8`**；
+  `zE50lk_r2` 早于取证改造 ⇒ `aff=未记`，只作口径/形状参考，**不计进那 6 枚**。
+  **待办**：这 6 枚要全部过硬门才谈交付；换档拍板时必须同时决定"交付口径是否改成锁频"——
   若改，K=49 那 10 轮 boost 记录也需同口径重验，**这条先问用户，不擅自换口径**。
 * **下行 PDSCH 的"单槽孤立尖刺" = 新账（12-23 算出来的，K=50 稳定性真正的靶子在这里）**：
   E 臂 9 轮 K=50（同 so/bench/cfg/卡）**轮均耗时只差 2.0µs（sd 0.68）**，但**轮内 max 差 15.4µs**；
