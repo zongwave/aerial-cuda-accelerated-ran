@@ -86,6 +86,11 @@ CFG_MD5_RE = re.compile(r"^cfg_md5=([0-9a-f]{32})\s+(\S+)")
 REFCHECK_RE = re.compile(r"enable_ref_check is enabled|mode=golden|--enable_ref_check")
 HARNESS_MD5_RE = re.compile(r"^harness_md5=([0-9a-f]{32})\s+(\S+)")
 E2_HEAD_RE = re.compile(r"^e2_head=([0-9a-f]{7,40})")
+# 12-23 06:1x 实测补的**字段名**口子（不是阈值）：跨壳那轮的壳身份写在
+# `repo_provenance.txt` 的 `repo_head=a9341d1`（短 sha），而自研壳/更早那轮 golden 写的是
+# `e2_head=<40位>`。两个都是"钉到 commit"的同一类证据 ⇒ 都认；**没有 head 就照旧 NA**。
+# 修的是"档案里有却读不出"，不是"没档案也放行"——下面 selftest 有反例。
+REPO_HEAD_RE = re.compile(r"^repo_head=([0-9a-f]{7,40})")
 
 
 def load_run(path):
@@ -218,9 +223,11 @@ def harness_identity(rundir):
         if not os.path.isfile(path):
             continue
         for ln in open(path, errors="replace"):
-            m = E2_HEAD_RE.match(ln.strip())
+            ln = ln.strip()
+            m = E2_HEAD_RE.match(ln) or REPO_HEAD_RE.match(ln)
             if m:
-                return "git:" + m.group(1)[:8], "e2_head@" + name
+                key = "e2_head" if ln.startswith("e2_head") else "repo_head"
+                return "git:" + m.group(1)[:8], key + "@" + name
     return None, None
 
 
