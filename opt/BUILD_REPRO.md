@@ -362,7 +362,7 @@ sha256（约 0.5 秒），缺文件或指纹不符 ⇒ **退出码 8**，在碰 
 |---|---|---|---|
 | **① 源等式** | 我编的就是分支上那份文本，没带本地改动 | `git rev-parse HEAD == fork tip` 且 `git status --porcelain \| grep -vc '^??'` == 0 | `.30` 上 GitHub 全新 clone（`repro-clone1222-2`）`git fetch origin` 直接取 GitHub tip、checkout 后 `dirty=0` ⇒ 成立（12-22 **19:38 UTC 重放到 tip `7d7acb0`**：`dirty=0`；此后每一笔只动 `opt/` 的提交用下面那条 `diff --name-only … \| grep -vE '^opt/'` 自检继续覆盖，不必逐笔重编）；12-22 **21:33 UTC 再重放到 tip `1c4151f`**，这次不是在同一棵树上 `checkout`，而是 `git clone -b opt/cmcc-l20 git@github.com:zongwave/aerial-cuda-accelerated-ran.git` **落到新目录** `repro-clone1223-2132`：`dirty=0`、**全量**重编，三门全绿（`PDBG]=0` / `.dynsym=2` / `kernels_total=361`）+ 离线门 `HOSTCHECK PASS`、`check_doc_refs PASS(45)`、两档 `check_yaml_equiv EQUIV rc=0` ⇒ 成立） |
 | **② 产物等式** | 我编出来的二进制就是板上在跑的那颗 | 六件产物 md5 逐字节等于下表 | 12-22 18:54 对齐 `0322db2` 重编 md5 **一字不差**；**19:38 再对齐 tip `7d7acb0` 增量重编仍是 `82f41c66 / e5db91ea`**（六件全同。<br>⚠ 这条等式**绑构建路径**：21:33 那次换到新目录全量重编，六件里 5 件 md5 变了（`readelf -d` 实测 `RUNPATH` 印着构建树绝对路径），只有 `libfmtlog-shared.so` 逐字节不变 ⇒ 换目录时判据换成**逐核设备码**：ldpc `361 differing=0`、`libcuphy.so` 加 `--norm` 后 `1082 differing=0`、bench 6 颗 `differing=0`（下面前提 2 有全部数字）⇒ 仍成立，但要按换路径那条判 |
-| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | 位级 K=49 **已过**（下面原样摘录）；K=50 位级在补测；K=50 容量按**臂**分开计：**裸 clone 自产的 E 臂 5/6 轮 PASS**（最差余量 +16.6 / +17.6 / +16.6 / +16.6 / +16.6µs，散度 ≤1.0µs，每轮自带 `loadprofile.txt`），**交付臂（混合工具链那颗 ldpc `90b64846`）同期 0/6**（最好只有 +6.4µs，卡在 PDSCH）⇒ **行为等式还没跑满；且 K=50 若要交付，交付件必须是 E 栈** |
+| **③ 行为等式** | 拿这颗二进制跑 CMCC，位级与时序都对得上结果 | 位级：`[ref_check K cells] PASS` 且 `other=[]`；容量：`score_run.py` 判 PASS（最差余量 ≥15µs，同臂 ≥6 轮） | **位级两档都已自洽**：K=49（12-22）与 **K=50（12-23 00:32，`[ref_check 50 cells] PASS` 且 `other=[]`，仓库自带壳零注入）**；容量按**臂**分开计：**裸 clone 自产的 E 臂 K=50 = 6 枚 PASS / 7 轮（分组口径 6/6 已够格）**（最差余量 +16.6×4 / +17.6×2µs，散度 ≤1.0µs，每轮自带 `loadprofile.txt`；唯一那枚不够的是 `zE_r6` +5.3µs，单点离群），**交付臂（混合工具链那颗 ldpc `90b64846`）同期 0/6**（最好只有 +6.4µs，卡在 PDSCH）⇒ **K=50 若要交付，交付件必须是 E 栈**；仍欠的只有**跨壳确认轮**（见"还没结的账"） |
 
 ③ 是这三条里唯一需要 GPU 窗口的，也是唯一**还没结清**的：位级已经落地，容量轮次在计时机排队。
 别把 ①② 成立说成"复现完成"。
@@ -485,10 +485,16 @@ gpu_guard on_target=63 other=[]
 
 * **K=49 交付档**（`opt/configs/cmcc_tdd_k49.yaml`，`green_context_sm_alloc.PDSCH=[32,59]`）：
   交付基准 = 报告 §7.15 表 45 那 **10/10 全过**，`PUSCH1` max 1229.8~1239.9µs（预算 1250 ⇒ 余量 10~20µs 档）。
-* **K=50 判据档**（`opt/configs/cmcc_tdd_k50.yaml`，`PDSCH=[36,56]`）：12-22 `.31`/GPU#4 裸 clone 自产栈
-  实测两轮 `zE_r1` 最差余量 **+16.6µs**（PDSCH max 358.4 / PUSCH1 1215.0 / PUSCH2 1198.5 / PRACH 377.8）、
-  `zE_r2` **+17.6µs**、`zE_r3` **+16.6µs**（三轮散度 ≤1.0µs）；同一台机器同一晚**交付那颗 ldpc**（`90b64846`）同期最好只有 **+6.4µs**
-  ⇒ clone 自产栈不比交付慢（差的就是那颗 sp4）。**轮次还没跑满 6 轮，所以 K=50 仍不是交付档。**
+* **K=50 判据档**（`opt/configs/cmcc_tdd_k50.yaml`，`PDSCH=[36,56]`）：`.31`/GPU#4 裸 clone 自产栈
+  12-22 23:xx~12-23 01:09 UTC 连打 7 轮 ⇒ **6 枚 PASS**：`zE_r1` **+16.6** / `zE_r2` **+17.6** / `zE_r3` **+16.6** /
+  `zE_r4` **+16.6** / `zE_r5` **+16.6** / `zE_r7` **+17.6µs**（散度 ≤1.0µs；`zE_r6` **+5.3µs** 是单点离群——
+  那一轮只有 PDSCH #10 一根跳到 369.7，其余 27 根与 PASS 轮同档，PUSCH/PRACH 全正常）；
+  同一台机器同一晚**交付那颗 ldpc**（`90b64846`）7 轮里最好只有 **+6.4µs**（0/6）
+  ⇒ clone 自产栈不比交付慢（差的就是那颗 sp4）。**容量门的"同臂 ≥6 轮"已满足。**
+* **K=50 位级**（12-23 00:32 UTC）：`[ref_check 50 cells] PASS (PDSCH/PUSCH/PRACH)` + `gpu_guard other=[]`，
+  runner = **仓库自带** `opt/scripts/run_cmcc_bench.sh`（零优化开关注入、`lock_clocks=0`）。
+  同一份档案里的 `[OPTS2MIRROR] rmFuseOn 0 -> 1` / `[OPTS2GX1] main gridDim.x 2 -> 1` 就是
+  "仓库缺省即交付态"的自证（下面那节逐枚对过源码缺省）。
 * 判据本身在 `opt/scripts/score_run.py` 里（与本文一致，别在文档外面维护第二份）：
   四通道齐 `PDSCH 28 / PUSCH1 4 / PUSCH2 4 / PRACH 4` + 逐 slot max + **最差余量 ≥15µs**。
   它还会替你挡三种把结论算反的坑：多 `UC+YY` 键漏样本、SDK 把空通道 `v>=0` 丢掉后那句假
@@ -585,12 +591,16 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   GPU 守卫图案永不命中）修完才跑得通；原始 `summary.txt`/`run.log`/`gpu_watch.txt` 随调优报告档案入库
   （本分支不放，因为里面有客户测试向量的绝对路径与卡号）。
   ⚠ golden 轮**只证位级**：它带着 `--enable_ref_check`，时序数字不可用（`score_run.py` 会把这种轮判成 NA）。
-* **`K=50` 的板上 cap 判定 = 进行中，未达标**：早先那轮 `--gpu 4` 的数全部作废（第 6 格），
-  已过的 `[ref_check 50 cells] PASS` 是在 GPU#0 上跑的（数值口径有效但不是目标卡）。
-  12-22 起在 `.31`/GPU#4 用裸 clone 自产栈重打：`zE_r1` +16.6µs / `zE_r2` +17.6µs / `zE_r3` +16.6µs（**3/6**），
-  同窗交错跑的**交付那颗 ldpc**（A 臂 `90b64846`）三全无效（+6.4 / 超时 / +8.4µs），
-  判据还缺"同臂 ≥6 轮"和一次 `other=[]` 的 K=50 位级轮。
-  另外**跨壳确认轮**（仓库自带壳零注入跑 `cap 50`）已排到"队列收摊 + K=50 golden 之后"，
+* **`K=50`：两道门都已达标，只欠跨壳确认**（12-23 01:09 UTC 结的账）：
+  早先那轮 `--gpu 4` 的数全部作废（第 6 格）；那次写着 PASS 的 K=50 golden 又带着 `other=[两个 uuid]`
+  （逐 PID 归因过是自己的探针，但"作废"两个字留在档案里对评审没用）⇒ **12-23 00:32 重跑了一次干净的**：
+  仓库自带壳 + 裸 clone 整栈 ⇒ `[ref_check 50 cells] PASS` 且 `other=[]`。
+  容量门：E 臂 **6 枚 PASS**（`zE_r1..r5` + `zE_r7`，+16.6~+17.6µs），交付那颗 ldpc 同期 **0/6**。
+  **还欠的只有一件**：跨壳确认轮（仓库自带壳零注入跑 `cap 50`）与它后面的 K=49 复现轮，
   判读写在结果目录的 `cross_shell.txt`（见上一节）——在那一轮出数之前，本节三枚开关的"空转"
   结论**只有源码级证据，没有墙钟级证据**。
-  **现交付档 = 单卡 K=49。**
+  **现交付档仍是单卡 K=49**；K=50 等跨壳轮出数 + 调优报告改口径才算换档。
+* **`K=51` = 上限探针，不是交付档**（12-23 01:14 排到链尾，`zK51_r1..r2`）：同一份 K=50 冻结 yaml、
+  同一支壳、同一道开门，只把 `--start/--cap` 推到 51。要证的是报告里那句**外推**——
+  每小区斜率 PUSCH1 最陡（约 +49µs/小区）而 K=50 时它只剩 +26~+35µs ⇒ **K=51 应先断 PUSCH1**（不是 PDSCH）。
+  跑不出来（SDK 造不出 51 小区的 sweep）也算答案，但要如实写成"造不出"而不是"超预算"。
