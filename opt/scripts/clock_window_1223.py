@@ -57,6 +57,15 @@ def window(d, a_start, a_end):
     if st is None:
         st = mtime(os.path.join(d, ".stamp"))
         how = "stamp mtime"
+    if st is None:
+        # 兜底：目录里**最旧**那个文件的 mtime ≈ 开跑时刻（壳先 touch yaml/配置，再往里写 summary）。
+        # 拷过的档案（scp/tar 不带 -p）所有 mtime 都变成拷贝时刻 ⇒ st==en ⇒ 落到"取不到窗口"，
+        # 宁可报 NOCOVER 也不拿一个假窗口去量时钟。
+        sts = [m for m in (mtime(os.path.join(dp, f))
+                           for dp, _, fs in os.walk(d) for f in fs) if m]
+        if sts:
+            st = min(sts)
+            how = "目录最旧 mtime"
     if en is None:
         for n in ("summary.txt", "so_attr", "result.json"):
             en = en or mtime(os.path.join(d, n))
