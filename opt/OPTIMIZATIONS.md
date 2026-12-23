@@ -313,6 +313,63 @@ E1 用 max 斜率 ⇒ **K\*=32**；E2 用 med 斜率 ⇒ **K\*=40**；E3 用 §5
 `--clock-control none`（**关键**：ncu 默认自己锁频，那样算出来的计算/带宽占比就不是交付口径的时钟）
 + 自己按 yaml 锁 1980 + 走 flock + `--launch-count` 压到 2。排在当前容量臂与二分之后执行。
 
+### 5.5.4 软解调的**静态字节预算**（12-23，三条独立来源交叉钉死；给 ncu 当靶子，不是结论）
+
+**为什么先算这个**：§5.5.3 留下的唯一问题是"软解调到底是带宽受限还是别的受限"。ncu 还在排队，
+但字节预算可以**不等 ncu** 就算出来——只要三条来源互相独立：①档案里的启动几何与模板实参、
+②CMCC UL 参考向量本身、③融合散射的实际存储宽度。算完 ncu 再来打脸，谁错改谁。
+
+**实测事实（都是读出来的，不是推的）**
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| 启动几何 | grid `(273,1,50)` block `(24,13)` | `CUPTI_ACTIVITY_KIND_KERNEL` |
+| 寄存器/共享内存 | 52 regs/thrd、`staticSharedMemory=8784B`、`localMemoryPerThread=0` | 同上 |
+| 模板实参 | `<__half, __half, float, float, 4u, 16383, false>` | `mangledName` + `c++filt` |
+| UL 向量参数 | `nRx=4` `nPrb=273` `numLayers=2` `qamModOrder=8`(256QAM,mcs27) `NrOfSymbols=14` `nUes=1` `prgSize=273` | `PEAK54_REF_UL_PUSCH_*.h5` 的 `gnb_pars`/`tb_pars`/`ueGrp_pars` |
+| 每次 launch 的 LLR 数 | `reference_eqOutLLRs0 = (13,3276,2,8) = 681,408` | 同上 |
+
+三点解释：`gridZ=50` 是 **`nUeGrps`（不是小区数）**，`gridX=273` 是**整带** PRB——即 cuBB 峰值合成模型里
+**每个 UE 组都独占整带**。所以 **K 就是 `gridZ`，这个 kernel 的 SM·µs 需求对 K 严格线性**，
+"SM·µs 守恒"定律（§5.4/§5.5.1）的微观来源就在这里。`blockDim=(24,13)` 是 S2 折叠档：
+`24 = 2 层 × 12 子载波`、`13 = 数据符号`。`localMemoryPerThread=0` ⇒ 没有寄存器溢出；
+52 regs × 312 thr ⇒ 每 SM 4 个 CTA = 1248/1536 线程 = **占用率上限 81%**（不是瓶颈，但知道上界）。
+
+**字节预算（每 launch，×50 组）**
+
+| 流 | 每组的算法 | 每组 | ×50 |
+|---|---|---|---|
+| `DataRx` 读 | 4 天线 × 13 符 × 3276 音 × 4B(复 half) | 0.68 MB | 34 MB |
+| `EqCoef` 读 | `(N_SC,N_LAYERS,N_BS_ANTS,N_PRB,NH)=12×2×4×273×14 ×4B` | 1.47 MB | **73 MB** |
+| `ReeDiagInv` 读 | 2 层 × 3276 × 13 × 2B | 0.17 MB | 8.5 MB |
+| LLR **写** | 681,408 × **2B（half，不是 float）** | 1.36 MB | 68 MB |
+| 合计 | | 3.68 MB | **≈184 MB** |
+
+按实测均时长 361.3µs ⇒ **509 GB/s ≈ 59% of L20 的 864 GB/s**（上界口径：全部 miss）。
+下界口径（读侧 50 组全命中 L2，只有写穿透）：68MB ⇒ 188 GB/s = 22%。**真实值必在 22%~59% 之间**，
+ncu 的 `dram__bytes` 就是来钉这个点的。
+
+**自我纠正一条（重要，别再犯）**：第一眼看到模板 `TStorageOut=float` 就按 float32 LLR 算，
+得到"写 136MB/次 ⇒ 81% 峰值"——**错**。交付路径走 `rmFuseStage`/`rmFuseWriteTile`，
+在那里 `__float2half` + `__hmax/__hmin` 把 LLR **量化成 `__half` 再按 deRM 布局落地**，
+写侧带宽已经减半。**结论：LLR 的落地精度看 `rmFuseStage`，不看模板形参 `TStorageOut`。**
+
+**给 ncu 的三条可证伪预测**
+1. `dram__bytes_write ≈ 60~70 MB/launch`；`dram__bytes_read ∈ [3 MB, 116 MB]`（区间宽度就是"50 组是否共享同一份输入缓冲"）。
+2. 若 `Memory Throughput > 60%` 且 `Compute(SM) < 30%` ⇒ **带宽受限成立** ⇒ 按用户定的主手段走"减 IO"。
+3. 若两个都低（<40%）⇒ 是**延迟/占用率受限**，那就不是 IO 问题，得换路（先看占用率 81% 这个上界与 WarpStateStats 的 stall 归因）。
+
+**精度中性的候选手段（都不改数值，但先别动手，等预测 2/3 分岔）**
+- (a) **L2 策略**：LLR 散射写走 `evict_first`（`__stcs`），`DataRx`/`EqCoef` 读走 `evict_last`
+      或 `accessPolicyWindow`。纯 cache hint，**bit-exact 由构造保证**（不改任何算术），
+      而且 S2 的散射写正是最容易把输入缓冲从 96MB L2 里踢出去的那一手。
+- (b) **`EqCoef` 是读侧最大单项（73MB/次）**，而且它是 `eqMmseCoefCompLowMimo`（占 7.7%）刚写完就被读走的
+      ——一次完整的往返。能不能融合要先查清系数是否还有别的消费者（debug EQ 输出 / sinr / rssi / TDI）。
+      **但**：系数计算按 PRG 跨符号归约，软解调按 (PRB×符号) 划分，两者并行粒度不一致，
+      硬融合会动到 §5.3 已证明"压不得"的那条并行度 ⇒ 高风险，排在 (a) 之后。
+- (c) **明确不能碰**：LLR 已是 half，再往 int8 降就破 bit-exact（golden 参考是 float32 数值）。
+      任何"省带宽"的主意只要动了 LLR 的位宽/舍入，一律先否掉再谈。
+
 ### 5.6 流优先级：**只有「UL ≥ DL」这个方向封线**；反向（DL 仍严格高一档 + 把 UL 抬到其余流量之上）是白拿的钱（12-22，§7.25）
 
 ⚠ 本节取代 §5 首行原来那句「**流优先级（跷跷板证伪）**」—— 那句**过宽**，把一条还没花的钱提前写死了。
