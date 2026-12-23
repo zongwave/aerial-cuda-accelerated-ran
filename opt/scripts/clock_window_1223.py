@@ -28,22 +28,40 @@ def mtime(p):
     except OSError:
         return None
 
+def first_kv(path, key):
+    """档案里 `key=YYYY-mm-dd HH:MM:SS` 形状的第一个值；取不到返回 None。"""
+    if not os.path.isfile(path):
+        return None
+    for ln in open(path, errors="replace"):
+        if key + "=" in ln:
+            try:
+                return parse_iso(ln.split(key + "=", 1)[1].strip())
+            except Exception:
+                return None
+    return None
+
+
 def window(d, a_start, a_end):
     if a_start and a_end:
         return parse_iso(a_start), parse_iso(a_end), "显式参数"
-    prov = os.path.join(d, "repo_provenance.txt")
-    st = None
-    if os.path.isfile(prov):
-        for ln in open(prov, errors="replace"):
-            if "started_utc=" in ln:
-                st = parse_iso(ln.split("started_utc=", 1)[1].strip()); break
+    # 锁频臂的壳把起止时刻写进了 CLOCK_LOCK_NOTE.txt —— 那是这一枚档案**自己**的自证，
+    # 优先级放在仓库壳的 repo_provenance.txt 之前（不认它就得让人手抄 --start/--end，
+    # 手抄是取证环节最容易出错的一步：抄错窗口会把"另一段时间的时钟"安到这轮头上）。
+    note = os.path.join(d, "CLOCK_LOCK_NOTE.txt")
+    st = first_kv(note, "started_utc")
+    how = "CLOCK_LOCK_NOTE"
+    if st is None:
+        st = first_kv(os.path.join(d, "repo_provenance.txt"), "started_utc")
+        how = "repo_provenance"
+    en = first_kv(note, "ended_utc") if how == "CLOCK_LOCK_NOTE" else None
     if st is None:
         st = mtime(os.path.join(d, ".stamp"))
-    en = None
-    for n in ("summary.txt", "so_attr", "result.json"):
-        en = en or mtime(os.path.join(d, n))
+        how = "stamp mtime"
+    if en is None:
+        for n in ("summary.txt", "so_attr", "result.json"):
+            en = en or mtime(os.path.join(d, n))
     if st and en and en > st:
-        return st, en, "档案时间戳"
+        return st, en, how
     return None, None, "取不到窗口"
 
 def main():
@@ -78,7 +96,9 @@ def main():
               % (tag, st.strftime("%H:%M:%S"), en.strftime("%H:%M:%S"), how,
                  len(win), len(rows), "  流水区间 %s" % span if not win else ""))
         if len(win) < 3:
-            print("     覆盖不足（<3 个采样）⇒ 本轮时钟**不可主张**"); rc = 1; continue
+            print("     覆盖不足（<3 个采样）⇒ 本轮时钟**不可主张**"
+                  "（也可能是档案被 scp/tar 拷过导致 mtime 变成拷贝时刻 ⇒ 用 --start/--end 显式给窗口）")
+            rc = 1; continue
         clk = [x[1] for x in win]
         print("     SM 时钟 min=%d avg=%.0f max=%d MHz；功率峰 %.1fW；温度峰 %d℃"
               % (min(clk), sum(clk) / len(clk), max(clk),
