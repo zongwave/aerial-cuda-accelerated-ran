@@ -1,0 +1,20 @@
+diff --git a/cuPHY/src/cuphy/channel_eq/channel_eq.cu b/cuPHY/src/cuphy/channel_eq/channel_eq.cu
+index e68e50f..618b98e 100644
+--- a/cuPHY/src/cuphy/channel_eq/channel_eq.cu
++++ b/cuPHY/src/cuphy/channel_eq/channel_eq.cu
+@@ -3442,7 +3442,15 @@ __device__ void ch_eq_soft_demapper(const int
+         if(enableWrite)
+         {
+              // *reinterpret_cast<float4*>(tLlr.addr + llrStartOffsetGmem) = static_cast<float4>(shLlr[LLR_START_IDX + PER_LAYER_THRD_IDX]);
++#if EQ_SOFTDEMAP_LLR_STCS
++            // 实验臂（12-23，见 opt/patches/S2_LLR_STCS_1223.patch 与 OPTIMIZATIONS §5.5.4 候选 (a)）：
++            // LLR 是**写完就不再读**的散射输出（每 slot ≈60~70MB）。给它 streaming 提示
++            // （evict-first）是为了**保护输入侧工作集**（DataRx / EqCoef 还在 L2 里），不是想省这次写本身
++            // ——§7 定价早已把"删写"判死（写 ≈0.04us/MB）。**纯 cache hint，算术一字未动 ⇒ 由构造 bit-exact。**
++            __stcs(LLRout, static_cast<TLLR>(shLlr[LLR_START_IDX + PER_LAYER_THRD_IDX]));
++#else
+             *LLRout = static_cast<TLLR>(shLlr[LLR_START_IDX + PER_LAYER_THRD_IDX]);
++#endif
+         }
+     }
+ }
