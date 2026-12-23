@@ -49,8 +49,10 @@ START=$(date -u '+%F %T')
 # 所以趁轮子活着把它抄进档案。放在**壳外**做 ⇒ run31.sh 的 harness md5 不变，同臂轮数不被拆散。
 mkdir -p "$P/runs31/$TAG"
 ( for i in $(seq 1 500); do
-    aff=$(ps -eo args 2>/dev/null | grep -m1 -o 'numactl --cpunodebind=[0-9]\+ --membind=[0-9]\+')
-    cvd=$(ps -eo args 2>/dev/null | grep -m1 -o 'CUDA_VISIBLE_DEVICES=[0-9]\+')
+    # 只认**我们自己那条 bench 命令行**上的 numactl/CUDA_VISIBLE_DEVICES（共享机上别人的 numactl 不算证据）
+    line=$(ps -eo args 2>/dev/null | grep cubb_gpu_test_bench | grep -v grep | head -1)
+    aff=$(printf '%s\n' "$line" | grep -m1 -o 'numactl --cpunodebind=[0-9]\+ --membind=[0-9]\+')
+    cvd=$(printf '%s\n' "$line" | grep -m1 -o 'CUDA_VISIBLE_DEVICES=[0-9]\+')
     [ -n "$aff" ] && printf '%s  %s  %s\n' "$(date -u '+%T')" "$aff" "$cvd" >> "$P/runs31/$TAG/effective_affinity.txt"
     sleep 20
   done ) &
