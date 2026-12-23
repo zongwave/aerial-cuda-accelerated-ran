@@ -34,10 +34,12 @@ DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-10} * 3600 ))
 # 场上"别人"的形状。⚠ 这里**不能**出现本脚本自己的文件名，否则 pgrep 会把自己算成忙碌
 # （同一个坑在 pkill/pgrep 上踩过三次）；goldlk 由下面 grep -v 单独排除。
 PATT='lkfinal2_1223\.sh|lkqueue2_1223\.sh|probe1980_1223\.sh|ncu_ul_1223\.sh|lockrun_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
+# 交付容量臂也算"别人"（同上：字面量与正则不同形，不会自匹配）
+PATT_BUSY="$PATT|dlarm198[0]_1223\.sh"
 
 log() { echo "$(date -u +%FT%TZ) [GOLDLK] $*"; }
 others_busy() {
-  pgrep -af "$PATT" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -v 'goldlk_1223' | grep -q .
+  pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -v 'goldlk_1223' | grep -q .
 }
 pick_k() {     # 探针实测最高 PASS 档；没有 PASS 锚点 ⇒ 空
   [ -f "$TSV" ] || { echo ""; return; }

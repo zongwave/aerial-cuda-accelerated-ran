@@ -735,6 +735,22 @@ if has_pat "ref_check $K cells] PASS" && has_pat "other=\[\]"; then ...
   补这一枚是 12-23 晚排在 ncu 之后的第一件事（`goldlk_1223.sh` 等窗自动接，K 取探针实测最高 PASS 档，
   没有 PASS 锚点就不起 —— 拿已知跑不过的档做位级验收只是白烧 70~100min 板窗）。
 
+### 探针过了一枚 ≠ 交付：`lgc1980` 口径的交付臂链 `dlarm1980_1223.sh`（12-23 晚）
+
+`probe1980_1223.sh` 回答的只是"这个 K 过不过"。交付口径一直是
+**`cap` 模式 + 四通道齐 + 逐 slot max + 最差余量 ≥15µs + 同一指纹 ≥6 轮**（boost 那批就是这么记的），
+所以主口径换成 `lgc1980` 之后，K\* 那一档必须重新凑够 6 轮，否则报告里只能写
+"探针单枚通过"，不能写"交付 K\* 小区"。
+
+* 档位取探针**实测最高 PASS**（`probe1980_1223.tsv` 里 PASS 的最大 K）；一个 PASS 锚点都没有 ⇒ `exit 6`
+  不起臂（白烧 6×37min 板窗的事不做）。人工覆盖用 `DAK=`。
+* 起轮不自己写：转调 `lkqueue2_1223.sh`（内部走 `lockrun_1223.sh` ⇒ 锁频 + bench 身份守卫 +
+  亲和性取证 + `rc=4` 退避重试）；判分不自己写：转调 `score_run.py --need 6`（硬门 C 的"同一指纹分组"）。
+* **等窗条件与前两棒同一套**，但"别人"的集合必须**用进程匹配**而不是靠记得传 env：
+  `PATT_BUSY="$PATT|goldlk_122[3]\.sh"`（字面量与正则不同形 ⇒ 自己的 pgrep 不自匹配）。
+  ⚠ 这里踩过的是"只等 pid"：忘了传 `GOLD_PID=` 就会和 golden 同窗并跑，**两枚档案一起作废**。
+  三个 watcher（`ncu_watch` / `goldlk` / `dlarm`）现在互相都认得对方的脚本名。
+
 ### ③ 的"同一份配置"怎么证：让 bench 自己认罪
 
 yaml 对不上不等于跑错，**bench 打印的实跑口径**才是证据。`run_cmcc_bench.sh` 现在把这三件抓进
@@ -1029,7 +1045,7 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   `score_run.py` / `cross_shell_check.py` / `selftest_score_run.py` / `clock_audit_1223.py` /
   `clock_window_1223.py` / `clocklog31.sh` / `kprof_slot_position.py` / `pdsch_slot_position.py` /
   `check_yaml_equiv.py` / `prof_priv_1223.sh` / `probe1980_1223.sh`（`1e8237b5`）/
-  `ncu_ul_1223.sh` / `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
+  `ncu_ul_1223.sh` / `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh` / `dlarm1980_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
   `build_repro.sh` / `configure_repro.sh` / `check_env.sh` / `check_doc_refs.py` / `rdeb.sh` / `mk_allreg126.sh` /
   `run_cmcc_bench.sh`（板上跑的是 `run31.sh`）；**改名对应**：仓库 `lockrun_freq_locked.sh` == 板上 `lockrun_1223.sh`
   （`f95a88e0`，故意保留两个名字：仓库里用语义名，板上历史脚本名不动以免打断正在跑的队列）。
