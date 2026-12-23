@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""ncu_sol_1223.py —— 把 `ncu_ul_1223.sh` 落的 `sol_raw.csv` 读成一句能用的话。
+
+**为什么要有这个脚本**（12-23）：占上行 SM·µs **62.9%** 的 `eqMmseSoftDemapKernel` 从来没做过
+roofline，而"该往哪打"完全取决于它是**带宽受限**还是**算力/延迟受限**——两种情况的正确手段是相反的：
+带宽受限 ⇒ 减 DRAM 往返（L2 驱逐提示、融合 `EqCoef` 往返）；算力/延迟受限 ⇒ 指令级与占用率。
+从 `--page details` 的散文里扒数字容易看串行，raw 页一 kernel 一行，直接对齐计数器。
+
+**口径**：ncu 那轮是 `--clock-control none` + 自己按 CMCC yaml `freq` 锁 **1980** ⇒ 与主口径一致。
+这点要紧：同一个 kernel 在 2520 下 DRAM 需求 ≈59% of 864GB/s，在 1980 下同样的字节摊到 1.27 倍
+时间上 ⇒ ≈**46%**。用错时钟会把"延迟受限"读成"带宽受限"。
+
+判据（写死在这里，别在别的文件里再写一份）：
+  - `dram__throughput` ≥ `BW_HEAVY`(默认 65%) 且不小于 SM 那一路 −10pp ⇒ **带宽受限**
+  - 否则 `sm__throughput` ≥ `SOL_HEAVY`(默认 65%) ⇒ **算力受限**
+  - 两个 roof 都没碰到 ⇒ **延迟/受限类型未定**：这时必须看占用率与停顿原因，**不许**因为
+    "数字都不高"就随手挑一个方向（那等于回到拍脑袋）。
+静态预算（`OPTIMIZATIONS.md` §5.5.4）：每次 launch 逻辑字节 ≈ **184MB**（EqCoef 读 73 + LLR 写 68
++ DataRx 读 34 + ReeDiagInv 8.5），`dram__bytes` 比它小是**正常的**（L2 命中），大则有额外往返。
+"""
+import argparse, csv, io, os, re, sys
+
+BW_HEAVY = 65.0      # dram__throughput 到这就算"带宽受限"
+SOL_HEAVY = 65.0     # sm__throughput 到这就算"算力受限"
+PEAK_BW_GBS = 864.0  # L20 显存带宽（口径来源：§5.5.4 用的同一个数）
+STATIC_BYTES_MB = 184.0
+
+WANT = [
+    ("dur_us",     r"^gpu__time_duration\.sum$"),
+    ("sm_pct",     r"^sm__throughput\.avg\.pct_of_peak_sustained_elapsed$"),
+    ("mem_pct",    r"^gpu__compute_memory_throughput\.avg\.pct_of_peak_sustained_elapsed$"),
+    ("dram_pct",   r"^dram__throughput\.avg\.pct_of_peak_sustained_elapsed$"),
+    ("dram_bytes", r"^dram__bytes\.sum$"),
+    ("dram_rd",    r"^dram__bytes_read\.sum$"),
+    ("dram_wr",    r"^dram__bytes_write\.sum$"),
+    ("l2_hit",     r"^lts__t_sector_hit_rate\.pct$"),
+    ("l1_hit",     r"^l1tex__t_sector_hit_rate\.pct$"),
+    ("occ_pct",    r"^sm__warps_active\.avg\.pct_of_peak_sustained_active$"),
+    ("theo_occ",   r"^sm__maximum_warps_per_active_cycle_pct$"),
+    ("regs",       r"^launch__registers_per_thread$"),
+    ("waves",      r"^launch__waves_per_multiprocessor$"),
+]
+
+
+def load_raw(path):
+    """ncu `--csv --page raw` → `[{col: value}]`。raw 页第二行是单位，得跳掉。"""
+    if not os.path.isfile(path):
+        return [], []          # 缺文件不是异常：调用方要把它报成"没有数据"，而不是抛栈
+    rows = list(csv.reader(io.open(path, encoding="utf-8", errors="replace")))
+    rows = [r for r in rows if r and any(x.strip() for x in r)]
+    if not rows:
+        return [], []
+    head = [h.strip().strip('"') for h in rows[0]]
+    body = rows[1:]
+    if len(body) >= 1 and _looks_like_units(body[0]):
+        body = body[1:]
+    return head, [dict(zip(head, [c.strip().strip('"') for c in r])) for r in body]
+
+
+def _looks_like_units(row):
+    """单位行：绝大多数单元格不是数字（`%` / `us` / `byte` / 空）。"""
+    cells = [c.strip().strip('"') for c in row]
+    nums = sum(1 for c in cells if re.fullmatch(r"-?[\d,]+(\.\d+)?([eE][-+]?\d+)?", c or "x"))
+    return len(cells) > 3 and nums < len(cells) / 2.0
+
+
+def num(rec, pat):
+    for k, v in rec.items():
+        if re.search(pat, k, re.I):
+            m = re.search(r"-?[\d,]+(?:\.\d+)?(?:[eE][-+]?\d+)?", v or "")
+            if m:
+                return float(m.group(0).replace(",", ""))
+    return None
+
+
+def stalls(rec):
+    """所有含 stall 的计数器按值降序（WarpStateStats 的列名各版本不一样，所以按形状抓）。"""
+    out = []
+    for k, v in rec.items():
+        if "stall" not in k.lower():
+            continue
+        m = re.search(r"-?[\d,]+(?:\.\d+)?(?:[eE][-+]?\d+)?", v or "")
+        if m:
+            try:
+                out.append((float(m.group(0).replace(",", "")), k))
+            except ValueError:
+                pass
+    out.sort(reverse=True)
+    return out[:5]
+
+
+def classify(d):
+    """返回 `(标签, 依据, 建议)`。口径见文件头。"""
+    dram, sm, mem = d.get("dram_pct"), d.get("sm_pct"), d.get("mem_pct")
+    if dram is None or sm is None:
+        return ("采不到", "关键计数器缺位（sm__/dram__throughput 有一个读不到）",
+                "先看 ncu_run.log 有没有 ERR_NVGPUCTRPERM；**不许**拿缺计数的轮下结论")
+    if dram >= BW_HEAVY and dram >= sm - 10.0:
+        return ("带宽受限", "dram %.1f%% ≥ %.0f%% 且不小 SM 10pp 以上" % (dram, BW_HEAVY),
+                "减 DRAM 往返：L2 驱逐提示（bit-exact 由构造保证）→ 再谈 EqCoef 往返融合")
+    if sm >= SOL_HEAVY:
+        return ("算力受限", "sm__throughput %.1f%% ≥ %.0f%%" % (sm, SOL_HEAVY),
+                "指令级：索引算术/访存合并/bank 冲突；位级一致性靠 golden 兜")
+    return ("两个 roof 都没碰到（延迟/依赖主导）",
+            "dram %.1f%% / sm %.1f%% 都 < %.0f%%" % (dram, sm if sm is not None else -1, SOL_HEAVY),
+            "先看占用率与停顿原因（下面 top stalls），**不要**因为'数字都不高'就挑一个方向")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("csv", nargs="?", default="runs31/ncu_ul_1223/sol_raw.csv")
+    ap.add_argument("--peak-bw", type=float, default=PEAK_BW_GBS, help="显存峰值带宽 GB/s")
+    ap.add_argument("--static-mb", type=float, default=STATIC_BYTES_MB, help="§5.5.4 的静态字节预算")
+    a = ap.parse_args()
+    head, recs = load_raw(a.csv)
+    if not recs:
+        print("%s：%s ⇒ **没有数据就是没有数据**，别拿空表下结论"
+              % (a.csv, "文件不存在" if not os.path.isfile(a.csv) else "只有表头/没有 kernel 行"))
+        return 2
+    print("来源 %s：%d 行（每行一次 launch）" % (a.csv, len(recs)))
+    bad = 0
+    for i, r in enumerate(recs):
+        d = {k: num(r, p) for k, p in WANT}
+        name = r.get("Kernel Name") or r.get("Kernel_Name") or "?"
+        tag, why, todo = classify(d)
+        print("\n== launch %d  %s" % (i, name[:110]))
+        if d.get("dur_us"):
+            print("   时长 %.1fµs" % d["dur_us"])
+        print("   SOL：SM %s%%  计算内存 %s%%  DRAM %s%%"
+              % (_f(d.get("sm_pct")), _f(d.get("mem_pct")), _f(d.get("dram_pct"))))
+        if d.get("dram_bytes") and d.get("dur_us"):
+            gbs = d["dram_bytes"] / (d["dur_us"] * 1e-6) / 1e9
+            print("   DRAM 实走 %.1fMB（读 %.1f / 写 %.1f）⇒ **%.0f GB/s = %.1f%% of %.0f**"
+                  % (d["dram_bytes"] / 1e6, (d.get("dram_rd") or 0) / 1e6,
+                     (d.get("dram_wr") or 0) / 1e6, gbs, gbs / a.peak_bw * 100.0, a.peak_bw))
+            print("   对照静态预算 %.0fMB/launch ⇒ 实测/静态 = %.0f%%"
+                  "（<100%% 正常：L2 命中；>100%% 说明有额外往返）"
+                  % (a.static_mb, d["dram_bytes"] / 1e6 / a.static_mb * 100.0))
+        print("   L2 命中 %s%%  L1 命中 %s%%  达成占用 %s%%（理论 %s%%）  regs %s  waves %s"
+              % (_f(d.get("l2_hit")), _f(d.get("l1_hit")), _f(d.get("occ_pct")),
+                 _f(d.get("theo_occ")), _f(d.get("regs"), 0), _f(d.get("waves"))))
+        st = stalls(r)
+        if st:
+            print("   top stalls：" + "  ".join("%s=%s" % (k.split(".")[0].split("__")[-1], _f(v, 2))
+                                                for v, k in st))
+        print("   ⇒ **%s**（%s）" % (tag, why))
+        print("   ⇒ 下一步：%s" % todo)
+        if tag == "采不到":
+            bad += 1
+    print("\n判据：dram ≥ %.0f%% 且不小 SM 10pp ⇒ 带宽受限；否则 sm ≥ %.0f%% ⇒ 算力受限；"
+          "都不到 ⇒ 延迟主导（看停顿，别猜方向）" % (BW_HEAVY, SOL_HEAVY))
+    return 1 if bad else 0
+
+
+def _f(v, nd=1):
+    return "—" if v is None else ("%.*f" % (nd, v))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
