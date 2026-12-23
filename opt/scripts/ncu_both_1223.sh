@@ -48,7 +48,7 @@ pick_vec() {   # 采哪一档：探针实测最高 PASS 优先，退到已有 ve
 
 if [ "${DRY:-0}" = 1 ]; then
   PV=$(pick_vec); KV=${PV%% *}
-  echo "[DRY] UL 棒：KNAME=eqMmseSoftDemap vectors=50 OUT=runs31/ncu_ul_1223"
+  echo "[DRY] UL 棒：$([ "${SKIP_UL:-0}" = 1 ] && echo 跳过（档案已有） || echo 'KNAME=eqMmseSoftDemap vectors=50 OUT=runs31/ncu_ul_1223')"
   echo "[DRY] DL 档：vectors-${KV:-无}"
   IFS='|' read -ra DRYL <<< "$DL_RE"
   n=0
@@ -69,10 +69,17 @@ while :; do
   log "锁还在别人手里（或余温未散）⇒ 再等 30s"; sleep 30
 done
 
-log "板窗空出来 ⇒ 第 1 棒：上行 eqMmseSoftDemap（母本口径 vectors-50，与 §5.5 那份占比账对齐）"
-KNAME=${KNAME:-eqMmseSoftDemap} OUT_DIR=$P/runs31/ncu_ul_1223 GPU_ID=$GPU_ID bash "$P/tools/ncu_ul_1223.sh"
-RC1=$?
-log "第 1 棒收摊 rc=$RC1 ⇒ 判读："; python3 "$P/tools/ncu_sol_1223.py" "$P/runs31/ncu_ul_1223/sol_raw.csv" 2>&1 | tail -12
+if [ "${SKIP_UL:-0}" = 1 ]; then
+  # UL 那棒已经有档案（runs31/ncu_ul_1223，12-23 17:34）⇒ 补采下行时**不要**再花 ≈40min 重跑一遍。
+  # 重跑不是"多一份数据"那么无害：它会把 sol.ncu-rep 原地 -f 覆盖掉，旧档就没了。
+  RC1=0
+  log "第 1 棒跳过（SKIP_UL=1）：UL 档已在 runs31/ncu_ul_1223，重跑只会原地覆盖同一份产物"
+else
+  log "板窗空出来 ⇒ 第 1 棒：上行 eqMmseSoftDemap（母本口径 vectors-50，与 §5.5 那份占比账对齐）"
+  KNAME=${KNAME:-eqMmseSoftDemap} OUT_DIR=$P/runs31/ncu_ul_1223 GPU_ID=$GPU_ID bash "$P/tools/ncu_ul_1223.sh"
+  RC1=$?
+  log "第 1 棒收摊 rc=$RC1 ⇒ 判读："; python3 "$P/tools/ncu_sol_1223.py" "$P/runs31/ncu_ul_1223/sol_raw.csv" 2>&1 | tail -12
+fi
 
 PV=$(pick_vec)
 KV=${PV%% *}; VROOT=${PV#* }
