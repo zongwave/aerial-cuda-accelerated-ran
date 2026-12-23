@@ -412,7 +412,9 @@ __device__ inline uint32_t gold32(uint32_t seed2, uint32_t n)
 //   T[p][v] = XOR_{j: v_j=1} D[4p+j]          128 项，块内摊
 //   a*b     = XOR_{p=0..7} T[p][nibble_p(b)]  8 次 shared 读 + 7 次 XOR
 // 逐位一致的依据与门槛：opt/tools/goldmul_tab_1223.cu —— b 穷举 [0,2^31) x 8 个 a、整张
-// GOLD_2_32_P_LUT(110880 个 b) x 65544 个 a，反例 0。前提 b<2^31 已核实（表内最大 0x7fffe730）。
+// GOLD_2_32_P_LUT_CPU(110880 个 b) x 65544 个 a，反例 0。前提 b<2^31 已核实（表内最大 0x7fffe730）。
+// ⚠ 上游 CPU 侧表是 110880 项，**设备侧 LUTS/GOLD_2_32_P_LUT.h 是 120384 项**（两份不一致，12-23 发现）
+//   ⇒ 穷举域以设备侧为准：opt/tools/gold32_tab_check_1223.cu 直接 include 设备侧表头，跑满 120384 个字。
 struct gold_nibble_tab {
     uint32_t t[8][16];
 };
