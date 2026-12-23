@@ -87,6 +87,8 @@ GPU_PAREN_RE = re.compile(r"^rc=\S*\s.*?\bgpu=\d+\((GPU-[0-9a-fA-F-]{8,})\)", re
 # **不可互相引用** ⇒ 频率必须是指纹的一维，否则锁频轮会去和不锁频轮凑 --need。
 GPU_CONF_RE = re.compile(r"\[gpu-config\] apply=(\w+)\s+requested_freq=(\d+)MHz")
 CLOCKS_OBS_RE = re.compile(r"clocks_sm:\s*before=(\d+)MHz\s+after=(\d+)MHz")
+# measure.py 自己承认"想锁但没锁成"（sudo 要口令）⇒ 这行本身就是"没锁"的实证
+LGC_FAIL_RE = re.compile(r"-lgc[^\n]*failed; continuing with GPU in its current state")
 SO_LINE_RE = re.compile(r"^([0-9a-f]{8,32})\s+(\S+/lib[^/]*\.so)\s*$")
 CFG_MD5_RE = re.compile(r"^cfg_md5=([0-9a-f]{32})\s+(\S+)")
 REFCHECK_RE = re.compile(r"enable_ref_check is enabled|mode=golden|--enable_ref_check")
@@ -295,12 +297,19 @@ def clock_identity(rundir):
             # （绝不能退回去读 gpu-config：那行会说 apply=False，把锁频轮误判成 boost）
             return "lgc?", "CLOCK_LOCK_NOTE.txt"
         return "lgc%s" % m.group(1), "CLOCK_LOCK_NOTE.txt"
-    m = GPU_CONF_RE.search(read_all(rundir, ("run.log", "shell.out", "summary.txt")))
-    if not m:
-        return "未记", None
-    if m.group(1).lower() in ("true", "1", "yes"):
-        return "lgc%s" % m.group(2), "run.log:gpu-config"
-    return "boost", "run.log:gpu-config"
+    txt = read_all(rundir, ("run.log", "shell.out", "summary.txt"))
+    m = GPU_CONF_RE.search(txt)
+    if m:
+        if m.group(1).lower() in ("true", "1", "yes"):
+            return "lgc%s" % m.group(2), "run.log:gpu-config"
+        return "boost", "run.log:gpu-config"
+    # 没有 `[gpu-config]` 那行不等于"口径不明"：老一批档案里 measure.py 自己写了
+    # `-lgc … failed; continuing with GPU in its current state` ⇒ **它想锁而没锁成**，
+    # 物理口径与 `apply=False` 是同一个（不锁频/DVFS）。认成 boost 是**有实证**的归并，
+    # 好处是跨壳比对不会把"E 臂 未记 vs 仓库壳 boost"当成两种口径（那会误伤跨壳结论）。
+    if LGC_FAIL_RE.search(txt):
+        return "boost", "run.log:lgc_failed"
+    return "未记", None
 
 
 def identity(rundir, tag):

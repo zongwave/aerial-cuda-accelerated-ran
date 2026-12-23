@@ -59,6 +59,8 @@ def run(paths, need=1, extra=()):
 BOOST = ("[gpu-config] apply=False requested_freq=1980MHz clocks_at_start=2475MHz "
          "power_limit=350.0W  (GPU left untouched; --freq NOT applied)")
 LOCKED = ("[gpu-config] apply=True requested_freq=1980MHz clocks_at_start=2475MHz power_limit=350.0W")
+LGCFAIL = ("[opt1222LOCAL] nvidia-smi ['-i', '4', '-lgc', '1980'] failed; "
+             "continuing with GPU in its current state\n")
 NOTE = ("== 这一轮的频率口径与前 20 轮不同\nfreq_source=/x/cmcc_k50.yaml 的 freq 字段 = 1980 MHz\n")
 
 
@@ -264,6 +266,15 @@ def main():
                       rc == 0 and "clock=lgc?" in out and "('lgc" not in out, out))
         rc, out = run([l1, l5], need=2)
         cases.append(("clock=lgc? 与 clock=lgc1980 不同组", rc == 1, out))
+        # 老一批档案没有 [gpu-config] 那行，但 measure.py 自己写了 "-lgc … failed"
+        # ⇒ 口径是**实证**的"没锁"，应与 apply=False 同组（否则跨壳比对被自己的新维度误伤）
+        l6 = make_run(root, "lgc_failed", run_log=LGCFAIL)
+        rc, out = run([l6])
+        cases.append(("measure 自证 -lgc 失败 ⇒ clock=boost（实证归并，不算未记）",
+                      rc == 0 and "clock=boost" in out, out))
+        rc, out = run([l3, l6], need=2)
+        cases.append(("锁频失败轮与 apply=False 同组（跨壳比对口径不被误伤）",
+                      rc == 0 and "多个指纹" not in out, out))
 
         # 6) 真超预算 ⇒ FAIL（不是 NA）
         d = make_run(root, "late", margin=-40.0)

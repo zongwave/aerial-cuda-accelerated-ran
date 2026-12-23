@@ -779,7 +779,12 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   而 `zE_r9` 那轮 38/38 采样又全程钉在 2520MHz ⇒ 下沉**逐轮随机**，量级正好能推动单根 slot 的尾巴。
   ⇒ 结论：**位次表里的逐 slot 差里混着功率下沉**，不能整笔当 kernel 差读（这不是判据，是解读边界）。
   **口径已固定**：`score_run.py` 把 `clock=` 加进指纹（`lgc1980` / `boost` / `未记` / `lgc?`），
-  锁频轮与不锁频轮**不同组、不许凑 `--need`**；历史 6 枚（`clock=未记`）离线重放仍是同组 6/6，未被追溯拆散。
+  锁频轮与不锁频轮**不同组、不许凑 `--need`**。`boost` 接受**两种实证**：新壳的
+  `[gpu-config] apply=False`，以及老壳那批 measure.py 自己写的 `-lgc … failed; continuing with
+  GPU in its current state`（想锁没锁成 = 同一个物理口径）；没实证的一律 `未记`，不猜。
+  ⇒ 离线重放 13 份档案（`zE_r1..r10` + 三枚仓库壳轮 `cloneRepo_k49_r1/k50_r1/k50b_r1`）**全部落
+  `clock=boost`**：E 臂同组 **6/6 未被追溯拆散**，且**跨壳比对的两侧本来就是同一口径**
+  （这条要紧——否则我新加的维度会反过来把自己的跨壳结论判成"混口径"）。
   用户 12-23 批准"可以按照 cmcc 测试配置里锁定频率" ⇒ 锁频臂自 `zE50lk_r1` 起单独成臂
   （`.31:tools/lockrun_1223.sh`：频率**读 yaml 的 `freq` 字段**不是我另配的数；**不改 `run31.sh`** 以保持
   harness md5 可比；口径落 `CLOCK_LOCK_NOTE.txt`；跑完 `-rgc` 还原；sudo 口令只走 stdin）。
