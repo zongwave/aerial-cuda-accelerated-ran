@@ -510,21 +510,31 @@ gpu_guard on_target=63 other=[]
 |---|---|---|
 | **A 样本数** | `n≠28/4/4/4` 只 `notes.append("…不符合预期")` ⇒ **`n=27` 照样能 PASS** | 判 **NA**（n 不符说明帧数/pattern/UC 混了，测的就不是这一档） |
 | **B GPU 守卫** | 只在 `summary.txt` 里搜 `GPU_GUARD_FAIL` 字样 ⇒ **守卫记录整条缺失的轮也能 PASS**；而且自研壳把守卫写在 `so_attr` 里，老脚本根本没读那份文件 | 必须同时满足 ① `summary.txt` 存在 ② 能抓到 `gpu_guard … on_target=N other=[…]` ③ `N>=1` ④ `other` 为空 ⑤ 无 `GPU_GUARD_FAIL`；任一不满足判 **NA** |
-| **C `--need` 的口径** | 只数 PASS 的**总个数**，"同一批轮必须同一组 `.so` + 同一颗 bench + 同一份 yaml"写在注释里靠人核对 | **按指纹分组** `(so md5 集合, bench md5, K, 配置 md5, GPU uuid)`，只有**同一组**的轮数进分子；出现多组时打「多个指纹 ⇒ 不许合并计数」 |
+| **C `--need` 的口径** | 只数 PASS 的**总个数**，"同一批轮必须同一组 `.so` + 同一颗 bench + 同一份 yaml"写在注释里靠人核对 | **按指纹分组** `(so md5 集合, bench md5, K, 配置 md5, GPU uuid, 跑分壳身份)`，只有**同一组**的轮数进分子；出现多组时打「多个指纹 ⇒ 不许合并计数」；指纹任一项没归档 ⇒ 该轮 NA（C-1 so/bench/K、C-2 配置、C-3 跑分壳） |
 
 **指纹的每一项都得从档案里真读到**，而两种壳的落盘位置不一样，脚本两处都认（只认一种就会把自家硬门砸到仓库壳的轮上）：
 
 * `.so` md5：自研壳 `tools/run31.sh` 写 `so_attr`；仓库自带 `opt/scripts/run_cmcc_bench.sh` 写
   `provenance.txt` / `repo_provenance.txt`（实测 K=50 golden 那轮 `summary.txt` 里根本没有 `.so` 行）。
-  同名 `.so` 两处不一致时**以 `so_attr`（跑分壳现场算的）为准**，不许脚本自己挑一个好看的。
-* GPU uuid：自研壳在 `gpu_guard uuid=GPU-…` 里；仓库壳的 uuid 在 `rc=0 … gpu=4(GPU-…)` 那行。
-  认不出来就会退化成常量 `未记uuid` ⇒ "同一张卡"这一维等于白设。
+  同名 `.so` 在两处记的 md5 **对不上 ⇒ 判 NA 并把两边（md5@来源文件）都打出来**——**没有放宽开关**。
+  （早先的写法是"以某一份为准"，12-23 复审指出那其实等于让**读取顺序**决定结论：顺序一改结论就变，
+  而且把"档案自相矛盾必须人去核对"变成了脚本替你挑。现在冲突就是不让过。）
+* GPU uuid：自研壳在 `gpu_guard uuid=GPU-…` 里；仓库壳的 uuid 在 `rc=0 … gpu=4(GPU-…)` 那行 ——
+  而且**只认这种行锚定形状**：`run.log` 里 watcher 扫到的邻卡 uuid、错误信息里引用的卡都不算"本轮跑在哪张卡"。
+  认不出来会退化成常量 `未记uuid` ⇒ "同一张卡"这一维等于白设，所以要显式打出来让人看见。
+* **跑分壳身份（硬门 C-3）**：同一组二进制 + 同一份 yaml 还不够——壳决定 env / 开门 / 守卫怎么落 /
+  buffer 怎么取这些看不见的口径，壳换了上面五维看不出来。按优先级取
+  ① `harness_md5=<32位md5> <壳脚本路径> <mtime> <依据>`（自研壳 `tools/run31.sh`；回溯归档同样要求
+  "壳脚本 mtime 早于本组**全部**轮次起跑"这种可核对关系）；② 仓库壳那侧用 `provenance.txt` 里的
+  `e2_head=<git sha>`（配 `e2_tracked_dirty=0`，钉到 commit，比 md5 更强）；③ 都没有 ⇒ NA。
+  K=50 那组的实测值：`harness=md5:10c6e315`（板上 `tools/run31.sh` 与 silicraft 里被评审的副本逐字节同，
+  mtime `2026-12-22T14:12:23Z` 早于该组最早一轮起跑 `15:59:08Z`）。
 
 顺带补的两条：golden / `--enable_ref_check` 轮以前靠"剔掉 `>1e5µs` 样本后缺通道"间接兜，现在直接判 NA
 （**位级轮不证容量**）；有 FAIL 轮时退出码仍是 1，但**分组表照打**，不至于"6 PASS + 1 FAIL"时看不见是哪一轮拖的。
 
-**四枚放宽开关**（默认全严）：`--allow-any-n` / `--allow-missing-guard` / `--allow-incomplete-identity` /
-`--allow-unrecorded-cfg`。每一枚对应放弃一条硬门，用了就在 stderr 打 `⚠ 用了放宽开关：…`
+**五枚放宽开关**（默认全严）：`--allow-any-n` / `--allow-missing-guard` / `--allow-incomplete-identity` /
+`--allow-unrecorded-cfg` / `--allow-unrecorded-harness`。每一枚对应放弃一条硬门，用了就在 stderr 打 `⚠ 用了放宽开关：…`
 ⇒ **那批数字不再是交付口径，结论里必须照实写明放宽了哪条**。
 
 **配置指纹从哪来**（硬门 C 里最容易缺的一项）：
@@ -539,11 +549,13 @@ cfg_md5=<32位md5> <配置文件绝对路径> <该文件mtime> <依据>
 不是"我记得没改过"。两样都没有 ⇒ 判 NA（只有 `--allow-unrecorded-cfg` 才放行）。
 
 **"门真的会咬人"的证据**：`python3 opt/scripts/selftest_score_run.py`
-（合成反例自检 **16 项**：基准轮 PASS / `n=27` NA / 放宽开关把 A 降回 NOTE / 守卫缺失·`other` 非空·
+（合成反例自检 **21 项**：基准轮 PASS / `n=27` NA / 放宽开关把 A 降回 NOTE / 守卫缺失·`other` 非空·
 `on_target=0`·缺 `summary.txt` 各 NA / 缺 `.so` 指纹 NA / 配置未归档 NA / 回溯 provenance 可当指纹 /
-**仓库壳的 `so` 指纹在 `provenance.txt` 里也算数** / **`so` 两处冲突时以 `so_attr` 为准** /
-**仓库壳的 uuid 从 `gpu=4(GPU-…)` 取** / 混臂不许合并凑轮数 / golden 轮不证容量 / 超预算 FAIL，
-12-23 实测 `16/16 通过`）。
+**仓库壳的 `so` 指纹在 `provenance.txt` 里也算数** / **`so` 两处 md5 冲突必须 NA 且两边都打出来**
+（`so_attr` vs `provenance.txt`、`summary.txt` vs `so_attr` 两对都测）/ **日志里的诱饵 GPU uuid 不算跑分卡** /
+**仓库壳的 uuid 从 `gpu=4(GPU-…)` 取** / 跑分壳未归档 NA / 放宽 harness 门会照实告知 /
+**换了跑分壳不许凑同臂轮数** / 混臂不许合并凑轮数 / golden 轮不证容量 / 超预算 FAIL，
+12-23 实测 `21/21 通过`。）
 
 硬门落地后对 K=50 容量档案的实测（**离线重放**，不是板上重跑）：
 
@@ -552,10 +564,10 @@ $ python3 opt/scripts/score_run.py --need 6 <K=50 容量档案 zE_r1..r7>
 -- 判读：PASS=6 FAIL=1 不计入(NA)=0 / 共 7 份档案
    按指纹分组（这才是 --need 的口径）：
      so=libcuphy.so=639ca66a+libcuphy_ldpc.so=e5db91ea bench=82f41c66 K=50 cfg=109695bd \
-gpu=GPU-98ff209b-… ⇒ PASS 6/6：zE_r1 zE_r2 zE_r3 zE_r4 zE_r5 zE_r7
+gpu=GPU-98ff209b-… harness=md5:10c6e315 ⇒ PASS 6/6：zE_r1 zE_r2 zE_r3 zE_r4 zE_r5 zE_r7
 ```
 
-⇒ 这 6 枚 PASS 在严格口径下**同指纹成组**（六轮的 `.so` 集合 / bench / K / 配置 md5 / GPU uuid 完全一致），
+⇒ 这 6 枚 PASS 在严格口径下**同指纹成组**（六轮的 `.so` 集合 / bench / K / 配置 md5 / GPU uuid / 跑分壳 md5 完全一致），
 退出码 1 是因为 `zE_r6` 真余量不足（+5.3µs），不是门没咬。
 
 ### ③ 的"同一份配置"怎么证：让 bench 自己认罪

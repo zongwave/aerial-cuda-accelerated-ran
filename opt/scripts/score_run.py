@@ -23,7 +23,15 @@
      进不了分子（判 NA）。混臂/混配置凑数从"靠人核对"变成脚本自己挡住。
 
 `.so` 指纹从哪来（两种壳不同，都认）：自研壳写 `so_attr`，仓库自带壳写 `provenance.txt` /
-`repo_provenance.txt`；同名以 `so_attr` 为准。
+`repo_provenance.txt`。**同名 `.so` 两处 md5 对不上 = 档案自相矛盾 ⇒ 判 NA 并把两边都打出来**，
+不靠读取顺序"赢"，也没有放宽开关（要往下走只能回去把档案修对）。
+卡 uuid 同理：仓库壳只认 `rc=…  gpu=N(GPU-…)` 那种行，日志里出现过的别的 GPU uuid 不算。
+
+跑分壳身份（harness，硬门 C-3）从哪来，按优先级：
+  1) `harness_md5=<32位md5> <壳脚本路径> <mtime> <依据>`（自研壳 tools/run31.sh；回溯归档同样要
+     "壳脚本 mtime 早于本组全部轮次起跑"这种可核对关系）；
+  2) 仓库自带壳那侧用 `provenance.txt` 里的 `e2_head=<git sha>`（配 e2_tracked_dirty=0，钉到 commit）；
+  3) 都没有 ⇒ 判 NA。壳决定 env/开门/守卫/取数这些看不见的口径，壳换了五维指纹看不出来。
 
 配置指纹（cfg）从哪来，按优先级：
   1) 轮目录里的 `cmcc_k<K>.yaml`（`run_cmcc_bench.sh` 归档的**渲染后**实物）⇒ 直接 md5；
@@ -59,10 +67,12 @@ EXPECT_N = {"PDSCH": 28, "PUSCH1": 4, "PUSCH2": 4, "PRACH": 4}
 
 GUARD_RE = re.compile(r"gpu_guard\b[^\n]*?on_target=(\d+)\s+other=\[([^\]]*)\]")
 BENCH_RE = re.compile(r"\bbench=([0-9a-f]{6,32})")
-GPU_PAREN_RE = re.compile(r"\((GPU-[0-9a-fA-F-]{8,})\)")
+GPU_PAREN_RE = re.compile(r"^rc=\S*\s.*?\bgpu=\d+\((GPU-[0-9a-fA-F-]{8,})\)", re.M)
 SO_LINE_RE = re.compile(r"^([0-9a-f]{8,32})\s+(\S+/lib[^/]*\.so)\s*$")
 CFG_MD5_RE = re.compile(r"^cfg_md5=([0-9a-f]{32})\s+(\S+)")
 REFCHECK_RE = re.compile(r"enable_ref_check is enabled|mode=golden|--enable_ref_check")
+HARNESS_MD5_RE = re.compile(r"^harness_md5=([0-9a-f]{32})\s+(\S+)")
+E2_HEAD_RE = re.compile(r"^e2_head=([0-9a-f]{7,40})")
 
 
 def load_run(path):
@@ -110,40 +120,106 @@ def cfg_identity(rundir, k):
     return None, None
 
 
-def identity(rundir, tag):
-    """这一轮的指纹：.so 集合 / bench / K / 卡 uuid / 配置。缺项以 None 返回，由调用方判废。
+def harness_identity(rundir):
+    """跑分壳（harness）身份：**同一组二进制 + 同一份 yaml 还不够**，跑分壳自己换了也算换臂。
 
-    `.so` 指纹的落盘位置**两种壳不一样**，两处都要认，否则仓库自带壳的轮会被自己的硬门误杀：
+    壳决定的是 env/band/开门/守卫怎么落、buffer 怎么取、每轮跑多久这些"看不见的口径"，
+    它变了而指纹五维看不出来 ⇒ 拿改动过壳的轮和原壳的轮凑"同臂 6 轮"是自欺。按优先级：
+      1) `harness_provenance.txt` / `cfg_provenance.txt` 里的
+         `harness_md5=<32位md5> <壳脚本路径> <mtime> <依据>`（自研壳 tools/run31.sh 这类；
+         **回溯归档**同样要求可核对的时间关系：壳脚本 mtime 早于这一组**全部**轮次的起跑）；
+      2) `provenance.txt` / `repo_provenance.txt` 里的 `e2_head=<git sha>`（仓库自带壳那侧的等价物，
+         配 `e2_tracked_dirty=0` ⇒ 比 md5 更强：钉到 commit）；
+      3) 都没有 ⇒ 记 None，默认判 NA（`--allow-unrecorded-harness` 可放宽，放宽要照实写）。
+    """
+    txt = read_all(rundir, ("harness_provenance.txt", "cfg_provenance.txt", "summary.txt",
+                            "so_attr", "provenance.txt", "repo_provenance.txt", "run.log"))
+    for ln in txt.splitlines():
+        m = HARNESS_MD5_RE.match(ln.strip())
+        if m:
+            return "md5:" + m.group(1)[:8], "harness_md5@" + os.path.basename(m.group(2))
+    for name in ("provenance.txt", "repo_provenance.txt"):
+        path = os.path.join(rundir, name)
+        if not os.path.isfile(path):
+            continue
+        for ln in open(path, errors="replace"):
+            m = E2_HEAD_RE.match(ln.strip())
+            if m:
+                return "git:" + m.group(1)[:8], "e2_head@" + name
+    return None, None
+
+
+SO_SOURCES = ("so_attr", "summary.txt", "run.log", "queue_log.txt",
+              "provenance.txt", "repo_provenance.txt")
+
+
+def so_fingerprints(rundir):
+    """逐份档案单独解析 `.so` 指纹，返回 `(sos, conflicts)`。
+
+    两种壳落盘位置不一样，两处都要认，否则自家硬门会把仓库自带壳的轮误杀：
       * 自研壳 `tools/run31.sh` -> `so_attr`（md5 + 路径逐行）；
       * 仓库自带壳 `opt/scripts/run_cmcc_bench.sh` -> `provenance.txt` / `repo_provenance.txt`
-        （同一个行格式；实测 K=50 golden 那轮 `summary.txt` 里根本没有 `.so` 行）。
-    同名 `.so` **以先读到的为准**（`so_attr` 在前）：那是本轮跑分壳自己算的，比归档件更贴现场；
-    真出现两处不一致，说明档案本身有问题，应该人去核对而不是让脚本挑一个好看的。
+        （实测 K=50 golden 那轮 `summary.txt` 里根本没有 `.so` 行）。
+
+    **同名 `.so` 在不同档案里记的 md5 不一样 ⇒ 不静默挑一个，直接判冲突**。
+    （12-23 复审提的边界：早先"以某一份为准"的写法有两个毛病 —— 一是靠读取顺序决定谁赢，
+    顺序一改结论就变；二是把"档案自相矛盾"这种必须人去核对的事变成了脚本替你做主。）
+    冲突不放假开关：想继续只能回去把档案修对，而不是让评分器装看不见。
     """
-    txt = read_all(rundir, ("summary.txt", "so_attr", "run.log", "queue_log.txt",
-                            "provenance.txt", "repo_provenance.txt"))
-    sos = {}
-    for ln in txt.splitlines():
-        m = SO_LINE_RE.match(ln.strip())
-        if m and os.path.basename(m.group(2)) not in sos:
-            sos[os.path.basename(m.group(2))] = m.group(1)
+    per = {}                                            # basename -> {md5: [来源…]}
+    for name in SO_SOURCES:
+        path = os.path.join(rundir, name)
+        if not os.path.isfile(path):
+            continue
+        for ln in open(path, errors="replace"):
+            m = SO_LINE_RE.match(ln.strip())
+            if m:
+                per.setdefault(os.path.basename(m.group(2)), {}) \
+                   .setdefault(m.group(1), []).append(name)
+    sos, conflicts = {}, []
+    for name in sorted(per):
+        variants = per[name]
+        if len(variants) > 1:
+            conflicts.append("%s[%s]" % (name, " vs ".join(
+                "%s@%s" % (md5[:8], "+".join(sorted(set(srcs))))
+                for md5, srcs in sorted(variants.items()))))
+            sos[name] = "冲突"
+        else:
+            sos[name] = next(iter(variants))
+    return sos, conflicts
+
+
+def identity(rundir, tag):
+    """这一轮的指纹：`.so` 集合 / bench / K / 卡 uuid / 配置 / 跑分壳。
+
+    每一项**只能从档案里真读到**；读不到的以 None 返回，由 `score()` 判 NA（缺哪一项写在哪一项的
+    放宽开关上，不合并成一枚"宽松模式"）。`.so` 的读取与冲突判定在 `so_fingerprints()`，
+    跑分壳在 `harness_identity()`，配置在 `cfg_identity()`，卡 uuid 在 `gpu_id()`。
+    """
+    txt = read_all(rundir, SO_SOURCES)
+    sos, so_conf = so_fingerprints(rundir)
     mb = BENCH_RE.search(txt)
     mk = re.search(r"\bK=(\d+)", txt)
     mg = GUARD_RE.search(txt)
     cfg, cfgsrc = cfg_identity(rundir, mk.group(1) if mk else None)
+    harness, hsrc = harness_identity(rundir)
     return {
-        "so": "+".join("%s=%s" % (n, sos[n]) for n in sorted(sos)) or None,
+        "so": "+".join("%s=%s" % (k, sos[k]) for k in sorted(sos)) or None,
+        "so_conflicts": so_conf,
         "bench": mb.group(1) if mb else None,
         "K": mk.group(1) if mk else None,
         "gpu": gpu_id(txt, mg),
         "cfg": cfg, "cfgsrc": cfgsrc,
+        "harness": harness, "harness_src": hsrc,
     }
 
 
 def gpu_id(txt, mg):
     """卡的 uuid：自研壳的 `gpu_guard uuid=GPU-… on_target=…`，仓库壳的 uuid 在
     `rc=0 … gpu=4(GPU-…)` 那行里。两种都要认——硬门 C 靠它把"同一张卡"分进同一组，
-    认不出来就会退化成常量 `未记uuid`，等于这条维度白设。"""
+    认不出来就会退化成常量 `未记uuid`，等于这条维度白设。
+    仓库壳那一维**只认 `rc=…  gpu=N(GPU-…)` 这种行锚定形状**：日志里出现过的别的 GPU uuid
+    （watcher 扫到的邻卡、错误信息里引用的卡）都不算"本轮跑在哪张卡上"。"""
     if mg and "uuid=" in mg.group(0):
         return mg.group(0).split("uuid=")[1].split()[0]
     m = GPU_PAREN_RE.search(txt)
@@ -240,6 +316,12 @@ def score(tag, rj, rundir, min_margin, allow):
         disq.append("指纹不全，无法证明同臂同配置（缺 " + "/".join(incomplete) + "）")
     if not ident["cfg"] and "unrecorded_cfg" not in allow:
         disq.append("配置指纹未归档（轮目录里没有 cmcc_k*.yaml，也没有 cfg_provenance.txt）")
+    if ident["so_conflicts"]:
+        disq.append("同一颗 .so 在不同档案里 md5 对不上（档案自相矛盾，先人工核对，"
+                    "评分器不替你挑）：" + "; ".join(ident["so_conflicts"]))
+    if not ident["harness"] and "unrecorded_harness" not in allow:
+        disq.append("跑分壳(harness)身份未归档：既没有 harness_md5= 也没有 e2_head= ⇒ "
+                    "不知道是哪一版壳跑的，混进同臂轮数里就是自欺")
 
     line = " | ".join(per)
     if notes:
@@ -249,10 +331,11 @@ def score(tag, rj, rundir, min_margin, allow):
     line += " | 守卫 " + gwhy
     if not gok and "missing_guard" in allow:
         line += "（已放宽）"
-    idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s]" % (
+    idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s]" % (
         ident["so"] or "-", ident["bench"] or "-", ident["K"] or "-",
         (ident["cfg"][:8] + ("@" + ident["cfgsrc"] if ident["cfgsrc"] else "")) if ident["cfg"] else "未归档",
-        ident["gpu"][:20])
+        ident["gpu"][:20],
+        (ident["harness"] or "未归档") + ("@" + ident["harness_src"] if ident["harness_src"] else ""))
     line += " | " + idlabel
 
     if disq:
@@ -276,6 +359,8 @@ def main():
                     help="放宽硬门 C-1：so/bench/K 缺项的轮也允许进分子（默认判 NA）")
     ap.add_argument("--allow-unrecorded-cfg", action="store_true",
                     help="放宽硬门 C-2：配置指纹没归档的轮也允许进分子（默认判 NA）")
+    ap.add_argument("--allow-unrecorded-harness", action="store_true",
+                    help="放宽硬门 C-3：跑分壳身份没归档的轮也允许进分子（默认判 NA）")
     a = ap.parse_args()
     allow = set()
     if a.allow_any_n:
@@ -286,6 +371,8 @@ def main():
         allow.add("incomplete_identity")
     if a.allow_unrecorded_cfg:
         allow.add("unrecorded_cfg")
+    if a.allow_unrecorded_harness:
+        allow.add("unrecorded_harness")
 
     runs = [r for r in (load_run(pp) for pp in a.runs) if r]
     if not runs:
@@ -310,7 +397,8 @@ def main():
     for tag, status, _detail, ident in results:
         if status != "PASS":
             continue
-        key = (ident.get("so"), ident.get("bench"), ident.get("K"), ident.get("cfg"), ident.get("gpu"))
+        key = (ident.get("so"), ident.get("bench"), ident.get("K"), ident.get("cfg"),
+               ident.get("gpu"), ident.get("harness"))
         groups.setdefault(key, []).append(tag)
     if not groups:
         print("   没有一轮过硬门 ⇒ 谈不上轮数", file=sys.stderr)
@@ -319,10 +407,10 @@ def main():
     best_key, best_tags = ranked[0]
     print("   按指纹分组（这才是 --need 的口径）：")
     for key, tags in ranked:
-        so, bench, kk, cfg, gpu = key
-        print("     so=%s bench=%s K=%s cfg=%s gpu=%s ⇒ PASS %d/%d：%s"
+        so, bench, kk, cfg, gpu, harness = key
+        print("     so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s ⇒ PASS %d/%d：%s"
               % (so or "-", bench or "-", kk or "-", (cfg[:8] if cfg else "未归档"),
-                 (gpu or "-")[:24], len(tags), a.need, " ".join(tags)))
+                 (gpu or "-")[:24], harness or "未归档", len(tags), a.need, " ".join(tags)))
     if len(ranked) > 1:
         print("   ⚠ 这批档案里存在**多个指纹**（上面 %d 组）⇒ 混臂/混配置的轮不许合并计数"
               % len(ranked), file=sys.stderr)
