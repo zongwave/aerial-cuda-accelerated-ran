@@ -28,6 +28,10 @@ ap.add_argument("--per-frame", type=int, default=7)
 ap.add_argument("--frames", type=int, default=4)
 ap.add_argument("--chain", default="PDSCH")
 ap.add_argument("--spike", type=float, default=10.0, help="尖峰阈值：本轮中位 + N us")
+ap.add_argument("--coupling", action="store_true",
+                help="加一段暴露系数回归：d(该 DL 槽偏离)/d(同帧 UL 通道偏离)。"
+                     "尾部是被 UL 拖的还是 DL 自己慢的，只有这个能分开")
+ap.add_argument("--ul", default="PUSCH1", help="coupling 回归用的 UL 通道名（PUSCH1/PUSCH2/PRACH）")
 ap.add_argument("--max-plausible", type=float, default=2000.0,
                 help="单样本可信上限 us：超过就当我们读的**不是容量轮**。"
                      "实测 golden 轮（ref_check 打开）里 PDSCH 记到 6.8e7us，会把中位/均值整片带偏")
@@ -53,7 +57,8 @@ for p in sorted(glob.glob(os.path.join(a.root, "*", "result.json"))):
         print(f"{tag:26} 跳过：样本里有 >{a.max_plausible:g}us 的值（max={max(ch):.1f}）"
               f"⇒ 不像容量轮（golden/中断轮），留着会把中位带偏")
         continue
-    rounds.append((tag, ch))
+    ulv = d[key[0]].get(a.ul) or []
+    rounds.append((tag, ch, ulv))
 if not rounds:
     print("没有 28 样本的可解析轮次")
     raise SystemExit(2)
@@ -61,14 +66,14 @@ if not rounds:
 n = len(rounds)
 N = n * a.per_frame * a.frames
 sp = [(t, i // a.per_frame, i % a.per_frame, v)
-      for t, ch in rounds for i, v in enumerate(ch) if v - st.median(ch) > a.spike]
+      for t, ch, _u in rounds for i, v in enumerate(ch) if v - st.median(ch) > a.spike]
 S = len(sp)
 print(f"n={n} 轮，样本 {N}，尖峰(>本轮中位+{a.spike:g}us) {S} 个（占比 {100*S/N:.1f}%）")
 
 cnt = [sum(1 for x in sp if x[2] == j) for j in range(a.per_frame)]
 print(f"\n位次尖峰计数（期望均摊 {S/a.per_frame:.1f}）：")
 for j in range(a.per_frame):
-    offs = [ch[f*a.per_frame+j] - st.median(ch) for _, ch in rounds for f in range(a.frames)]
+    offs = [ch[f*a.per_frame+j] - st.median(ch) for _, ch, _u in rounds for f in range(a.frames)]
     print(f"  {POS[j]:16} 偏移均值 {st.mean(offs):+6.2f}  中位 {st.median(offs):+6.2f}  尖峰 {cnt[j]:3d}")
 if S:
     jhot = max(range(a.per_frame), key=lambda j: cnt[j])
@@ -88,6 +93,56 @@ for j in range(a.per_frame):
     print(f"  {POS[j]:16}" + " ".join(f"{v:4d}" for v in row))
 
 print("\n每轮『最差一根』落在哪：")
-for t, ch in rounds:
+for t, ch, _u in rounds:
     i = ch.index(max(ch))
     print(f"  {t:26} max={max(ch):7.1f}  帧{i//a.per_frame}/{POS[i%a.per_frame]}")
+
+
+# ============ 暴露系数回归：DL 槽的偏离里有多少是"同帧 UL  overrun"传过来的 ============
+# 为什么必须做（12-23 17:4x 实测）：位次交叉表只说"slot5/slot7/slot4 有尖峰"，**没说为什么**。
+# 把同帧 UL 通道按本轮中位归零后做一元回归，三类东西立刻分开：
+#   斜率明显 > 0 且 r 很高  ⇒ 该槽被同帧 UL 拖（争用），砍 UL 会按斜率传导过来；
+#   斜率 ≈ 0 但仍过表征    ⇒ 该槽自己有问题（DL 链内部/排程），砍 UL 一点用没有；
+#   只在帧0 出现且斜率 ≈ 0 ⇒ 跑分窗口开头的暂态，跟稳态容量优化是两件事。
+# 滞后检验（同帧 vs 上一帧）是用来**排除"整帧都慢"这个共同因子**的：
+# 若上一帧也相关，说明测的是"慢帧"而不是"同帧争用"，斜率就不能当传导系数用。
+def _lr(x, y):
+    n = len(x)
+    if n < 4:
+        return float("nan"), float("nan"), float("nan")
+    mx, my = sum(x)/n, sum(y)/n
+    sxx = sum((v-mx)**2 for v in x); syy = sum((v-my)**2 for v in y)
+    sxy = sum((u-mx)*(v-my) for u, v in zip(x, y))
+    if sxx <= 0 or syy <= 0:
+        return float("nan"), float("nan"), float("nan")
+    b = sxy/sxx
+    r = sxy/(sxx*syy)**0.5
+    resid = max(0.0, (syy - b*b*sxx)/(n-2))**0.5
+    return b, r, resid
+
+if a.coupling:
+    with_ul = [(t, ch, [v - st.median(u[:a.frames]) for v in u[:a.frames]])
+               for t, ch, u in rounds if len(u) >= a.frames]
+    if len(with_ul) != len(rounds):
+        print(f"\n（coupling 只用 {len(with_ul)}/{len(rounds)} 轮：其余缺 {a.ul} 的 {a.frames} 个样本）")
+    recs = []
+    for t, ch, uld in with_ul:
+        m = st.median(ch)
+        for f in range(a.frames):
+            recs.append({"f": f, "ul": uld[f], "lag": (uld[f-1] if f else None),
+                         "dl": [ch[f*a.per_frame+j] - m for j in range(a.per_frame)]})
+    print(f"\n=== 暴露系数（{a.ul} 同帧偏离 → 各 DL 槽偏离；n={len(recs)} 帧，已按本轮中位归零）===")
+    steady = [r for r in recs if r["f"]]
+    for j in range(a.per_frame):
+        b, r, res = _lr([x["ul"] for x in recs], [x["dl"][j] for x in recs])
+        bs, rs, _ = _lr([x["ul"] for x in steady], [x["dl"][j] for x in steady])
+        flag = "  <= 被 UL 拖" if (r == r and abs(r) > 0.8) else ""
+        print(f"  {POS[j]:16} 斜率 {b:+6.3f} r={r:+.3f} 残差sd={res:5.1f}   仅稳态帧 斜率 {bs:+6.3f} r={rs:+.3f}{flag}")
+    lag = [(x["lag"], x["dl"]) for x in recs if x["lag"] is not None]
+    for j in range(a.per_frame):
+        b, r, _ = _lr([u for u, _ in lag], [d[j] for _, d in lag])
+        if r == r and abs(r) > 0.8:
+            print(f"  ⚠ {POS[j]} 对**上一帧** {a.ul} 也相关（r={r:+.3f}）⇒ "
+                  f"同帧斜率可能混了「慢帧」共同因子，别当传导系数用")
+    print(f"  同帧 {a.ul} 偏离均值：帧0 {st.mean([x['ul'] for x in recs if x['f']==0]):+.1f}us"
+          f" / 帧1..{a.frames-1} {st.mean([x['ul'] for x in steady]):+.1f}us")
