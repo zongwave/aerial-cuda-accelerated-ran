@@ -27,6 +27,19 @@
 不靠读取顺序"赢"，也没有放宽开关（要往下走只能回去把档案修对）。
 卡 uuid 同理：仓库壳只认 `rc=…  gpu=N(GPU-…)` 那种行，日志里出现过的别的 GPU uuid 不算。
 
+**两处"归一"只服务于跨壳可比，都有边界，别读成放宽**：
+  * so 宽度：同一颗库仓库壳记满 32 位、自研壳 `so_attr` 只记 8 位 ⇒ **仅当短串正好是长串的
+    前缀**时算同一颗（权威值取长串），分组用前 8 位。前缀不相容照旧判冲突。
+    代价照实写：分组键缩到 8 位十六进制，理论上要两颗库前 8 位相撞才会误并；
+    逐轮明细里仍然打完整 md5，人随时能复核。
+  * 配置：跨壳轮跑的是仓库**模板**（`__GPU__`/`__NUMA__`/两个目录占位符由壳渲染），
+    与自研壳那份渲染好的 yaml 逐字节必然不同 ⇒ 另算一维"有效配置指纹"
+    （`cfg_effective()`：丢注释，只折 gpu/numa/两个目录前缀）。`latency_budget`、
+    `tdd_pattern`、`slots`、`ldpc_algorithm_index`、向量**文件名**一个都不折 ⇒ 真动测试口径
+    照样分不到同一组。逐字节 md5 仍然照打。
+跨壳确认的正确读法：harness 那一维**本来就该不同**（这正是跨壳的目的），所以它必然单独成组；
+要比的是两组的 `so`/`bench`/`K`/`cfg(有效)` 四项一致，而不是把两组并成一组去凑 `--need`。
+
 跑分壳身份（harness，硬门 C-3）从哪来，按优先级：
   1) `harness_md5=<32位md5> <壳脚本路径> <mtime> <依据>`（自研壳 tools/run31.sh；回溯归档同样要
      "壳脚本 mtime 早于本组全部轮次起跑"这种可核对关系）；
@@ -103,12 +116,66 @@ def read_all(rundir, names):
     return "\n".join(out)
 
 
+# 只有这四个字段是"机器相关"的（仓库模板里是 __GPU__/__NUMA__/两个目录占位符，由跑分壳渲染）
+CFG_HOST_KEY_RE = re.compile(r"^(\s*)(gpu|numa|testbench_folder|testvectors_folder)\s*:")
+
+
+def cfg_effective(path):
+    """配置的**有效指纹**：丢注释与空行，把四个机器相关字段折成 `<host>`，其余逐字保留。
+
+    为什么必须有这一维（12-23 复核跨壳确认时发现的）：跨壳那一轮用的是仓库自带**模板**
+    `opt/configs/cmcc_tdd_k50.yaml`（`__GPU__`/`__NUMA__`/两个目录由 run_cmcc_bench.sh 渲染），
+    自研壳那几轮用的是渲染好的 yaml ⇒ 两份文件**逐字节必然不同**，光看逐字节 md5
+    永远分不到同一组，"同一份冻结配置换个壳"这句话就只能靠人眼比 diff，等于没有硬门。
+    这里只折机器字段：`latency_budget` / `tdd_pattern` / `slots` / `green_context_sm_alloc` /
+    `override_test_vectors`（含 `ldpc_algorithm_index`）这些**测试口径字段一个都不折**
+    ⇒ 谁真改了预算或 TDD 图案，照样分不到同一组。缩进保留 ⇒ 挪段落也算改。
+    """
+    try:
+        raw = open(path, "r", errors="replace").read()
+    except OSError:
+        return None
+    lines = raw.splitlines()
+    # 先按**本文件自己**记的两个目录取值建映射：渲染后的文件里它是绝对路径，仓库模板里它
+    # 是 __TESTVECTORS_DIR__ 这种占位符 —— 各自折成同一个标记，两边才能对上。
+    # 只折"目录前缀"，向量文件名（PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p0.h5）照旧逐字比，
+    # 因为换参考向量是测试口径，不是机器差异。
+    dirs = {}
+    for key, mark in (("testvectors_folder", "<vectors>"), ("testbench_folder", "<bench>")):
+        for ln in lines:
+            m = re.match(r"^\s*%s\s*:\s*(\S+)" % key, ln)
+            if m:
+                dirs[m.group(1)] = mark
+                break
+    out = []
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        line = ln.rstrip()
+        m = CFG_HOST_KEY_RE.match(line)
+        if m:
+            out.append(m.group(1) + m.group(2) + ": <host>")
+            continue
+        for pre, mark in sorted(dirs.items(), key=lambda kv: -len(kv[0])):
+            if pre in line:
+                line = line.replace(pre, mark)
+        out.append(line)
+    return hashlib.md5("\n".join(out).encode("utf-8")).hexdigest()
+
+
 def cfg_identity(rundir, k):
-    """配置指纹：优先轮目录里归档的渲染后 yaml，其次 cfg_provenance.txt 的回溯记录。"""
+    """配置指纹：返回 `(逐字节 md5, 来源, 有效指纹)`。
+
+    优先轮目录里归档的渲染后 yaml；其次 `cfg_provenance.txt` 的回溯记录——回溯那条只有
+    在它引用的源文件**还在且 md5 仍对得上**时才顺带算出有效指纹，否则有效指纹记 None
+    （宁可分组保守，不许拿一份对不上号的 yaml 冒充同一份配置）。
+    """
     for cand in sorted(glob.glob(os.path.join(rundir, "cmcc_k*.yaml"))) or \
             (sorted(glob.glob(os.path.join(rundir, "*.yaml"))) if k else []):
         try:
-            return hashlib.md5(open(cand, "rb").read()).hexdigest(), os.path.basename(cand)
+            return (hashlib.md5(open(cand, "rb").read()).hexdigest(),
+                    os.path.basename(cand), cfg_effective(cand))
         except OSError:
             pass
     prov = os.path.join(rundir, "cfg_provenance.txt")
@@ -116,8 +183,16 @@ def cfg_identity(rundir, k):
         for ln in open(prov, errors="replace"):
             m = CFG_MD5_RE.match(ln.strip())
             if m:
-                return m.group(1), "回溯:" + os.path.basename(m.group(2))
-    return None, None
+                eff = None
+                src = m.group(2)
+                try:
+                    if os.path.isfile(src) and \
+                            hashlib.md5(open(src, "rb").read()).hexdigest() == m.group(1):
+                        eff = cfg_effective(src)
+                except OSError:
+                    eff = None
+                return m.group(1), "回溯:" + os.path.basename(src), eff
+    return None, None, None
 
 
 def harness_identity(rundir):
@@ -178,14 +253,18 @@ def so_fingerprints(rundir):
                    .setdefault(m.group(1), []).append(name)
     sos, conflicts = {}, []
     for name in sorted(per):
-        variants = per[name]
-        if len(variants) > 1:
+        variants = sorted(per[name], key=lambda x: (-len(x), x))
+        longest = variants[0]
+        # 前缀相容 = 同一颗库：仓库壳记满 32 位、自研壳的 so_attr 只记 8 位是既有事实，
+        # 短的那个是长的那个的前缀时不许判成"对不上"（否则跨壳两轮永远自相矛盾）。
+        # 取最长的那个当权威值；真正对不上的（短的不是长的前缀）照旧判冲突。
+        if len(variants) > 1 and not all(longest.startswith(v) for v in variants[1:]):
             conflicts.append("%s[%s]" % (name, " vs ".join(
-                "%s@%s" % (md5[:8], "+".join(sorted(set(srcs))))
-                for md5, srcs in sorted(variants.items()))))
+                "%s@%s" % (md5[:8], "+".join(sorted(set(per[name][md5]))))
+                for md5 in sorted(variants))))
             sos[name] = "冲突"
         else:
-            sos[name] = next(iter(variants))
+            sos[name] = longest
     return sos, conflicts
 
 
@@ -201,15 +280,18 @@ def identity(rundir, tag):
     mb = BENCH_RE.search(txt)
     mk = re.search(r"\bK=(\d+)", txt)
     mg = GUARD_RE.search(txt)
-    cfg, cfgsrc = cfg_identity(rundir, mk.group(1) if mk else None)
+    cfg, cfgsrc, cfgeff = cfg_identity(rundir, mk.group(1) if mk else None)
     harness, hsrc = harness_identity(rundir)
     return {
         "so": "+".join("%s=%s" % (k, sos[k]) for k in sorted(sos)) or None,
+        # 分组用 8 位归一键：仓库壳(32 位)与自研壳(8 位)记的是同一颗库时必须分进同一组，
+        # 完整 md5 只进逐轮明细，不参与分组。
+        "so_key": "+".join("%s=%s" % (k, sos[k][:8]) for k in sorted(sos)) or None,
         "so_conflicts": so_conf,
         "bench": mb.group(1) if mb else None,
         "K": mk.group(1) if mk else None,
         "gpu": gpu_id(txt, mg),
-        "cfg": cfg, "cfgsrc": cfgsrc,
+        "cfg": cfg, "cfgsrc": cfgsrc, "cfgeff": cfgeff,
         "harness": harness, "harness_src": hsrc,
     }
 
@@ -333,7 +415,9 @@ def score(tag, rj, rundir, min_margin, allow):
         line += "（已放宽）"
     idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s]" % (
         ident["so"] or "-", ident["bench"] or "-", ident["K"] or "-",
-        (ident["cfg"][:8] + ("@" + ident["cfgsrc"] if ident["cfgsrc"] else "")) if ident["cfg"] else "未归档",
+        (ident["cfg"][:8] + ("@" + ident["cfgsrc"] if ident["cfgsrc"] else "")
+         + ("/有效" + ident["cfgeff"][:8] if ident.get("cfgeff") else "/有效未归档"))
+        if ident["cfg"] else "未归档",
         ident["gpu"][:20],
         (ident["harness"] or "未归档") + ("@" + ident["harness_src"] if ident["harness_src"] else ""))
     line += " | " + idlabel
@@ -397,7 +481,9 @@ def main():
     for tag, status, _detail, ident in results:
         if status != "PASS":
             continue
-        key = (ident.get("so"), ident.get("bench"), ident.get("K"), ident.get("cfg"),
+        cfgkey = (("eff:" + ident["cfgeff"][:8]) if ident.get("cfgeff")
+                  else (("raw:" + ident["cfg"][:8]) if ident.get("cfg") else None))
+        key = (ident.get("so_key"), ident.get("bench"), ident.get("K"), cfgkey,
                ident.get("gpu"), ident.get("harness"))
         groups.setdefault(key, []).append(tag)
     if not groups:
@@ -409,11 +495,12 @@ def main():
     for key, tags in ranked:
         so, bench, kk, cfg, gpu, harness = key
         print("     so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s ⇒ PASS %d/%d：%s"
-              % (so or "-", bench or "-", kk or "-", (cfg[:8] if cfg else "未归档"),
+              % (so or "-", bench or "-", kk or "-", cfg or "未归档",
                  (gpu or "-")[:24], harness or "未归档", len(tags), a.need, " ".join(tags)))
     if len(ranked) > 1:
-        print("   ⚠ 这批档案里存在**多个指纹**（上面 %d 组）⇒ 混臂/混配置的轮不许合并计数"
-              % len(ranked), file=sys.stderr)
+        print("   ⚠ 这批档案里存在**多个指纹**（上面 %d 组）⇒ 混臂/混配置的轮不许合并计数；"
+              "跨壳确认本来就 harness 不同 ⇒ 分成两组是目的本身，此时要比的是两组的 "
+              "so/bench/K/cfg 三项是否一致，不是把两组并一组" % len(ranked), file=sys.stderr)
     rc = 0
     if tally["FAIL"]:
         print("   有轮真超预算/余量不足 ⇒ 非 0 退出（分组照打，便于看是哪一轮拖的）", file=sys.stderr)

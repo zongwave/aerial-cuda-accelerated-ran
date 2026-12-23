@@ -158,6 +158,55 @@ def main():
         rc, out = run([x, y], need=2)
         cases.append(("混臂不许合并凑轮数", rc == 1 and "多个指纹" in out, out))
 
+        # 4e) 跨壳确认的两个边界（12-23 复核跨壳 K=50 时发现；两条都会让那一轮**读不出结论**）
+        #     ① 同一颗库：仓库壳 provenance.txt 记满 32 位 md5，自研壳 so_attr 只记 8 位。
+        #        前缀相容必须算同一颗并分进同一组，否则"换个壳跑出同一个数"永远没法机械证明；
+        #        前缀不相容（真换了库）照旧判冲突。
+        #     ② 跨壳轮用的是仓库**模板**渲染的配置，与自研壳那份逐字节必然不同 ⇒ 需要
+        #        "有效配置指纹"：只折机器字段（gpu/numa/两个目录前缀），测试口径字段不折。
+        w1 = make_run(root, "width_a")                       # 自研壳形状：so_attr 记 8 位
+        w2 = make_run(root, "width_b", guard=None, summary_extra=GOOD_GUARD)
+        io.open(os.path.join(w2, "provenance.txt"), "w", encoding="utf-8").write(
+            "e2_head=a9341d12f098912eeb466642cf2278fa1e944062\n"
+            + GOOD_SO.replace("639ca66a ", "639ca66aebf24881471e54f963adeb96 ")
+                      .replace("e5db91ea ", "e5db91eab85ac1d8b2eba0466a3213e4 "))
+        rc, out = run([w1, w2], need=2)
+        cases.append(("so 记 8 位 vs 32 位（前缀相容）算同一颗并成一组",
+                      rc == 0 and "多个指纹" not in out and "md5 对不上" not in out, out))
+        w3 = make_run(root, "width_bad")
+        io.open(os.path.join(w3, "provenance.txt"), "w", encoding="utf-8").write(
+            "e2_head=a9341d12f098912eeb466642cf2278fa1e944062\n"
+            "11112222333344445555666677778888 /abs/libs/E/libcuphy_ldpc.so\n")
+        rc, out = run([w3])
+        cases.append(("so 记 8 位与 32 位前缀不相容仍判冲突",
+                      rc == 1 and "md5 对不上" in out and "e5db91ea" in out, out))
+        CFG_A = ("# 冻结配置：预算与 TDD 图案不许改\nconfig:\n  gpu: 7\n  numa: 5\n"
+                 "  testvectors_folder: /a/cmcc\n  testbench_folder: /a/build-cp/testBenches\n"
+                 "  latency_budget: 375\n  vectors:\n  - /a/cmcc/PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p0.h5\n")
+        CFG_B = ("config:\n  gpu: 4\n  numa: 4\n"
+                 "  testvectors_folder: __TESTVECTORS_DIR__\n  testbench_folder: __TESTBENCH_DIR__\n"
+                 "  latency_budget: 375\n  vectors:\n"
+                 "  - __TESTVECTORS_DIR__/PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p0.h5\n")
+        c1 = make_run(root, "cfg_host_a")
+        io.open(os.path.join(c1, "cmcc_k50.yaml"), "w", encoding="utf-8").write(CFG_A)
+        c2 = make_run(root, "cfg_host_b")
+        io.open(os.path.join(c2, "cmcc_k50.yaml"), "w", encoding="utf-8").write(CFG_B)
+        rc, out = run([c1, c2], need=2)
+        cases.append(("同一份冻结配置换机器/换壳 ⇒ 有效指纹判同",
+                      rc == 0 and "多个指纹" not in out, out))
+        c3 = make_run(root, "cfg_budget")
+        io.open(os.path.join(c3, "cmcc_k50.yaml"), "w", encoding="utf-8").write(
+            CFG_B.replace("latency_budget: 375", "latency_budget: 350"))
+        rc, out = run([c1, c3], need=2)
+        cases.append(("改了 latency_budget 不许按有效指纹判同",
+                      rc == 1 and "多个指纹" in out, out))
+        c4 = make_run(root, "cfg_vector")
+        io.open(os.path.join(c4, "cmcc_k50.yaml"), "w", encoding="utf-8").write(
+            CFG_B.replace("PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p0", "PEAK54_REF_UL_PUSCH_gNB_CUPHY_s0p9"))
+        rc, out = run([c1, c4], need=2)
+        cases.append(("换了参考向量文件名不许判同（只折目录不折文件名）",
+                      rc == 1 and "多个指纹" in out, out))
+
         # 5) golden 轮（带 ref_check）不得判容量 PASS
         d = make_run(root, "gold", ref=True, summary_extra="WARNING: --enable_ref_check is enabled.")
         rc, out = run([d])
