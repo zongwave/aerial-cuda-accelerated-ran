@@ -37,7 +37,10 @@ BM=$(md5sum "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" | cut -c1-8)
 
 nv -i "$GPU_ID" -lgc "$FREQ"; sleep 2
 echo "锁频 clocks.sm=$(q)MHz（yaml freq=$FREQ） ncu=$NCU  过滤 kernel~$KNAME"
-export LD_LIBRARY_PATH=$LIB:$BV/cuPHY/util/aerial_utils:$HOME/acar-prefix/usr/lib/aerial_utils:$HOME/acar-prefix/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib
+# 库路径**照抄 prof_k50_r2/prof_provenance.txt 里那一轮实际用的值**（逐段对齐），不要凭记忆拼：
+# 之前这里引用了一个本脚本里根本没定义的 $BV，在 `set -u` 下会让脚本在 export 那行当场死掉。
+ACAR=$HOME/acar-prefix
+export LD_LIBRARY_PATH=$LIB:$ACAR/usr/lib/aarch64-linux-gnu:$ACAR/usr/lib/aarch64-linux-gnu/hdf5/serial/lib:$ACAR/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib
 export CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16
 COMMON=(--clock-control none --replay-mode kernel --kernel-name "regex:$KNAME"
         --launch-count "${LC:-2}" --section SpeedOfLight --section MemoryWorkloadAnalysis
