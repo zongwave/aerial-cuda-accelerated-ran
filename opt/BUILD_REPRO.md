@@ -845,3 +845,34 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   同一支壳、同一道开门，只把 `--start/--cap` 推到 51。要证的是报告里那句**外推**——
   每小区斜率 PUSCH1 最陡（约 +49µs/小区）而 K=50 时它只剩 +26~+35µs ⇒ **K=51 应先断 PUSCH1**（不是 PDSCH）。
   跑不出来（SDK 造不出 51 小区的 sweep）也算答案，但要如实写成"造不出"而不是"超预算"。
+* **`per-kernel` 轨迹在 `.31` 上取不到（12-23 连撞四枚，四种组合全空 ⇒ 别再盲试 nsys）**：
+  为了把"下行 PDSCH 尾部那 ~16µs"落到 kernel 头上，今天用 `opt/scripts/prof_priv_1223.sh`
+  （板上逐字原件 `.31:tools/prof_priv_1223.sh`；诊断轮，目录里 `DIAGNOSTIC_DO_NOT_SCORE.txt`，不进任何记账）
+  连采四枚，**全部拿不到 CUPTI 的 kernel activity**：
+
+  | 诊断轮 | 组合 | 结果 |
+  |---|---|---|
+  | `prof_k50_r2` | 普通用户，`-K 1 --G`（交付口径），30min | `CUPTI_ACTIVITY_KIND_KERNEL` 只有 **552 条**、时长中位 **51ms**（整图折叠）；`kprof_slot_position.py` 直接"没切出任何 DL 槽" |
+  | `profng_r1` | 普通用户，`-K 0 --G`（关图） | **整张 KERNEL 表不存在**，只剩 23 条 RUNTIME（全是 init） |
+  | `profpriv_r1` | **`sudo -E`**，`-K 1 --G` | 同样只有 23 条 RUNTIME ⇒ **不是权限** |
+  | `profsig_r1` | 普通用户，交付 argv，`timeout -s INT`（nsys 优雅收尾） | 还是 23 条 RUNTIME ⇒ **不是被 SIGTERM 打断丢缓冲** |
+  | `profnogc_r1` | 普通用户，**删掉 `--G`** | 23 条 RUNTIME，且 bench 自己塌成 `nTBs=1`（日志 `prepare_crc_buffers … was 157x1`）⇒ **`--G` 不能凭删**：删了它连"50 小区"这个负载都不成立 |
+
+  **两条排除性证据**（免得下次又走回头路）：
+  ① `/proc/driver/nvidia/params` 里 `RmProfilingAdminOnly: 1`，但普通上下文的 trivial kernel
+  在**普通用户和 sudo 下都收到 50/50 条** ⇒ 权限不是拦路石；
+  ② `.12` 时代留下的 `cmcc_k12_streams.sqlite` / `op_k24.sqlite` 里
+  `TARGET_INFO_CUDA_CONTEXT_INFO.isGreenContext = 1` 的上下文**照样有 kernel 记录**（2255 / 819 条），
+  而且 kernel 挂在**子进程** pid 上（父 4142177 / 子 4142287）⇒ 绿上下文本身也不是拦路石。
+  ⇒ 剩下两个候选根因**未定**：`nsys 2025.3.2 + 驱动 580.65.06` 对"绿上下文/子进程注入"的回归
+  （老轨迹出自 `.12` 上另一版 nsys，取样脚本 `cmcc_nsys.sh` 已随 `.12` 下线，配方没带回来），
+  或 `.31` 上 bench 的 worker 起法与 `.12` 不同。**要换路子，别再换 nsys 参数。**
+  ⇒ **不依赖 CUPTI 的归因方案**（下一步走这条）：用 `measure.py` 自带的通道开关做**通道隔离对拍**
+  （`--no_pusch` / `--prach_isolate` 一类），量"邻居在场时 DL 尾部贵多少"，用 28 根 per-slot 墙钟就够；
+  这类轮同样是**诊断口径**（配置不等于 CMCC 冻结 yaml），**不进 `--need` 记账**。
+* **顺带把两台机器的频率取证工具收进仓库**（之前只在板上，第三方 clone 不到）：
+  `opt/scripts/clocklog31.sh`（15s 一采的 SM 时钟流水 → `runs31/clocks/gpuN.csv`，只读查询、单实例 flock）+
+  `opt/scripts/clock_window_1223.py`（把某一轮的起跑~收摊窗口对到时钟流水上，算那一轮**实测跑在什么频率**）。
+  ⚠ `gpu_watch.txt` **只有 `pid, GPU-uuid, 显存MiB`，不含频率**，别拿它自证锁频。
+  12-23 用它俩钉死了口径：`zE50lk_r2`/`zE50lk_r3` **min=avg=max=1980MHz、0/112 与 0/113 采样下沉**，
+  而 boost 臂 `zE_r9` 2520 平、`cloneRepo_k49_r1` avg 2510 / min 1455 ⇒ **时钟比按 2520/1980 = 1.2727 算**。
