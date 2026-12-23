@@ -1705,10 +1705,17 @@ bg1_z32up_bp_gmext_x2::bg1_z32up_bp_gmext_x2(ldpc::decoder& dec)
         NVLOGW_FMT(NVLOG_PUSCH, "ALGO 204 high-Z scratch disabled: {} SMs exceed {} slots",
                    dec.sm_count(), A204_SMID_SLOTS);
     }
-    for(const auto& kernel : {
-            std::pair<const void*, const char*>{(const void*)ldpc2_BG1_z32up_bp_gmext_x2_tb, "with optional features"},
-            {(const void*)ldpc2_BG1_z32up_bp_gmext_x2_tb_core, "without optional features"},
-            {(const void*)ldpc2_BG1_z32up_bp_gmext_x2_tb_punctured_rows, "punctured-row"}})
+    // [build-fix 26-3] nvcc 12.8's EDG front end rejects the upstream form
+    //     for(const auto& kernel : { std::pair<const void*, const char*>{...}, {...}, {...} })
+    // with "cannot deduce type of range in range-based for loop": the 2nd/3rd elements are
+    // braced-init-lists, which are not expressions, so they take no part in auto deduction
+    // ([dcl.type.decl.auto]).  Naming the range explicitly is the same list, same order,
+    // same values -- a plain array, so `auto` has something to deduce from.
+    const std::pair<const void*, const char*> highZKernels[] = {
+        std::pair<const void*, const char*>{(const void*)ldpc2_BG1_z32up_bp_gmext_x2_tb, "with optional features"},
+        std::pair<const void*, const char*>{(const void*)ldpc2_BG1_z32up_bp_gmext_x2_tb_core, "without optional features"},
+        std::pair<const void*, const char*>{(const void*)ldpc2_BG1_z32up_bp_gmext_x2_tb_punctured_rows, "punctured-row"}};
+    for(const auto& kernel : highZKernels)
     {
         cudaFunction_t function = nullptr;
         cudaError_t e = cudaGetFuncBySymbol(&function, kernel.first);
