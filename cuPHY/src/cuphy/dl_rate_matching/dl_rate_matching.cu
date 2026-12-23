@@ -2113,6 +2113,16 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
         if (use_256qam_rv0_interleaver) {
             bit_interleave_256qam_rv0(CB_ldpc_encoder_output, Kd, F_val, CB_Er, EdivQm_bits, dl_rm_shmem);
         } else {
+            // [opt cand2] EdivQm_bits 在本线程块内恒定，外层元素循环步长在运行期固定：
+            // STEP = blockDim.x << ELEMENT_BITS（实跑 blockDim.x=288 ⇒ STEP=9216）。
+            // 于是 "每元素一枚除法" 换成 "每线程一枚除法 + 增量推进/回绕"。
+            // 整数恒等式（bit<E 且 step_mod<E ⇒ 一次条件回绕即够），不改任何精度语义；
+            // 逐位对拍 opt/tools/cand2_idx_identity_1223.cpp：E∈[1,65536] 穷举 + E<2^24 模糊，零失配。
+            const int idx_step     = blockDim.x << ELEMENT_BITS;
+            const int idx_step_div = idx_step / EdivQm_bits;
+            const int idx_step_mod = idx_step - (idx_step_div * EdivQm_bits);
+            int idx_block_id = (threadIdx.x << ELEMENT_BITS) / EdivQm_bits;
+            int idx_bit_id   = (threadIdx.x << ELEMENT_BITS) - (EdivQm_bits * idx_block_id);
             // Each thread block is working on a CB. Each thread on Er/(32 * blkDimX) distinct elements
             for (int i = threadIdx.x; i < rounded_CB_Er_elements; i += blockDim.x) {
 
@@ -2121,8 +2131,8 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
 
                 uint32_t element_read = (index >= first_pass_bits) ? 0 :  CB_ldpc_encoder_output[(read_index >> ELEMENT_BITS)]; // FIXME
 
-                int EdivQm_block_id = index / EdivQm_bits;
-                int EdivQm_bit_id = index - (EdivQm_bits * EdivQm_block_id);
+                int EdivQm_block_id = idx_block_id;   // [opt cand2] == index / EdivQm_bits
+                int EdivQm_bit_id = idx_bit_id;       // [opt cand2] == index % EdivQm_bits
 
                 if ((Qm_val == CUPHY_QAM_256) && special_case) {
                     // Special handling for a subset of 256-QAM cases for perf. reasons. When alignment and other conditions are favorable, avoid doing bit-level atomicOr to shared memory
@@ -2212,6 +2222,14 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
                         }
                     }
                 } // end of generic else clause
+
+                // [opt cand2] 推进到本线程的下一个元素（与 index += STEP 后的除/取模逐位一致）
+                idx_bit_id   += idx_step_mod;
+                idx_block_id += idx_step_div;
+                if (idx_bit_id >= EdivQm_bits) {
+                    idx_bit_id -= EdivQm_bits;
+                    idx_block_id += 1;
+                }
             }  // end of for loop over rounded_Er_elements
         }
     } else {
