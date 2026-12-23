@@ -25,6 +25,17 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cuda_runtime.h>
+// ⚠⚠ 12-23 交付支已 revert 掉候选 1（`gold32_tab` / `gold_nibble_*` 不在交付支上）⇒
+//   **在本支（opt/cmcc-l20）上这份 harness 编不过是预期的**：没有候选实现可对拍，
+//   不要为了让它编过去去改这份文件或往头文件里塞实现。
+//   要跑位级对拍就去候选支：`git checkout opt/cmcc-l20-cand1` 并在编译行加 `-DCUPHY_HAVE_GOLD32_TAB`。
+//   位级结论（3.55e10 次比对、反例 0、负控制会炸）已记在 `opt/OPTIMIZATIONS.md` §5.5.13。
+//   顺带保留一条与候选无关的上游事实：CPU 侧 `GOLD_2_32_P_LUT_CPU.h` 是 **110880** 项，
+//   设备侧 `LUTS/GOLD_2_32_P_LUT.h` 是 **120384** 项，两份**不一致** ⇒ 任何"扫满整张 LUT"的说法
+//   都以**设备侧**为准（本 harness 就是按设备侧写的）。
+#ifndef CUPHY_HAVE_GOLD32_TAB
+#error "gold32_tab 只在分支 opt/cmcc-l20-cand1 上（候选 1 已从交付支 revert）。切到候选支并加 -DCUPHY_HAVE_GOLD32_TAB 再编本 harness。"
+#endif
 #include "descrambling/descrambling.cuh"     // 上游原式 gold32 + 本次新增的 gold_nibble_build/gold32_tab
 
 using descrambling::gold32;
