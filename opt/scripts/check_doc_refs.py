@@ -25,6 +25,7 @@ PREFIX = ('opt/', 'cuPHY/', 'cuPHY-CP/', 'testBenches/', 'cmake/', 'aerial_commo
 NOT_A_PATH = {                       # 分支名，长得像路径（git rev-parse --verify 可查到）
     'opt/cmcc-l20',                    # 交付档分支（K=49）
     'opt/cmcc-l20-rebase-26r3',        # 26-3 迁移基线分支（非交付档）
+    'opt/cmcc-l20-cand1',              # 候选 1（扰码 nibble 表）候选支：未过板上三关，故不在交付支上
 }
 GEN = {
     # 构建期由 genLUT 生成到 CMake 的 LUTS_DIR（cuPHY/src/cuphy/CMakeLists.txt: CRCLUTGEN）
