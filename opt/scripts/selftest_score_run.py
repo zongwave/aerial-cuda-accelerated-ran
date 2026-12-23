@@ -24,7 +24,7 @@ GOOD_HARNESS = ("harness_md5=10c6e315a4abef148e68116a46b1b26f /abs/tools/run31.s
 
 def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra="",
              with_summary=True, cfg=True, ref=False, margin=0.0, harness=GOOD_HARNESS,
-             run_log=None, clock_note=None):
+             run_log=None, clock_note=None, affinity=None):
     """造一份**本来完全合格**的轮目录，然后按需把某一处改坏。"""
     d = os.path.join(root, tag)
     os.makedirs(d)
@@ -48,6 +48,8 @@ def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra=
         io.open(os.path.join(d, "run.log"), "w", encoding="utf-8").write(run_log)
     if clock_note is not None:
         io.open(os.path.join(d, "CLOCK_LOCK_NOTE.txt"), "w", encoding="utf-8").write(clock_note)
+    if affinity is not None:
+        io.open(os.path.join(d, "effective_affinity.txt"), "w", encoding="utf-8").write(affinity)
     return d
 
 
@@ -275,6 +277,23 @@ def main():
         rc, out = run([l3, l6], need=2)
         cases.append(("锁频失败轮与 apply=False 同组（跨壳比对口径不被误伤）",
                       rc == 0 and "多个指纹" not in out, out))
+        # 5e) **生效亲和性**必须分臂（复审点名的隐患：yaml 里 numa: 5 只是 CLI 没给时的默认值，
+        #     实测那几轮跑的是壳显式传的 --numa 4 ⇒ 拿 yaml 当证据会记错口径）
+        AFF4 = "08:57:01  numactl --cpunodebind=4 --membind=4  CUDA_VISIBLE_DEVICES=4\n"
+        AFF5 = "08:57:01  numactl --cpunodebind=5 --membind=5  CUDA_VISIBLE_DEVICES=4\n"
+        a1 = make_run(root, "aff4a", affinity=AFF4)
+        a2 = make_run(root, "aff4b", affinity=AFF4)
+        rc, out = run([a1, a2], need=2)
+        cases.append(("numactl 实测亲和性一致才算同臂", rc == 0 and "aff=numa4/4" in out, out))
+        a3 = make_run(root, "aff5", affinity=AFF5)
+        rc, out = run([a1, a3], need=2)
+        cases.append(("numa 4 与 numa 5 不许凑同臂轮数", rc == 1 and "多个指纹" in out, out))
+        a4 = make_run(root, "aff_none")
+        rc, out = run([a4])
+        cases.append(("没有亲和性证据 ⇒ aff=未记 + NOTE（不因此杀档）",
+                      rc == 0 and "aff=未记" in out and "生效亲和性" in out, out))
+        rc, out = run([a1, a4], need=2)
+        cases.append(("aff=未记 与 aff=numa4/4 不同组", rc == 1, out))
 
         # 6) 真超预算 ⇒ FAIL（不是 NA）
         d = make_run(root, "late", margin=-40.0)

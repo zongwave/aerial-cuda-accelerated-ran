@@ -43,7 +43,20 @@ case "$ATSTART" in
 esac
 
 START=$(date -u '+%F %T')
+# **生效亲和性取证**（12-23 复审点名的硬门隐患）：yaml 里的 `gpu/numa` 是"CLI 没给才生效"的默认值，
+# 而档案里那份 yaml 一直显示 `numa: 5`，实际跑的是壳显式传的 `--numa 4` ⇒ 光看 yaml 会记错口径。
+# 唯一可信的是 bench 那条 `sh -c` 前缀里的 `numactl --cpunodebind=N --membind=N`（measure.py 现场拼的），
+# 所以趁轮子活着把它抄进档案。放在**壳外**做 ⇒ run31.sh 的 harness md5 不变，同臂轮数不被拆散。
+mkdir -p "$P/runs31/$TAG"
+( for i in $(seq 1 500); do
+    aff=$(ps -eo args 2>/dev/null | grep -m1 -o 'numactl --cpunodebind=[0-9]\+ --membind=[0-9]\+')
+    cvd=$(ps -eo args 2>/dev/null | grep -m1 -o 'CUDA_VISIBLE_DEVICES=[0-9]\+')
+    [ -n "$aff" ] && printf '%s  %s  %s\n' "$(date -u '+%T')" "$aff" "$cvd" >> "$P/runs31/$TAG/effective_affinity.txt"
+    sleep 20
+  done ) &
+AFF_SAMPLER=$!
 bash "$P/tools/run31.sh" "$MODE" "$YAML" "$K" "$TAG" "$LIBDIR"; RC=$?
+kill "$AFF_SAMPLER" 2>/dev/null
 END=$(date -u '+%F %T')
 AFTER=$(q clocks.sm)
 
