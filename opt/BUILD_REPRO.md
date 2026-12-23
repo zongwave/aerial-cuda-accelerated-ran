@@ -874,5 +874,23 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   `opt/scripts/clocklog31.sh`（15s 一采的 SM 时钟流水 → `runs31/clocks/gpuN.csv`，只读查询、单实例 flock）+
   `opt/scripts/clock_window_1223.py`（把某一轮的起跑~收摊窗口对到时钟流水上，算那一轮**实测跑在什么频率**）。
   ⚠ `gpu_watch.txt` **只有 `pid, GPU-uuid, 显存MiB`，不含频率**，别拿它自证锁频。
-  12-23 用它俩钉死了口径：`zE50lk_r2`/`zE50lk_r3` **min=avg=max=1980MHz、0/112 与 0/113 采样下沉**，
-  而 boost 臂 `zE_r9` 2520 平、`cloneRepo_k49_r1` avg 2510 / min 1455 ⇒ **时钟比按 2520/1980 = 1.2727 算**。
+  12-23 用它俩钉死了口径：锁频臂 `zE50lk_r2`/`zE50lk_r3` **min=avg=max=1980MHz、0/113 与 0/114 采样下沉**，
+  boost 臂同一份流水上 `zE_r9`/`zE_r10`/`cloneRepo_k50b_r1` 都是 **avg 2520、仅 1/107~1/110 采样下沉**
+  ⇒ **时钟比按 2520/1980 = 1.2727 算**（这条比值是"劣化 100% 来自频率"结论的分母，两臂现在都是**测量值**）。
+  ⚠ 同一份 csv 只有今天 04:00 之后的区间，`cloneRepo_k49_r1` 那种跑在昨天窗口里的轮
+  今天**无从复测**（旧文档里 `avg 2510 / min 1455` 出自当天的实时读数，不是这份流水）——
+  别把"这轮没被复测"说成"这轮口径有问题"。
+* **自述 ≠ 实测：核账工具**（12-23 补）。`score_run.py` 的 `clock=` 标签读的是档案**自述**
+  （锁频壳写的 `CLOCK_LOCK_NOTE.txt`，或 run.log 的 `[gpu-config] apply=…`），而"同一指纹凑 N 轮"
+  这条硬门的实质是**同一物理条件凑 N 轮**——自述一致而实测被还原/被降频时，评分器照样会并组。
+  ⇒ `opt/scripts/clock_audit_1223.py`：拿 `clocklog31.sh` 的实测流水逐枚核
+  （自述 `lgcN` 要求实测均值贴在 N，容差默认 1%；自述 `boost` 要求实测均值 ≥ 峰值 97%），
+  判定分 `OK / MISMATCH / NOCOVER / UNKNOWN`：
+  - `MISMATCH` 计失败（退出码 1）；`NOCOVER` 默认**不**计失败（时钟流水 12-23 才起，
+    更早的 33 枚档案没有实测列属于**缺仪器**，不是档案造假；要按硬门算就加 `--require-cover`）；
+  - `UNKNOWN` = 档案压根没自述口径 ⇒ 只报实测值，**不参与同臂主张**。
+  自检 `opt/scripts/selftest_clock_audit.py` 8/8（合成时钟流水 + 合成档案，**非 GPU 实测**）；
+  其中 `t_boost_dropped` 专门钉"自述 boost、实测落在 1980 段"这个最坏方向。
+  `clock_window_1223.py` 的窗口来源顺序同步修正：`CLOCK_LOCK_NOTE.txt` →
+  `repo_provenance.txt` → `.stamp` mtime → 目录最旧 mtime（拷过的档案 mtime 全变拷贝时刻，
+  会落回 `NOCOVER`，宁可承认取不到也不拿假窗口去量时钟）。
