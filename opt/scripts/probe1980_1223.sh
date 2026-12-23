@@ -17,7 +17,8 @@ GPU_ID=${GPU_ID:-4}
 YAML=$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml
 PW=$(cat $HOME/.sudo_pw)
 LOCKF=/tmp/gpu${GPU_ID}.flock
-LO=${LO:-32}; HI=${HI:-40}; MAXPROBE=${MAXPROBE:-3}
+LO=${LO:-32}; HI=${HI:-40}; MAXPROBE=${MAXPROBE:-4}
+FLOOR=${FLOOR:-22}   # 旧 Era 在 1980 实测过 22 档 ⇒ 低于它说明整条外推全错，别再往下探
 LOG=$P/runs31/probe1980_1223.log
 nv() { printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi "$@" >/dev/null 2>&1; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
@@ -92,7 +93,20 @@ for n in $(seq 1 "$MAXPROBE"); do
     continue                              # NA 是档案不合格，不是性能结论 ⇒ 不更新上下界
   fi
   NA_RETRY=0
-  if [ "$ST" = "PASS" ]; then lo_pass=$K; LO_B=$((K + 1)); else hi_fail=$K; HI_B=$((K - 1)); fi
+  if [ "$ST" = "PASS" ]; then
+    lo_pass=$K; LO_B=$((K + 1))
+  else
+    hi_fail=$K; HI_B=$((K - 1))
+    # **锚点规则**：LO=32 只是外推下界，不是实测。若真值低于它，纯二分会把三枚全烧在
+    # "全都 FAIL"上，一个实测 PASS 锚点都拿不到（离线用例"真值31"正是这个结局）。
+    # 所以在拿到第一个 PASS 之前，每 FAIL 一次把下界**往外扩** ANCHOR_STEP 档，
+    # 直到落出一个实测可过的点为止；下界不低于 FLOOR（旧 Era 在 1980 实测过 22 档，低于它说明模型全错）。
+    if [ -z "$lo_pass" ] && [ "${ANCHOR_STEP:-6}" -gt 0 ]; then
+      NEW_LO=$(( LO - ${ANCHOR_STEP:-6} ))
+      [ "$NEW_LO" -ge "${FLOOR:-22}" ] && LO=$NEW_LO && [ "$LO_B" -gt "$LO" ] && LO_B=$LO
+      echo "  （锚点规则：尚无任何实测 PASS ⇒ 下界扩到 $LO，避免三枚全落在不可过的区间里）"
+    fi
+  fi
 done
 nv -i "$GPU_ID" -rgc; sleep 2
 echo "==== 二分结束 $(date -u '+%F %T') 实测最高通过 K=${lo_pass:-无} 最低失败 K=${hi_fail:-无} 剩余候选 [$LO_B,$HI_B] ===="
