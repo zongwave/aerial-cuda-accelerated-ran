@@ -570,6 +570,46 @@ K=50 的实测（`zE50lk_r3/r5/r6/r9`，`lgc1980`，门 D 全过）与"要省多
 → 再 `slot7`（稳态自有开销，看它自己的 kernel 序列）→ 最后才是帧0 的 `slot4`（窗口开头效应，
 可能需要改的是预热段与测量段之间的衔接，而不是任何 kernel）。
 
+### 5.5.9 时间轴核算：暴露位次对得上"`PUSCH1` 落在 DL 段中段"，但**实测比名义几何晚约一个槽**（12-23，全部取自源码/配置，无实测外推）
+
+先把两个常数钉死（都不来自记忆）：
+* `testBenches/cubb_gpu_test_bench/testbench_common.hpp:61` → `constexpr int mu = 1;`（硬编码 numerology）
+  ⇒ `time_slot_duration = 1000/(1<<mu) = **500µs**`（与 `cuphy_testWrkr.cpp:3191` 注释"slot 1 boundary at 500 us"一致；
+  ⚠ 命令行上的 `-u 5` 是 **uldl 模式**（`case 'u' → uldl`），**不是** numerology，别看错）。
+* 帧相位来自 CMCC 配置自身 `cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml:75` 的 `start_delay:`
+  `PDSCH=120 / PRACH=694 / PUSCH1=1796 / PUSCH2=0 / UL_ANCHOR=PUSCH`（§4.5 已冻结，不许为凑数改）。
+
+按 `slot n 的 PDSCH 处理窗 = [120+500n, 120+500n+~337]µs`（337 = `zE39lk_p2` 的 `PDSCH` 中位）与
+`PUSCH1 实际占用 = [1796, 1796+1052] = [1796, 2848]µs`（1052 = 同轮 `PUSCH1` 中位）列表：
+
+| DL 槽 | 名义处理窗（µs） | 与名义 `PUSCH1` 窗的重叠 | §5.5.8 实测暴露斜率 |
+|---|---|---|---|
+| slot3 | [1620, 1957] | 161µs | +0.006（不传导） |
+| slot4 | [2120, 2457] | **337µs（全盖）** | +0.003（不传导） |
+| slot5 | [2620, 2957] | 228µs | **+0.120 r=0.95** |
+| slot6 | [3120, 3457] | **0** | **+0.182 r=0.98** |
+| slot7 | [3620, 3957] | 0 | +0.002（不传导） |
+
+**结论一半对一半不对，两边都要记**：
+* 对的部分：`PUSCH1` 的窗口确实落在 DL 段**中段**（不是"UL 刚结束那一槽"），
+  所以"被上行拖"的位次出现在 DL 段中部而不是 `slot2` —— 与 §5.5.7 第 4 条互相印证。
+* **不对的部分**：名义几何说该是 `slot4/slot5` 暴露，实测却是 `slot5/slot6`，且 `slot4` 完全不传导。
+  ⇒ 上行的**真实 GPU 占用窗比 `start_delay` 名义值晚约一个槽**（≈+500~800µs）。
+  最可能是排队延迟（`start_delay` 是"入队锚点"不是"上卡时刻"：`cubb_gpu_test_bench.cpp:3891` 那一圈
+  是先 `gpu_us_delay(delayUs)` 再 `startEvent.record()`，所有信道都排在同一个 `startEvent` 后面），
+  也可能是 `PUSCH2` 的内部错位（`testbench_common.hpp:600` 一类默认值形如 `2545 + 5*T`，本来就带槽偏移）。
+  **这条留给 `zP39lk_n1` 的 nsys 轨迹判定**：要测的量是"上行 kernel 的实际活动区间 ∩ 每根 DL 槽的窗口"，
+  不要再用名义 `start_delay` 推导上行的物理位置。
+
+### 5.5.9b 顺手抓到一个会坑人的文档陷阱：CMCC yaml 的 `tdd_pattern` **不是**跑分实读的图案
+
+`pp54_*.yaml:94` 写 `tdd_pattern: dddsuudddd`，而 bench 实读的是 `vectors-K.yaml` 的 `slots:` 列表，
+实测（`opt/scripts/vectors_slot_map_1223.py`）摊开是：
+**每帧 `slot0=PUSCH+PRACH、slot1=PUSCH、slot2..8=PDSCH(7 根)、slot9=空`**（40 槽 = 4 帧），
+且 7 根 DL 槽全部加载同一枚 `PEAK54_REF_DL_PDSCH_gNB_CUPHY_s0p0.h5`、每槽 39 条（= 该档小区数，自证档位）。
+⇒ 位次/槽号**只能按 vectors 算**；拿 `tdd_pattern` 去数槽号会把 §5.5.7/§5.5.8 的定位整体指错一位。
+（这里只是**记录跑分实际执行了什么**，没有改任何测试配置。）
+
 ### 5.6 流优先级：**只有「UL ≥ DL」这个方向封线**；反向（DL 仍严格高一档 + 把 UL 抬到其余流量之上）是白拿的钱（12-22，§7.25）
 
 ⚠ 本节取代 §5 首行原来那句「**流优先级（跷跷板证伪）**」—— 那句**过宽**，把一条还没花的钱提前写死了。
