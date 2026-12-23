@@ -295,6 +295,73 @@ def main():
         rc, out = run([a1, a4], need=2)
         cases.append(("aff=未记 与 aff=numa4/4 不同组", rc == 1, out))
 
+        # 7) 硬门 D：**实测时钟**与自述口径必须一致（12-23 用它抓到 zE50lk_r8
+        #     自述 lgc1980、时钟流水实测均值 2385MHz ⇒ 那枚其实是 boost 口径的轮）
+        def wcsv(name, samples):
+            pth = os.path.join(root, name)
+            with io.open(pth, "w", encoding="utf-8") as f:
+                f.write("ts_utc,gpu,sm_clock_MHz,mem_clock_MHz,util_pct,power_W,temp_C,persistence\n")
+                for ts, clk in samples:
+                    f.write("%s,4,%d,6301,99,240.0,60,1\n" % (ts, clk))
+            return pth
+
+        W0, W1 = "2026-12-23 09:00:00", "2026-12-23 09:37:00"
+        CN = ("== 这一轮的频率口径与前 20 轮不同\n"
+              "freq_source=/x/cmcc_k50.yaml 的 freq 字段 = 1980 MHz\n"
+              "started_utc=%s\nended_utc=%s\n" % (W0, W1))
+        c_ok = make_run(root, "clk_ok", clock_note=CN)
+        csv_ok = wcsv("clk_ok.csv", [("2026-12-23 09:05:00", 1980),
+                                     ("2026-12-23 09:20:00", 1980),
+                                     ("2026-12-23 09:35:00", 1980)])
+        rc, out = run([c_ok], extra=["--clocks-csv", csv_ok])
+        cases.append(("硬门 D：自述 lgc1980 + 实测 1980 ⇒ PASS 且登记实测",
+                      rc == 0 and "硬门 D 已启用" in out and "时钟实测对得上自述" in out, out))
+        c_bad = make_run(root, "clk_bad", clock_note=CN)
+        csv_bad = wcsv("clk_bad.csv", [("2026-12-23 09:05:00", 2385),
+                                       ("2026-12-23 09:20:00", 2520),
+                                       ("2026-12-23 09:35:00", 2385)])
+        rc, out = run([c_bad], extra=["--clocks-csv", csv_bad])
+        cases.append(("硬门 D：自述 lgc1980 实测 2430 ⇒ FAIL（不许记 NA 掩掉）",
+                      rc == 1 and " FAIL " in out and "时钟自述与实测不符" in out
+                      and "不计入交付" not in out, out))
+        c_nc = make_run(root, "clk_nocover", clock_note=CN)
+        csv_nc = wcsv("clk_nc.csv", [("2026-12-23 05:00:00", 1980),
+                                     ("2026-12-23 05:01:00", 1980),
+                                     ("2026-12-23 05:02:00", 1980)])
+        rc, out = run([c_nc], extra=["--clocks-csv", csv_nc])
+        cases.append(("硬门 D：流水没覆盖只 NOTE（老档案没有实测列 ≠ 造假）",
+                      rc == 0 and "时钟流水未覆盖" in out, out))
+        rc, out = run([c_nc], extra=["--clocks-csv", csv_nc, "--require-clock-audit"])
+        cases.append(("硬门 D：--require-clock-audit 把未覆盖升成 NA",
+                      rc == 1 and "不计入交付" in out, out))
+        # boost 口径允许 DVFS 下沉 ⇒ 只能 NOTE。写死成硬门会把共享机上正常的轮全杀，
+        # 那是"把判据改紧到另一种错"。窗口走仓库壳那条路（repo_provenance.txt 的 started_utc）。
+        c_b = make_run(root, "clk_boost_dip", run_log=BOOST)
+        io.open(os.path.join(c_b, "repo_provenance.txt"), "w", encoding="utf-8").write(
+            "started_utc=%s\n" % W0)
+        csv_b = wcsv("clk_boost.csv", [("2026-12-23 09:05:00", 2385),
+                                       ("2026-12-23 09:20:00", 2520),
+                                       ("2026-12-23 09:35:00", 2385)])
+        rc, out = run([c_b], extra=["--clocks-csv", csv_b])
+        cases.append(("硬门 D：boost 口径实测下沉 ⇒ 只 NOTE 不判死",
+                      rc == 0 and "只提醒不判死" in out, out))
+        # 同一条流水覆盖两枚、但两枚各自窗口里的实测不同 ⇒ 一枚真锁频 PASS，一枚串口径 FAIL，
+        # --need 2 就凑不齐（这才是"分组 + 硬门 D"合起来咬人的样子）
+        CN2 = ("== 这一轮的频率口径与前 20 轮不同\n"
+               "freq_source=/x/cmcc_k50.yaml 的 freq 字段 = 1980 MHz\n"
+               "started_utc=2026-12-23 08:00:00\nended_utc=2026-12-23 08:37:00\n")
+        c_mixed = make_run(root, "clk_mixed", clock_note=CN2)
+        csv_two = wcsv("clk_two.csv", [("2026-12-23 08:05:00", 2385),
+                                       ("2026-12-23 08:20:00", 2385),
+                                       ("2026-12-23 08:35:00", 2385),
+                                       ("2026-12-23 09:05:00", 1980),
+                                       ("2026-12-23 09:20:00", 1980),
+                                       ("2026-12-23 09:35:00", 1980)])
+        rc, out = run([c_ok, c_mixed], need=2, extra=["--clocks-csv", csv_two])
+        cases.append(("硬门 D：串口径的轮不许和真锁频轮凑同臂轮数",
+                      rc == 1 and " PASS " in out and "时钟自述与实测不符" in out
+                      and "PASS 1/2" in out, out))
+
         # 6) 真超预算 ⇒ FAIL（不是 NA）
         d = make_run(root, "late", margin=-40.0)
         rc, out = run([d])
