@@ -239,6 +239,9 @@ def main():
                 key = k[3][:60]
                 per[key][pos].append((k[0], k[1], k[0] - w0_of(idx)))
     print("\n--- DL kernel 中『最贵位次比最便宜位次慢得多』的排名（med 时长 us；n=每位次样本数）---")
+    print("    ratio 一列是**判 DVFS 的钥匙**：若所有 kernel 的 ratio 都挤在同一个数附近（比如齐刷刷 1.05）")
+    print("    ⇒ 是**帧内功率下沉掉频**（每个 kernel 按比例变慢，刀不在排程）；若只有个别 kernel ratio 高、")
+    print("    其余 ~1.00 ⇒ 是**那个 kernel 被抢占/争 SM**（刀在排程或该 kernel 本身）。")
     d = []
     for key, m in per.items():
         if len(m) < 2 or worst not in m or best not in m:
@@ -247,9 +250,16 @@ def main():
         ab = st.median([x[1] - x[0] for x in m[best]]) / 1e3
         d.append((aw - ab, aw, ab, key, len(m[worst]), len(m[best])))
     d.sort(reverse=True)
-    print("%8s %8s %8s %6s %6s  %s" % ("差值", "最贵位次", "最便宜", "n_w", "n_b", "kernel"))
+    print("%8s %8s %8s %6s %6s %6s  %s" % ("差值", "最贵位次", "最便宜", "ratio", "n_w", "n_b", "kernel"))
     for dd, aw, ab, key, nw, nb in d[:a.top]:
-        print("%8.1f %8.1f %8.1f %6d %6d  %s" % (dd, aw, ab, nw, nb, key))
+        print("%8.1f %8.1f %8.1f %6.3f %6d %6d  %s" % (dd, aw, ab, (aw / ab) if ab else 0, nw, nb, key))
+    biggest = max([abs(dd) for dd, aw, ab, key, nw, nb in d[:a.top]] or [0])
+    if biggest < 5.0:
+        print("  ⇒ 位次差最大只有 %.1fus（<5us，在噪声内）⇒ **别解读 ratio**，这张表此刻没有信号" % biggest)
+    rat = [aw / ab for dd, aw, ab, key, nw, nb in d[:a.top] if ab > 3.0]
+    if len(rat) >= 3 and biggest >= 5.0:
+        print("  ⇒ 前 %d 名 ratio：min %.3f / med %.3f / max %.3f（**离散度小=掉频，个别突出=抢占**）"
+              % (len(rat), min(rat), st.median(rat), max(rat)))
 
     print("\n--- 谁压住了最贵位次：与外来链的重叠（us，med）---")
     fr_overlap = defaultdict(lambda: defaultdict(float))
