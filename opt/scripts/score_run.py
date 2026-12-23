@@ -81,6 +81,12 @@ EXPECT_N = {"PDSCH": 28, "PUSCH1": 4, "PUSCH2": 4, "PRACH": 4}
 GUARD_RE = re.compile(r"gpu_guard\b[^\n]*?on_target=(\d+)\s+other=\[([^\]]*)\]")
 BENCH_RE = re.compile(r"\bbench=([0-9a-f]{6,32})")
 GPU_PAREN_RE = re.compile(r"^rc=\S*\s.*?\bgpu=\d+\((GPU-[0-9a-fA-F-]{8,})\)", re.M)
+# 频率口径（12-23 加）：CMCC 的 yaml 自己写着 `freq: 1980`，上游 measure.py 进门就该
+# `sudo nvidia-smi -lgc 1980`；我们交付那批走的是 fork 加的 `--no_gpu_config`（档案里明写
+# `apply=False … --freq NOT applied`，实测 SM 起 2475 收摊能掉到 1530）。两种口径的数
+# **不可互相引用** ⇒ 频率必须是指纹的一维，否则锁频轮会去和不锁频轮凑 --need。
+GPU_CONF_RE = re.compile(r"\[gpu-config\] apply=(\w+)\s+requested_freq=(\d+)MHz")
+CLOCKS_OBS_RE = re.compile(r"clocks_sm:\s*before=(\d+)MHz\s+after=(\d+)MHz")
 SO_LINE_RE = re.compile(r"^([0-9a-f]{8,32})\s+(\S+/lib[^/]*\.so)\s*$")
 CFG_MD5_RE = re.compile(r"^cfg_md5=([0-9a-f]{32})\s+(\S+)")
 REFCHECK_RE = re.compile(r"enable_ref_check is enabled|mode=golden|--enable_ref_check")
@@ -275,6 +281,28 @@ def so_fingerprints(rundir):
     return sos, conflicts
 
 
+def clock_identity(rundir):
+    """这一轮的**频率口径**。优先看壳外锁频留下的 `CLOCK_LOCK_NOTE.txt`（run31.sh 固定传
+    `--no_gpu_config`，所以 measure.py 那行会写 `apply=False`，而卡其实被人从外面 `-lgc` 锁住了
+    ⇒ 只读 run.log 会把锁频轮误判成 boost）；其次看 measure.py 自证的 `[gpu-config] apply=…`。
+    返回 `(口径, 来源)`；两处都读不到 ⇒ `("未记", None)`（不猜：没证据就标未记）。"""
+    note = os.path.join(rundir, "CLOCK_LOCK_NOTE.txt")
+    if os.path.isfile(note):
+        body = open(note, errors="replace").read()
+        m = re.search(r"freq_source=.*?(\d{3,4})\s*MHz", body, re.S)
+        if not m:
+            # 频率没写进 note ⇒ 只能承认"锁过但不知道锁到几"，标 lgc? 单独一组
+            # （绝不能退回去读 gpu-config：那行会说 apply=False，把锁频轮误判成 boost）
+            return "lgc?", "CLOCK_LOCK_NOTE.txt"
+        return "lgc%s" % m.group(1), "CLOCK_LOCK_NOTE.txt"
+    m = GPU_CONF_RE.search(read_all(rundir, ("run.log", "shell.out", "summary.txt")))
+    if not m:
+        return "未记", None
+    if m.group(1).lower() in ("true", "1", "yes"):
+        return "lgc%s" % m.group(2), "run.log:gpu-config"
+    return "boost", "run.log:gpu-config"
+
+
 def identity(rundir, tag):
     """这一轮的指纹：`.so` 集合 / bench / K / 卡 uuid / 配置 / 跑分壳。
 
@@ -289,6 +317,7 @@ def identity(rundir, tag):
     mg = GUARD_RE.search(txt)
     cfg, cfgsrc, cfgeff = cfg_identity(rundir, mk.group(1) if mk else None)
     harness, hsrc = harness_identity(rundir)
+    clk, clksrc = clock_identity(rundir)
     return {
         "so": "+".join("%s=%s" % (k, sos[k]) for k in sorted(sos)) or None,
         # 分组用 8 位归一键：仓库壳(32 位)与自研壳(8 位)记的是同一颗库时必须分进同一组，
@@ -300,6 +329,7 @@ def identity(rundir, tag):
         "gpu": gpu_id(txt, mg),
         "cfg": cfg, "cfgsrc": cfgsrc, "cfgeff": cfgeff,
         "harness": harness, "harness_src": hsrc,
+        "clock": clk, "clock_src": clksrc,
     }
 
 
@@ -343,6 +373,16 @@ def score(tag, rj, rundir, min_margin, allow):
         return tag, "NA", "没有 sweep 结果键（bench 空跑也返回 rc=0 ⇒ 别按 PASS 记账）", {}
 
     merged, notes = {}, []
+    # 频率口径的**实测**旁证（只提醒，不设门）：不锁频时 SM 会随功率下沉，一轮之内跨度可达 ~900MHz，
+    # 这足以解释"同一份 workload 的 7 根 DL 槽为什么位次不同"——所以它必须出现在逐轮输出里，
+    # 但拿它当门会把共享机上正常的轮全杀了，那是放宽判据的反面（过紧也是错）。
+    clk, _ = clock_identity(rundir)
+    mc = CLOCKS_OBS_RE.search(read_all(rundir, ("summary.txt", "shell.out", "run.log")))
+    if mc and clk == "boost":
+        b0, b1 = int(mc.group(1)), int(mc.group(2))
+        if b0 - b1 >= 300:
+            notes.append("不锁频口径：SM 从 %dMHz 掉到 %dMHz（-%dMHz）⇒ 逐 slot 数里含功率下沉，别当纯 kernel 差读"
+                         % (b0, b1, b0 - b1))
     for k in keys:
         for ch, val in j[k].items():
             if isinstance(val, list):
@@ -420,13 +460,14 @@ def score(tag, rj, rundir, min_margin, allow):
     line += " | 守卫 " + gwhy
     if not gok and "missing_guard" in allow:
         line += "（已放宽）"
-    idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s]" % (
+    idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s clock=%s]" % (
         ident["so"] or "-", ident["bench"] or "-", ident["K"] or "-",
         (ident["cfg"][:8] + ("@" + ident["cfgsrc"] if ident["cfgsrc"] else "")
          + ("/有效" + ident["cfgeff"][:8] if ident.get("cfgeff") else "/有效未归档"))
         if ident["cfg"] else "未归档",
         ident["gpu"][:20],
-        (ident["harness"] or "未归档") + ("@" + ident["harness_src"] if ident["harness_src"] else ""))
+        (ident["harness"] or "未归档") + ("@" + ident["harness_src"] if ident["harness_src"] else ""),
+        ident.get("clock") or "未记")
     line += " | " + idlabel
 
     if disq:
@@ -491,7 +532,7 @@ def main():
         cfgkey = (("eff:" + ident["cfgeff"][:8]) if ident.get("cfgeff")
                   else (("raw:" + ident["cfg"][:8]) if ident.get("cfg") else None))
         key = (ident.get("so_key"), ident.get("bench"), ident.get("K"), cfgkey,
-               ident.get("gpu"), ident.get("harness"))
+               ident.get("gpu"), ident.get("harness"), ident.get("clock"))
         groups.setdefault(key, []).append(tag)
     if not groups:
         print("   没有一轮过硬门 ⇒ 谈不上轮数", file=sys.stderr)
@@ -500,10 +541,11 @@ def main():
     best_key, best_tags = ranked[0]
     print("   按指纹分组（这才是 --need 的口径）：")
     for key, tags in ranked:
-        so, bench, kk, cfg, gpu, harness = key
-        print("     so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s ⇒ PASS %d/%d：%s"
+        so, bench, kk, cfg, gpu, harness, clock = key
+        print("     so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s clock=%s ⇒ PASS %d/%d：%s"
               % (so or "-", bench or "-", kk or "-", cfg or "未归档",
-                 (gpu or "-")[:24], harness or "未归档", len(tags), a.need, " ".join(tags)))
+                 (gpu or "-")[:24], harness or "未归档", clock or "未记",
+                 len(tags), a.need, " ".join(tags)))
     if len(ranked) > 1:
         print("   ⚠ 这批档案里存在**多个指纹**（上面 %d 组）⇒ 混臂/混配置的轮不许合并计数；"
               "跨壳确认本来就 harness 不同 ⇒ 分成两组是目的本身，此时要比的是两组的 "
