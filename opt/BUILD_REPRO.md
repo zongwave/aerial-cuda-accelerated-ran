@@ -183,6 +183,27 @@ doca/dpdk 的 `.pc` 不在（CMake 会**静默**落到 `$PREFIX/doca-stub`，报
   目录不存在直接 `FATAL_ERROR`；同一台机器上解析结果相同 ⇒ 产物逐字节不变（见下面实测行）。
 * 想比对可显式 `PROJECT_INCLUDE=$HOME/acar-prefix/cmake/inject.cmake` 指回历史原件。
 
+## E 臂那 6 轮的 `measure.py` 到底是哪一份（12-23 06:2x UTC 钉死）
+
+复核"第三方照仓库能不能复现"时扒出来的：**自研壳 `run31.sh` 的 cwd**（跑分 Python 就从这儿读）
+`.31:~/wzong/workspace/airan/acar` 当时停在 commit **`d53300d`**，外加**三处未提交的手工编辑**
+（内容见 `opt/patches/Earm-harness-d53300d-local.patch`）。⇒ 已归档那 6 枚 K=50 余量的
+**测量驱动不是仓库 tip 那份**，而轮目录里的 `harness_provenance.txt` 只钉了壳脚本自己的 md5，
+**说不清这件事**——这才是"开发者自己能解释结果"的最后一个藏身处。
+
+好消息：这两类改动后来都**收进了分支**——`6c5adf6`（MPS 分支补 `CUDA_VISIBLE_DEVICES`，
+缺它 bench 会静默跑到物理 GPU#0）、`57b68dd`（`--no_gpu_config`：没有 root 的机器不锁频也能跑）。
+⇒ **复现口径没有缺口**，缺的只是可核对的身份。
+
+已做（都可回退）：
+* 手工编辑原样存档进仓库：`opt/patches/Earm-harness-d53300d-local.patch`
+  （要复刻当时那台：`git checkout d53300d && git apply` 它）；
+* `.31` 那棵树 **stash 掉手工编辑 + 快进到 `a9341d1`** ⇒ 与仓库自带壳那条路径**逐字节同**
+  （`measure.py=a79bec98`、`measure/cli.py=e3a7caef`）；
+* `run31.sh` 相应改为传 `--no_gpu_config` 并把 **harness 树的 git_head / 是否脏 / `measure.py` md5**
+  一并写进 `harness_provenance.txt` ⇒ 之后每一轮都能自己回答"你当时跑的到底是哪一份代码"。
+  ⚠ 壳身份因此换代：之后的 E 臂轮次**不许**与 12-22 那 6 枚（`md5:10c6e315`）凑同一组 `--need`。
+
 ## 一条命令的复现路径
 
 > 入口提示：分支根 `README.md` 顶部的横幅就是下面这几条的摘录（GitHub 切到本分支时落地页只显示
