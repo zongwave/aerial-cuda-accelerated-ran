@@ -88,6 +88,31 @@ def main():
             "cfg_md5=%s /abs/cmcc/pp54.yaml mtime=2026-12-22T00:33:46Z 回溯归档\n" % ("0" * 32))
         rc, out = run([d2])
         cases.append(("回溯 provenance 可当配置指纹", rc == 0 and "回溯" in out, out))
+        # 4b) 仓库自带壳的档案：summary.txt 里没有 .so 行，md5 在 provenance.txt
+        #     （12-23 实测 K=50 golden 那轮就是这个形状；不认 provenance 会被自家硬门误杀成"缺 so"）
+        d3 = make_run(root, "reposhell", guard=None, summary_extra=GOOD_GUARD)
+        io.open(os.path.join(d3, "provenance.txt"), "w", encoding="utf-8").write(
+            GOOD_SO.replace("639ca66a ", "639ca66aebf24881471e54f963adeb96 ")
+                    .replace("e5db91ea ", "e5db91eab85ac1d8b2eba0466a3213e4 "))
+        rc, out = run([d3])
+        cases.append(("仓库壳：so 指纹在 provenance.txt 也算数",
+                      rc == 0 and "指纹不全" not in out and "libcuphy_ldpc.so=e5db91ea" in out, out))
+        # 4c) 同一颗 .so 两处记的不一样 ⇒ 以 so_attr（跑分壳现场算的）为准，不许挑好看的
+        d4 = make_run(root, "conflict")
+        io.open(os.path.join(d4, "provenance.txt"), "w", encoding="utf-8").write(
+            "ffffffffffffffffffffffffffffffff /abs/libs/A/libcuphy_ldpc.so\n")
+        rc, out = run([d4])
+        cases.append(("so 指纹冲突时以 so_attr 为准",
+                      rc == 0 and "libcuphy_ldpc.so=e5db91ea" in out and "ffffffff" not in out, out))
+        # 4d) 仓库壳的 uuid 写在 `gpu=4(GPU-…)` 里，不在 gpu_guard 行 ⇒ 也要认得出来
+        #     （否则硬门 C 的"同一张卡"这一维退化成常量，分组等于少一维）
+        d5 = make_run(root, "nouuid", guard=None,
+                      summary_extra="gpu_guard on_target=12 other=[]\n"
+                                    "rc=0 mode=cap K=50 gpu=4(GPU-ccccdddd-11112222) numa=4 bench=82f41c66\n")
+        io.open(os.path.join(d5, "provenance.txt"), "w", encoding="utf-8").write(GOOD_SO)
+        rc, out = run([d5])
+        cases.append(("仓库壳的 uuid 从 gpu=4(GPU-…) 取",
+                      rc == 0 and "GPU-ccccdddd-11112222" in out and "未记uuid" not in out, out))
         x = make_run(root, "armX")
         y = make_run(root, "armY")
         io.open(os.path.join(y, "so_attr"), "w", encoding="utf-8").write(
