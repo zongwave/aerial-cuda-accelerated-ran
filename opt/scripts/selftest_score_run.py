@@ -23,7 +23,8 @@ GOOD_HARNESS = ("harness_md5=10c6e315a4abef148e68116a46b1b26f /abs/tools/run31.s
 
 
 def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra="",
-             with_summary=True, cfg=True, ref=False, margin=0.0, harness=GOOD_HARNESS):
+             with_summary=True, cfg=True, ref=False, margin=0.0, harness=GOOD_HARNESS,
+             run_log=None, clock_note=None):
     """造一份**本来完全合格**的轮目录，然后按需把某一处改坏。"""
     d = os.path.join(root, tag)
     os.makedirs(d)
@@ -43,6 +44,10 @@ def make_run(root, tag, n_pdsch=28, guard=GOOD_GUARD, so=GOOD_SO, summary_extra=
         io.open(os.path.join(d, "cmcc_k50.yaml"), "w", encoding="utf-8").write("frozen: true\n")
     if harness is not None:
         io.open(os.path.join(d, "harness_provenance.txt"), "w", encoding="utf-8").write(harness)
+    if run_log is not None:
+        io.open(os.path.join(d, "run.log"), "w", encoding="utf-8").write(run_log)
+    if clock_note is not None:
+        io.open(os.path.join(d, "CLOCK_LOCK_NOTE.txt"), "w", encoding="utf-8").write(clock_note)
     return d
 
 
@@ -50,6 +55,11 @@ def run(paths, need=1, extra=()):
     r = subprocess.run([sys.executable, SCORER, "--need", str(need)] + list(extra) + list(paths),
                        capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
+
+BOOST = ("[gpu-config] apply=False requested_freq=1980MHz clocks_at_start=2475MHz "
+         "power_limit=350.0W  (GPU left untouched; --freq NOT applied)")
+LOCKED = ("[gpu-config] apply=True requested_freq=1980MHz clocks_at_start=2475MHz power_limit=350.0W")
+NOTE = ("== 这一轮的频率口径与前 20 轮不同\nfreq_source=/x/cmcc_k50.yaml 的 freq 字段 = 1980 MHz\n")
 
 
 def main():
@@ -230,6 +240,30 @@ def main():
         d = make_run(root, "gold", ref=True, summary_extra="WARNING: --enable_ref_check is enabled.")
         rc, out = run([d])
         cases.append(("golden/ref_check 轮不证容量", rc == 1 and "只证位级" in out, out))
+
+        # 5d) **频率口径**必须分臂（12-23 用户批准"可按 CMCC 配置锁频"之后新增）
+        l1 = make_run(root, "lockext", run_log=BOOST, clock_note=NOTE)      # 壳外 -lgc，measure 自己没动手
+        l2 = make_run(root, "lockown", run_log=LOCKED)                      # measure 自己 apply=True
+        rc, out = run([l1, l2], need=2)
+        cases.append(("壳外锁频与 measure 自锁算同一口径（都=lgc1980）", rc == 0 and "多组" not in out, out))
+        l3 = make_run(root, "boost1", run_log=BOOST)
+        rc, out = run([l3, l1], need=2)
+        cases.append(("锁频轮不许与不锁频轮凑同臂轮数", rc == 1 and "多个指纹" in out, out))
+        l4 = make_run(root, "n clockev")
+        rc, out = run([l4])
+        cases.append(("没有频率证据的轮标 clock=未记（不因此杀档）",
+                      rc == 0 and "clock=未记" in out, out))
+        rc, out = run([l3, l4], need=2)
+        cases.append(("clock=boost 与 clock=未记 不同组（宁可拆开也不糊）", rc == 1, out))
+        # note 里没写频率：只能承认"锁过但不知道锁到几" ⇒ lgc? 单独一组，
+        # 且必须是字符串（这里曾把 return 写成元组，把 ('lgc?', …) 打进了指纹）
+        l5 = make_run(root, "note_nofreq", run_log=BOOST,
+                      clock_note="== 锁频说明（故意没写频率）\n命令: nvidia-smi -i 4 -lgc\n")
+        rc, out = run([l5])
+        cases.append(("note 没写频率 ⇒ clock=lgc?（不猜数、也不误判成 boost）",
+                      rc == 0 and "clock=lgc?" in out and "('lgc" not in out, out))
+        rc, out = run([l1, l5], need=2)
+        cases.append(("clock=lgc? 与 clock=lgc1980 不同组", rc == 1, out))
 
         # 6) 真超预算 ⇒ FAIL（不是 NA）
         d = make_run(root, "late", margin=-40.0)
