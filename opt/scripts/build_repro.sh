@@ -129,7 +129,10 @@ if [ -x "$CUDA/bin/cuobjdump" ]; then
     echo "NOTE(c): 普查没跑成（不影响交付判据，但要单独查）：$(echo "$out" | tail -n 1)"
   fi
   if [ -n "${DELIVERED_LDPC:-}" ] && [ -f "$DELIVERED_LDPC" ]; then
-    echo "    对交付普查：$DELIVERED_LDPC（期望 kernels_total=361 differing=1，唯一差异 = sp4 DL CB-CRC 1120→1472）"
+    echo "    对交付普查：$DELIVERED_LDPC（期望 kernels_total=361，differing=7 且下面 7 行全落在已归因名单内）"
+    echo "      名单：1 颗有意差 = sp4 downlinkPdschCodeBlocks 1120→1472（交付那颗没带上）；"
+    echo "            6 颗 = 两颗 allreg TU 在交付侧由 ptxas 12.6 编、本仓库缺省 12.8（见 BUILD_REPRO.md 第 8 格）"
+    echo "      ⇒ differing 大于 7 或出现名单外的核名，才是真复现偏差，要停下来查"
     python3 opt/tools/sassmulti.py "$DELIVERED_LDPC" "$LIB_LDPC" | tail -n 8 || \
       echo "NOTE(c): 与交付对拍失败（toolchain 或路径问题），这门只作提示"
   else
