@@ -11,8 +11,10 @@
 #  1) `--clock-control none`：ncu 默认会自己锁频，那样测出来的"计算/带宽占比"就不是
 #     交付口径的时钟了。本脚本自己按 CMCC yaml 的 freq 锁 1980，再让 ncu 别碰。
 #  2) 必须走 flock（独立进程非阻塞探测），否则和容量轮并跑 ⇒ 两边全废（12-23 08:43 血案）。
-#  3) `--launch-count` 压到很小 + `-w 4`：ncu 的 kernel replay 会把每次 launch 重放很多遍，
-#     按 56 次真实 launch 全采会吃掉整个板窗。
+#  3) `--launch-count 2 --kill 1`：ncu 的 kernel replay 会把每次 launch 重放很多遍，
+#     按真实 launch 全采会吃掉整个板窗；采够 2 次直接掐掉 target。
+#     bench 侧 `-w/-u` **保持母本轮（prof_k50_r2）原值 200/5**，不为省时间改小——
+#     改小等于换问题规模，采出来的占比就不能和 62.9% 那份结论对齐。
 set -uo pipefail
 P=$HOME/wzong/workspace/airan
 GPU_ID=${GPU_ID:-4}
@@ -43,12 +45,14 @@ ACAR=$HOME/acar-prefix
 export LD_LIBRARY_PATH=$LIB:$ACAR/usr/lib/aarch64-linux-gnu:$ACAR/usr/lib/aarch64-linux-gnu/hdf5/serial/lib:$ACAR/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib
 export CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16
 COMMON=(--clock-control none --replay-mode kernel --kernel-name "regex:$KNAME"
-        --launch-count "${LC:-2}" --section SpeedOfLight --section MemoryWorkloadAnalysis
+        --launch-count "${LC:-2}" --kill 1 --section SpeedOfLight --section MemoryWorkloadAnalysis
         --section Occupancy --section WarpStateStats -f -o "$OUT/sol")
+# --kill 1：采够 --launch-count 就把 target 掐掉。没有它，ncu 采完之后 bench 还会
+# 按容量轮的节奏跑到底（约 37 分钟白等）；有了它才敢把 bench 侧 -w/-u 保持母本原值。
 cd "$PERM" || exit 9
 echo "== 先试免 sudo =="
 "$NCU" "${COMMON[@]}" "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" \
-  -i "$PERM/vectors-50.yaml" -r 1 -w "${WARM:-4}" -u 1 -d 0 -m 1 -B -K 1 --P --G --b --g \
+  -i "$PERM/vectors-50.yaml" -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g \
   --M 8,42,42 -L --R -n --U --D > "$OUT/ncu_run.log" 2>&1
 RC=$?
 if grep -q "ERR_NVGPUCTRPERM\|permission" "$OUT/ncu_run.log"; then
@@ -56,13 +60,21 @@ if grep -q "ERR_NVGPUCTRPERM\|permission" "$OUT/ncu_run.log"; then
   printf '%s\n' "$PW" | sudo -S -p '' "$NCU" "${COMMON[@]}" env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
     CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16 \
     "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" -i "$PERM/vectors-50.yaml" \
-    -r 1 -w "${WARM:-4}" -u 1 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D \
+    -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D \
     >> "$OUT/ncu_run.log" 2>&1
   RC=$?
 fi
 nv -i "$GPU_ID" -rgc
 echo "== 收摊 rc=$RC；出表 =="
 "$NCU" --import "$OUT/sol.ncu-rep" --page details 2>/dev/null | head -80 || tail -20 "$OUT/ncu_run.log"
+# 再落一份机器可读的 raw CSV：判"计算受限/带宽受限"要看具体计数器
+# （sm__throughput / gpu__compute_memory_throughput / dram__throughput / 达成占用率），
+# 从 details 文本里扒数字容易看串行；raw 页一 kernel 一行，直接 pandas/awk 对齐。
+"$NCU" --import "$OUT/sol.ncu-rep" --csv --page raw > "$OUT/sol_raw.csv" 2> "$OUT/sol_raw.err" \
+  || { echo "raw CSV 导出失败"; tail -5 "$OUT/sol_raw.err"; }
+echo "== 关键计数器（没有则说明本轮没采到，别拿空表下结论）=="
+KEYRE='sm__throughput\.avg\.pct_of_peak_sustained_elapsed|gpu__compute_memory_throughput|dram__throughput\.avg\.pct|sm__warps_active\.avg\.pct_of_peak_sustained_active'
+head -1 "$OUT/sol_raw.csv" 2>/dev/null | tr ',' '\n' | grep -n -E "$KEYRE" | head -20 || true
 echo "DIAGNOSTIC：本轮只用于判 kernel 的受限类型，per-slot 时序不可用，不进 --need 计数" \
   > "$OUT/DIAGNOSTIC_DO_NOT_SCORE.txt"
 exit $RC
