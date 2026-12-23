@@ -112,6 +112,16 @@ def main():
         # 要断的是**这一枚 launch 自己的标签**。
         cases.append(("折算只有 23% ⇒ 不判带宽（该走算力受限）",
                       "⇒ **算力受限**" in out and "⇒ **带宽受限**" not in out and rc == 0, out))
+        # 11) 判下行五核时必须能关掉静态比值：默认那 184MB 是**上行核专属**的，
+        #     套到下行核上就是假比值；`--static-mb 0` 要**不炸**且不出现比值。
+        f = os.path.join(tmp, "nostatic.csv")
+        io.open(f, "w", encoding="utf-8").write(
+            csv_of([row("361.3", "41.0", "52.0", "46.0", "175000000")]))
+        p2 = subprocess.run([sys.executable, TOOL, f, "--static-mb", "0"],
+                            capture_output=True, text=True)
+        o2 = p2.stdout + p2.stderr
+        cases.append(("--static-mb 0 ⇒ 不炸且不报假比值",
+                      p2.returncode == 0 and "实测/静态" not in o2 and "没给" in o2, o2))
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
