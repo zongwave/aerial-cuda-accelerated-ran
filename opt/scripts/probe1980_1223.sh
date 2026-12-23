@@ -21,9 +21,12 @@ LO=${LO:-32}; HI=${HI:-40}; MAXPROBE=${MAXPROBE:-4}
 FLOOR=${FLOOR:-22}   # 旧 Era 在 1980 实测过 22 档 ⇒ 低于它说明整条外推全错，别再往下探
 LOG=$P/runs31/probe1980_1223.log
 nv() { printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi "$@" >/dev/null 2>&1; }
+# 时钟守卫（12-23 抓到 zE50lk_r8 被越权 -rgc 打成 boost 口径）：见 clock_guard_1223.sh 头部说明
+source "$(dirname "${BASH_SOURCE[0]}")/clock_guard_1223.sh" \
+  || { echo "缺 clock_guard_1223.sh ⇒ 不许动时钟（宁停不脏）"; exit 7; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
 lock_free() { flock -n "$LOCKF" -c true; }
-trap '{ nv -i '"$GPU_ID"' -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
+trap '{ nv_clock -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
 wait_lock() { local n=${1:-120} i=0; while ! lock_free; do i=$((i+1)); [ $i -gt $n ] && return 1; sleep 1; done; return 0; }
 
 verdict() {   # $1=run 目录 -> 打印 "<PASS|FAIL|NA> <最差余量us>"
@@ -74,7 +77,7 @@ PY
 }
 
 echo "==== 二分定位 lgc1980 上限：区间 [$LO,$HI]，最多 $MAXPROBE 枚，起步 $(date -u '+%F %T') ===="
-nv -i "$GPU_ID" -rgc; sleep 2
+nv_clock -rgc; sleep 2
 lo_pass=""; hi_fail=""; LO_B=$LO; HI_B=$HI
 for n in $(seq 1 "$MAXPROBE"); do
   [ "$LO_B" -gt "$HI_B" ] && { echo "候选区间 [$LO_B,$HI_B] 已夹完 ⇒ 收工"; break; }
@@ -108,6 +111,6 @@ for n in $(seq 1 "$MAXPROBE"); do
     fi
   fi
 done
-nv -i "$GPU_ID" -rgc; sleep 2
+nv_clock -rgc; sleep 2
 echo "==== 二分结束 $(date -u '+%F %T') 实测最高通过 K=${lo_pass:-无} 最低失败 K=${hi_fail:-无} 剩余候选 [$LO_B,$HI_B] ===="
 echo "     ⇒ 只有 lo_pass 是**实测**上限；hi_fail 只说明上面还有失败点。两者都缺就别对外报数。"

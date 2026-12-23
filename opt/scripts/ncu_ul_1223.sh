@@ -38,9 +38,12 @@ LOCKF=/tmp/gpu${GPU_ID}.flock
 # 两棒的产物必须分开落盘，否则第二棒 -f 覆盖第一棒的 sol.ncu-rep，前一棒的数据就没了。
 OUT=${OUT_DIR:-$P/runs31/ncu_ul_1223}; mkdir -p "$OUT"
 nv() { printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi "$@" >/dev/null 2>&1; }
+# 时钟守卫（12-23 抓到 zE50lk_r8 被越权 -rgc 打成 boost 口径）：见 clock_guard_1223.sh 头部说明
+source "$(dirname "${BASH_SOURCE[0]}")/clock_guard_1223.sh" \
+  || { echo "缺 clock_guard_1223.sh ⇒ 不许动时钟（宁停不脏）"; exit 7; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
 FREQ=$(awk '/^[[:space:]]*freq:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$YAML")
-trap '{ nv -i '"$GPU_ID"' -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
+trap '{ nv_clock -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
 
 flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ 不起跑"; exit 4; }
 [ -x "$NCU" ] || { echo "找不到 ncu"; exit 2; }
@@ -48,7 +51,7 @@ flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ �
 BM=$(md5sum "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" | cut -c1-8)
 [ "$BM" = "82f41c66" ] || { echo "bench 身份 $BM ≠ 82f41c66（容量臂那颗）⇒ 不起跑"; exit 5; }
 
-nv -i "$GPU_ID" -lgc "$FREQ"; sleep 2
+nv_clock -lgc "$FREQ"; sleep 2
 echo "锁频 clocks.sm=$(q)MHz（yaml freq=$FREQ） ncu=$NCU  过滤 kernel~$KNAME"
 # 库路径**照抄 prof_k50_r2/prof_provenance.txt 里那一轮实际用的值**（逐段对齐），不要凭记忆拼：
 # 之前这里引用了一个本脚本里根本没定义的 $BV，在 `set -u` 下会让脚本在 export 那行当场死掉。
@@ -75,7 +78,7 @@ if grep -q "ERR_NVGPUCTRPERM\|permission" "$OUT/ncu_run.log"; then
     >> "$OUT/ncu_run.log" 2>&1
   RC=$?
 fi
-nv -i "$GPU_ID" -rgc
+nv_clock -rgc
 echo "== 收摊 rc=$RC；出表 =="
 "$NCU" --import "$OUT/sol.ncu-rep" --page details 2>/dev/null | head -80 || tail -20 "$OUT/ncu_run.log"
 # 再落一份机器可读的 raw CSV：判"计算受限/带宽受限"要看具体计数器

@@ -1045,7 +1045,9 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   `score_run.py` / `cross_shell_check.py` / `selftest_score_run.py` / `clock_audit_1223.py` /
   `clock_window_1223.py` / `clocklog31.sh` / `kprof_slot_position.py` / `pdsch_slot_position.py` /
   `check_yaml_equiv.py` / `prof_priv_1223.sh` / `probe1980_1223.sh`（`1e8237b5`）/
-  `ncu_ul_1223.sh` / `ncu_both_1223.sh`（两棒：UL + **DL**）/ `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh` / `dlarm1980_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
+  `ncu_ul_1223.sh` / `ncu_both_1223.sh`（两棒：UL + **DL**）/ `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh` / `dlarm1980_1223.sh`；
+  **12-23 16:2x 新加长链依赖**：`clock_guard_1223.sh`（时钟守卫，六枚编排脚本 source 它 ⇒ **板上缺它整条链 `exit 7`**）
+  + `selftest_clock_guard_1223.sh`；这一批**仓库已进、板上未更**（不覆盖运行中的脚本），收摊后补 scp。**仓库独有**（构建与仓库侧自检，板上用不到）：
   `build_repro.sh` / `configure_repro.sh` / `check_env.sh` / `check_doc_refs.py` / `rdeb.sh` / `mk_allreg126.sh` /
   `run_cmcc_bench.sh`（板上跑的是 `run31.sh`）；**改名对应**：仓库 `lockrun_freq_locked.sh` == 板上 `lockrun_1223.sh`
   （`f95a88e0`，故意保留两个名字：仓库里用语义名，板上历史脚本名不动以免打断正在跑的队列）。
@@ -1075,6 +1077,43 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
    否则它把锁一起带走几小时（本次差点把整条链锁死）。
    顺带：ssh 里用 `nohup … &` 起后台会让 ssh 挂住（管道被子进程持有），也是同一个 fd 问题。
 3. `lkqueue2_1223.sh`（v2）的两条兜底保留：起跑前 `wait_lock 90` 等锁**真的**沉降，`rc=4` 退避重试 3 次。
+
+## 越权改时钟：把别人那一枚的**频率口径**悄悄换掉（12-23 16:2x UTC，守卫已前置）
+
+**现象**：锁频容量臂 `zE50lk_r8`（12:45:23→13:21:34）自述 `clock=lgc1980`，但它的数一看就是 boost 档
+（`PUSCH1` med 1192.9 / max 1210.4、`PDSCH` med 343.0 —— 与 boost 十轮的 1188~1213 / 342~346 同带，
+而同期四枚真锁频轮是 1523~1534 / 426.0）。用判分器复核：
+
+```
+$ python3 tools/score_run.py runs31/zE50lk_r8
+zE50lk_r8  FAIL …  ⇒ 时钟自述与实测不符 ⇒ 这一枚不属于它自述的那个口径：
+                      实测 SM 1980~2520 均值 2385MHz（112 采样）vs 自述 lgc1980 — 偏 20.5%
+```
+
+**根因**（与上一节的 fd 泄漏是**同源不同病**）：`lockrun_1223.sh` 握 `flock` 只保证"同一时刻只有一枚在跑"，
+**没有任何人保护时钟不被场外的第三方改**。而编排脚本（`probe1980` / `lkqueue` / `lkqueue2` / `lkfinal*` / `ncu_ul`）
+习惯在**开局**和**退出 trap** 里无条件 `nvidia-smi -rgc`——`probe1980` 那一条还特意放在 `wait_lock` **之前**。
+只要有一条链在另一条链的**轮中间**启动/退出，就把对方那一枚从 `lgc1980` 打成 boost：
+档案里的自述字段不变、`CLOCK_LOCK_NOTE.txt` 照写"锁频生效"，只有事后对流水才看得出来。
+
+**已经起的作用与没起的作用**：硬门 D 把它判成 FAIL（没混进交付臂，也没人能拿它当 K=50 过的证据）——
+但那是**事后**，36 分钟板窗已经烧掉。
+
+**修法（前置守卫）**：新增 `opt/scripts/clock_guard_1223.sh`，定义 `nv_clock()`：
+**先用独立进程 `flock -n $LOCKF -c true` 探卡，探不到空闲就拒绝改时钟**（`rc=9`）并打印
+`[clock-guard] GPU#N 正被别的测试链占着 ⇒ 本次不动时钟`；调用方没定义 `nv()` ⇒ `rc=8`；
+守卫文件缺失 ⇒ 六枚编排脚本一律 **`exit 7`**（宁停不脏，绝不静默退回裸调用）。
+六枚脚本里所有 `nv -i "$GPU_ID" -rgc` / `-lgc` 已换成 `nv_clock …`（含 trap 里那条）。
+**`lockrun_1223.sh` 故意不套守卫**：它自己就握着 flock，改时钟天然独占。
+
+自检 `opt/scripts/selftest_clock_guard_1223.sh`（纯本地 bash，不占板）**5/5 PASS**：
+①空闲态逐字放行；②被占态一次 `nv()` 都不调（复现并封死该机理）；③缺 `nv()` 明确 rc=8；
+④**静态扫六枚脚本**：必须 source 守卫 + 不留裸 `nv -i … -rgc/-lgc` + 带 `exit 7` 兜底（防以后有人改回去）；
+⑤把六枚脚本的**本体**截到 source 行去跑（守卫文件不在位）⇒ 六枚都 `rc=7`。
+
+⚠ **本轮未上板**：板上探针与三棒 watcher 正在跑，按纪律不许覆盖运行中的脚本本体
+（`scp` 是 `O_TRUNC` 原地写，bash 分块读）。⇒ 板上 `tools/` 这一版仍是旧的，
+**等本轮链收摊后**把 `clock_guard_1223.sh` + 六枚脚本 + 自检一起 scp 并核 md5，再跑一次自检。
 
 **同源但故意不改的一处**：`run31.sh` 里那颗 `gpu_watch` 采样器（`( for i in $(seq 1 1440); do sleep 5; … ) &`）
 有完全相同的 fd 继承。**本轮不动它**：`run31.sh` 的 md5 是 `harness_provenance.txt` 里"同臂"的分组依据，
