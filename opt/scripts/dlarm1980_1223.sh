@@ -28,7 +28,7 @@ PATT='lkfinal2_1223\.sh|lkqueue2_1223\.sh|probe1980_1223\.sh|ncu_ul_1223\.sh|loc
 # ⚠ goldlk 必须算"别人"，而且**不能只靠 GOLD_PID**（忘了传 env 就会和 golden 同窗并跑，
 # 那是把两枚档案一起作废）。这里用**字面量与正则不同形**的写法：真进程的命令行是
 # `bash tools/goldlk_1223.sh` 能被匹配；而我这条 pgrep 自己的命令行里带的是方括号原样 ⇒ 不自匹配。
-PATT_BUSY="$PATT|goldlk_122[3]\.sh"
+PATT_BUSY="$PATT|goldlk_122[3]\.sh|ncu_both_122[3]\.sh"
 log() { echo "$(date -u +%FT%TZ) [DLARM] $*"; }
 others_busy() {
   pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -v 'dlarm1980_1223' | grep -q .
