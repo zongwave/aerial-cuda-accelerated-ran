@@ -882,6 +882,58 @@ cherry-pick 候选 1 到 `opt/cmcc-l20-rebase-26r3` 时撞在 `descrambling.cuh`
 "在两条支上各做一遍同一个优化、再互相解释为什么数字不一样"。⇒ 以后立 kernel 候选之前，
 先 `git log -S <符号> --all -- <文件>` 扫一眼新版本，成本几分钟，收益是可能整条候选直接作废。
 
+### 5.5.15 候选 1 的**离线**账本补齐（F1 臂整库编译 + 归因门 + 静态预检）；顺手把交付支 revert 回来，因为候选挂在 tip 上把"clone 即复现"这条机器等式打断了（12-23 21:1x，`lgc1980`，全部在 `.30`，板窗 0 分钟）
+
+**为什么候选没上板就要 revert**（不是洁癖）：验收等式是用户 12-22 拍板的"从 fork `opt/cmcc-l20`
+clone 下来编译就应当复现优化结果"，而它被写成一条**机器可判**的 md5/逐核等式（`opt/BUILD_REPRO.md`、
+`libs/E/PROVENANCE.txt`：tip 重建 ⇒ `libcuphy 639ca66a` / `libcuphy_ldpc e5db91ea` / `bench 82f41c66`）。
+`3cefafd`（候选 1）一进 tip，这条等式**当场失效**——`.30` 用 tip `361e349`（`dirty=0`、CUDA 12.8/V12.8.93）
+重建出 `libcuphy 93f07d19` / `libcuphy_ldpc 2e96533f`，逐核普查 `libcuphy_ldpc.so` 361 颗里 **differing=2**。
+⇒ 已 `git revert`（交付支新 tip **`841bacf`**），候选源码原样留在分支 **`opt/cmcc-l20-cand1`**（= 原 tip `361e349`），
+板上按那份源码编好的产物在 `.31:~/wzong/workspace/airan/libs/F1/`（带出生证）。
+**revert 之后必须重新验一次等式**（已跑，这才是这次改动的验收物）：
+`opt/tools/sassmulti.py --norm` 对 E 臂 ⇒ `libcuphy_ldpc.so` **361/differing=0**、`libcuphy.so` **1082/differing=0**；
+revert 提交还顺手给 `opt/tools/gold32_tab_check_1223.cu` 加了 `#error` 硬闸（它在交付支**本该**编不过，
+免得下一个人为了让它编过去而往头文件里塞"另一个候选实现"）。
+⇒ **规矩**：候选态的 kernel 改动**不进交付支 tip**；要么在候选支上，要么带着板上三关证据（golden / `inst_executed` / 容量 `--need 6`）进来。
+
+**K=39 在 `lgc1980` 下是"摆动跨门槛"的档**（六轮里前四轮，`runs31/dlarm1980_1223.log`；线 = 375 − 15 = **360.0**）：
+| 轮 | PDSCH med/max | 最差余量 | 判定 |
+|---|---|---|---|
+| `zE39lk_d1` | 337.4 / **366.6** | +8.4 | FAIL（不计入交付） |
+| `zE39lk_d2` | 337.4 / 357.4 | +17.6 | PASS |
+| `zE39lk_d3` | 336.9 / 359.4 | +15.6 | PASS |
+| `zE39lk_d4` | 337.9 / 358.4 | +16.6 | PASS |
+四枚 max 把 360.0 **夹在中间**，而 med 只在 336.9~337.9 之间动 1.0µs ⇒ 尾部那一格在摆，不是系统性慢。
+探针单枚（`runs31/probe1980_1223.tsv`）：K36 **+47.3** / K39 **+17.6** / K40 **+5.3** ⇒ 顶部每小区 ≈10µs。
+离线复算带 `--require-clock-audit`：d1/d2 的**硬门 D 都过**（实测 SM 均值 1980.0MHz、88~90 采样），
+守卫 `other=[]`、样本 28/4/4/4、指纹齐 ⇒ **FAIL 是真数值不过，不是档案缺腿**。
+
+**F1 的归因门**（`.30` 全新 clone `opt/cmcc-l20-cand1`，CUDA 12.8）：
+`libcuphy_ldpc.so` 361 颗 differing=**2** = `fused_dl_rm_and_modulation<0>` 49000→**49008**、
+`<1>` 49080→**49624**；`libcuphy.so` 1082 颗 differing=**0**；`strings` 佐证该核只存在于 ldpc 库。
+**读源码钉住了实跑路径**（`dl_rate_matching.cu:3262-3290` 的三分支派发）：
+`precoding==0` → `<false>`；`use_fast_fused_launch` → `_fast`；否则 → `<true>`。
+E 的 ncu 档案两枚全是 **`fused_dl_rm_and_modulation<0>`、grid=(152,39,1)** ⇒ **本配置走的是 `<false>`**，
+也就是候选 1 里**只 +8 条静态**的那枚；+544 那条落在**这个配置不走的 `<true>`** 上（`_fast` 候选 1 没碰 ⇒ 留作候选 5）。
+
+**本轮第二个方法论收获：静态普查对这条候选没有判别力**。E 基线（`runs31/ncu_dl_1223/fused_dl_rm_and_modulation/E_baseline_keymetrics_1223.tsv`，两枚逐字节同值）
+`inst_executed=64,330,656`、每 warp 1205.8 条，而 §5.5.13 说扰码段每 warp 执行 **273 条**——
+在实库里那 31 步链是**一个循环**（静态 ~10 条）而不是探针 TU 里的 255 条展开。
+⇒ 所以 F1 静态只 +8 完全不代表"没改到"，也完全不代表"省了 273"；**判它只认 `inst_executed`**（目标 ≤5.6e7）。
+
+**LSU 反噬的静态预检**（E 基线 `pipe_lsu=54.4%` 已经很高，而候选 1 是拿 shared 读换模乘）：
+`<false>` 的 opcode 差 = `LDS +12`（247→259）、`STS.128 +8`（1→9）、`BAR.SYNC +2`、
+`LDG/LDC/LDG.*.CONSTANT 全不变`、ALU 族净 −30（`IMAD +223` 与 `LEA −251` 是 ptxas 换写法，不是多干活）。
+⇒ 加给 LSU 的静态条目只有个位数百分比，且**建表的写是每块一次**（8 条 `STS.128`）；
+风险仍在（动态每线程 8 次 shared 读），所以门槛加一条：复采时 `sm__inst_executed_pipe_lsu` 若 ≥85% 判反噬，候选 1 到此为止。
+
+**板侧只动了两个自由度**（都有 `.pre_libdir_1223` 备份，`diff` 证明各只差一处，缺省值不变）：
+`tools/lkqueue2_1223.sh` / `tools/ncu_ul_1223.sh` 里写死的 `libs/E` ⇒ `${LIBDIR:-$P/libs/E}`；
+新工具 `tools/f1arm_1223.sh` = 一条串行队列 `golden → ncu 复采 → 容量凑 6 轮`，
+判定仍走 `check_golden_run.py` / `score_run --need 6 --require-clock-audit`（脚本内**不复制任何门**），
+golden 不过就不烧容量轮。容量 tag 用 `zE39f1_*` 是迁就 `lkqueue2` 的 K 解析器（只认 `^zE<NN>`）。
+
 ### 5.6 流优先级：**只有「UL ≥ DL」这个方向封线**；反向（DL 仍严格高一档 + 把 UL 抬到其余流量之上）是白拿的钱（12-22，§7.25）
 
 ⚠ 本节取代 §5 首行原来那句「**流优先级（跷跷板证伪）**」—— 那句**过宽**，把一条还没花的钱提前写死了。
