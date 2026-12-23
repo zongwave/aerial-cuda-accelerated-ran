@@ -206,7 +206,7 @@ VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   bash opt/scripts/run_cmcc_bench.sh golden 49    # 位级门（四通道逐位）
 VECTORS=<测试向量目录> GPU=0 CONFIG=opt/configs/cmcc_tdd_k49.yaml \
   bash opt/scripts/run_cmcc_bench.sh cap    49    # 容量门，连跑 >=6 轮（每轮末尾自动出结论）
-python3 opt/scripts/score_run.py --need 6 runs/<cap 那轮的 tag>*               # 6 轮凑齐才算达标（退出码 0）
+python3 opt/scripts/score_run.py --need 6 runs/<cap 那轮的 tag>*               # 同一指纹凑 6 轮才达标（退出码 0）
 ```
 
 > ⚠ **跑过一次之后 `git status` 不会再是空的 —— 那不是"clone 不裸"，别据此判失败。**
@@ -499,6 +499,54 @@ gpu_guard on_target=63 other=[]
   四通道齐 `PDSCH 28 / PUSCH1 4 / PUSCH2 4 / PRACH 4` + 逐 slot max + **最差余量 ≥15µs**。
   它还会替你挡三种把结论算反的坑：多 `UC+YY` 键漏样本、SDK 把空通道 `v>=0` 丢掉后那句假
   "100% on time"、以及 `constraints` 悄悄退回 SDK 默认 1500µs 的松口径。
+  ⚠ 12-23 复审之后，**"样本数 = 28/4/4/4"和"GPU 守卫"从提示升级成硬门**，`--need` 也改成按指纹分组
+  （旧版只数 PASS 总个数）⇒ 判 PASS 的门槛比这一小节字面上更严，逐条见下一小节。
+
+### 打分器自身的硬门槛（12-23 复审：PASS 必须是门咬出来的，不是"没抓到反例"）
+
+复审指出三处"文档里写了、脚本里其实没设门"，12-23 全部落成硬门（都在 `opt/scripts/score_run.py`）：
+
+| 硬门 | 原来的行为 | 现在的行为 |
+|---|---|---|
+| **A 样本数** | `n≠28/4/4/4` 只 `notes.append("…不符合预期")` ⇒ **`n=27` 照样能 PASS** | 判 **NA**（n 不符说明帧数/pattern/UC 混了，测的就不是这一档） |
+| **B GPU 守卫** | 只在 `summary.txt` 里搜 `GPU_GUARD_FAIL` 字样 ⇒ **守卫记录整条缺失的轮也能 PASS**；而且自研壳把守卫写在 `so_attr` 里，老脚本根本没读那份文件 | 必须同时满足 ① `summary.txt` 存在 ② 能抓到 `gpu_guard … on_target=N other=[…]` ③ `N>=1` ④ `other` 为空 ⑤ 无 `GPU_GUARD_FAIL`；任一不满足判 **NA** |
+| **C `--need` 的口径** | 只数 PASS 的**总个数**，"同一批轮必须同一组 `.so` + 同一颗 bench + 同一份 yaml"写在注释里靠人核对 | **按指纹分组** `(so md5 集合, bench md5, K, 配置 md5, GPU uuid)`，只有**同一组**的轮数进分子；出现多组时打「多个指纹 ⇒ 不许合并计数」 |
+
+顺带补的两条：golden / `--enable_ref_check` 轮以前靠"剔掉 `>1e5µs` 样本后缺通道"间接兜，现在直接判 NA
+（**位级轮不证容量**）；有 FAIL 轮时退出码仍是 1，但**分组表照打**，不至于"6 PASS + 1 FAIL"时看不见是哪一轮拖的。
+
+**四枚放宽开关**（默认全严）：`--allow-any-n` / `--allow-missing-guard` / `--allow-incomplete-identity` /
+`--allow-unrecorded-cfg`。每一枚对应放弃一条硬门，用了就在 stderr 打 `⚠ 用了放宽开关：…`
+⇒ **那批数字不再是交付口径，结论里必须照实写明放宽了哪条**。
+
+**配置指纹从哪来**（硬门 C 里最容易缺的一项）：
+① 轮目录里的 `cmcc_k<K>.yaml`（`run_cmcc_bench.sh` 归档的**渲染后**实物）⇒ 直接取 md5；
+② 早期轮次的跑分壳没往 OUT 里拷 yaml ⇒ 用 `cfg_provenance.txt` 的**回溯归档**行，格式：
+
+```
+cfg_md5=<32位md5> <配置文件绝对路径> <该文件mtime> <依据>
+```
+
+② 的"依据"必须是**可核对的时间关系**（该 yaml 的 mtime 早于这一组**全部**轮次的起跑时刻），
+不是"我记得没改过"。两样都没有 ⇒ 判 NA（只有 `--allow-unrecorded-cfg` 才放行）。
+
+**"门真的会咬人"的证据**：`python3 opt/scripts/selftest_score_run.py`
+（合成反例自检 13 项：基准轮 PASS / `n=27` NA / 放宽开关把 A 降回 NOTE / 守卫缺失·`other` 非空·
+`on_target=0`·缺 `summary.txt` 各 NA / 缺 `.so` 指纹 NA / 配置未归档 NA / 回溯 provenance 可当指纹 /
+混臂不许合并凑轮数 / golden 轮不证容量 / 超预算 FAIL）。
+
+硬门落地后对 K=50 容量档案的实测（**离线重放**，不是板上重跑）：
+
+```
+$ python3 opt/scripts/score_run.py --need 6 <K=50 容量档案 zE_r1..r7>
+-- 判读：PASS=6 FAIL=1 不计入(NA)=0 / 共 7 份档案
+   按指纹分组（这才是 --need 的口径）：
+     so=libcuphy.so=639ca66a+libcuphy_ldpc.so=e5db91ea bench=82f41c66 K=50 cfg=109695bd \
+gpu=GPU-98ff209b-… ⇒ PASS 6/6：zE_r1 zE_r2 zE_r3 zE_r4 zE_r5 zE_r7
+```
+
+⇒ 这 6 枚 PASS 在严格口径下**同指纹成组**（六轮的 `.so` 集合 / bench / K / 配置 md5 / GPU uuid 完全一致），
+退出码 1 是因为 `zE_r6` 真余量不足（+5.3µs），不是门没咬。
 
 ### ③ 的"同一份配置"怎么证：让 bench 自己认罪
 
