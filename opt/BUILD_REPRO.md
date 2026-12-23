@@ -802,6 +802,16 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   （同步一份 `.31:tools/`；`--runs` 选轮次，`--budget` 是 CMCC 配置里的预算，**不要为了出数去改它**；
   已在 `.31` 用 9 轮档案复现上表，空档案目录会 rc=1 拒绝出空表）。
   **靶子**：给 PDSCH 链买回 **≥20µs/槽** 结构性余量（358→≤338）；优先落在 j3。
+  **诊断工具已校准（12-23 07:55）**：`opt/scripts/kprof_slot_position.py`——吃 nsys sqlite，用
+  **pacing kernel 当槽时钟**切槽（`delay_ns_wait_until` 每槽恰好一次；按绝对时间切会被 pacing 漂移糊掉，
+  这是在 K=12 稳态轨迹上踩出来的），再按帧内位次摊 `wall / own / foreign / ov(被外来链压住) / late(首 kernel 迟到)`。
+  **阴性对照**（K=12 稳态 20 帧，12-17 采的旧轨迹；档案 131MB **未入库**，跑法见本 commit message）：7 个 DL 位次 wall 125.4~136.7µs
+  ⇒ 位次差只有 **11.3µs**，per-kernel 位次差 **≤1.7µs**，`ov`≈0（只有 1 个位次 13.9µs）——
+  即**低负载下这张表本来就该是平的**。所以 K=50 轨迹里若 j3 的 per-kernel 时长翘起 ⇒ 是真争用；
+  若时长平、只有 `late`/`ov` 涨 ⇒ 是排队/抢占，刀要下在调度不在 kernel。
+  ⚠ 修掉本工具自身一个 bug：`wall` 曾把 `(start,end)` 解包反了（`for e, _ in own` 里的 `e` 是 start），
+  算成"首末起跑点之差"⇒ 出现过 `own > wall` 的假账。**未污染任何已入库数字**（容量数来自 `result.json`，
+  `kprof_top_1223.py` 不算跨度）。自查口诀：**并集必 ≤ 跨度**，见到 `own > wall` 就是这段坏了。
   ⚠ 已判死不开二价：green-context 分区（UL −220µs 但 DL ×2.6）、`cp.async` 预取（UL −26~−66µs 但 PDSCH 破线）、
   opt1222-MERGE。任何改动仍须过**位级 golden（bit-exact）→ 同臂 ≥6 轮 → 跨壳**。
 * **`K=51` = 上限探针，不是交付档**（12-23 01:14 排到链尾，`zK51_r1..r2`）：同一份 K=50 冻结 yaml、
