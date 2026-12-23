@@ -69,12 +69,7 @@ def main():
         print("没给档案目录（位置参数或 --all）", file=sys.stderr); return 2
     if not os.path.isfile(a.csv):
         print("没有时钟流水 %s ⇒ 先起 tools/clocklog31.sh" % a.csv, file=sys.stderr); return 2
-    rows = []
-    for r in csv.DictReader(open(a.csv, errors="replace")):
-        try:
-            rows.append((cw.parse_iso(r["ts_utc"]), int(r["sm_clock_MHz"])))
-        except Exception:
-            pass
+    rows = cw.rows_from_csv(a.csv)
     peak = max(c for _, c in rows) if rows else 0
     out, bad = [], 0
     for d in dirs:
@@ -85,30 +80,19 @@ def main():
         if not st:
             rec.update(status="NOCOVER", why="取不到窗口")
         else:
-            win = [c for t, c in rows if st <= t <= en]
-            rec.update(win_start=st.strftime("%H:%M:%S"), win_end=en.strftime("%H:%M:%S"),
-                       n=len(win))
-            if len(win) < 3:
+            mm = cw.measure(rows, st, en)
+            rec.update(win_start=st.strftime("%H:%M:%S"), win_end=en.strftime("%H:%M:%S"))
+            if mm is None:
                 rec.update(status="NOCOVER", why="窗口覆盖 <3 采样")
             else:
-                avg = sum(win) / len(win)
-                rec.update(cmin=min(win), cavg=round(avg, 1), cmax=max(win))
-                m = re.fullmatch(r"lgc(\d+)", cl)
-                if m:
-                    tgt = int(m.group(1))
-                    off = abs(avg - tgt) / tgt * 100.0
-                    rec["target"] = tgt
-                    rec["status"] = "OK" if off <= a.tol else "MISMATCH"
-                    if rec["status"] != "OK":
-                        rec["why"] = "自述锁 %dMHz，实测均值 %.1f（偏 %.1f%%）" % (tgt, avg, off)
-                elif cl == "boost":
-                    rec["status"] = "OK" if avg >= peak * a.boost_floor / 100.0 else "MISMATCH"
-                    if rec["status"] != "OK":
-                        rec["why"] = ("自述 boost，实测均值 %.1f 只有峰值 %d 的 %.1f%%"
-                                      % (avg, peak, avg / peak * 100.0))
-                else:
-                    rec["status"] = "UNKNOWN"
-                    rec["why"] = "档案没自述口径 ⇒ 只能报实测值，不参与同臂主张"
+                avg, cmin, cmax, n = mm
+                rec.update(cmin=cmin, cavg=round(avg, 1), cmax=cmax, n=n)
+                stt, why = cw.verdict(cl, avg, peak, a.tol, a.boost_floor)
+                rec["status"] = stt
+                if why:
+                    rec["why"] = why
+                if re.fullmatch(r"lgc(\d+)", cl or ""):
+                    rec["target"] = int(re.fullmatch(r"lgc(\d+)", cl).group(1))
         if rec["status"] == "MISMATCH" or (rec["status"] == "NOCOVER" and a.require_cover):
             bad += 1
         out.append(rec)

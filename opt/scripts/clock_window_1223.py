@@ -13,7 +13,7 @@ util/mem ⇒ 八轮 K=50 的 PDSCH 余量跨度 12.3µs 到底是 DVFS 还是代
   3) 仓库壳：`repo_provenance.txt` 里 `started_utc=…` → `summary.txt`/`result.json`
 只有窗口与采样区间**有重叠**时才出统计；没覆盖就照实说没覆盖（不拿别的轮的数据冒充）。
 """
-import argparse, csv, datetime as dt, os, sys
+import argparse, csv, datetime as dt, os, re, sys
 
 def parse_iso(s):
     s = s.strip().replace(" ", "T")
@@ -73,6 +73,56 @@ def window(d, a_start, a_end):
         return st, en, how
     return None, None, "取不到窗口"
 
+def rows_from_csv(path, need_power=False):
+    """读时钟流水成 `[(ts, sm_MHz[, power_W, temp_C]), …]`；坏行跳过。
+    流水是 `>>` 追加写的，尾部正好截到半行是常态，所以逐行 try。"""
+    out = []
+    if not os.path.isfile(path):
+        return out
+    for r in csv.DictReader(open(path, errors="replace")):
+        try:
+            if need_power:
+                out.append((parse_iso(r["ts_utc"]), int(r["sm_clock_MHz"]),
+                            float(r["power_W"]), int(r["temp_C"])))
+            else:
+                out.append((parse_iso(r["ts_utc"]), int(r["sm_clock_MHz"])))
+        except Exception:
+            pass
+    return out
+
+
+def measure(rows, st, en, need=3):
+    """窗口内的实测时钟。返回 `(avg, cmin, cmax, n)`；覆盖不足返回 **None**（= 不可主张）。"""
+    if not rows or not st or not en:
+        return None
+    win = [c for t, c in ((x[0], x[1]) for x in rows) if st <= t <= en]
+    if len(win) < need:
+        return None
+    return (sum(win) / len(win), min(win), max(win), len(win))
+
+
+def verdict(claim, avg, peak, tol=1.0, floor=97.0):
+    """自述口径 vs 实测均值。返回 `(status, why)`，status ∈ OK / MISMATCH / UNKNOWN。
+
+    **单一事实源**：`clock_audit_1223.py`（离线核账）和 `score_run.py`（验收硬门）都必须走这里。
+    两处各写一份判据，迟早会互相矛盾，而"两个官方工具给出相反结论"比没有门更糟。
+    """
+    m = re.fullmatch(r"lgc(\d+)", claim or "")
+    if m:
+        tgt = int(m.group(1))
+        off = abs(avg - tgt) / tgt * 100.0
+        if off <= tol:
+            return ("OK", "")
+        return ("MISMATCH", "自述锁 %dMHz，实测均值 %.1f（偏 %.1f%%）" % (tgt, avg, off))
+    if claim == "boost":
+        pk = peak or 0
+        if pk and avg >= pk * floor / 100.0:
+            return ("OK", "")
+        return ("MISMATCH", "自述 boost，实测均值 %.1f 只有峰值 %s 的 %.1f%%"
+                % (avg, pk, (avg / pk * 100.0) if pk else 0.0))
+    return ("UNKNOWN", "档案没自述口径 ⇒ 只能报实测值，不参与同臂主张")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+")
@@ -83,13 +133,7 @@ def main():
     a = ap.parse_args()
     if not os.path.isfile(a.csv):
         print("没有时钟流水 %s ⇒ 先起 tools/clocklog31.sh" % a.csv); return 1
-    rows = []
-    for r in csv.DictReader(open(a.csv, errors="replace")):
-        try:
-            rows.append((parse_iso(r["ts_utc"]), int(r["sm_clock_MHz"]),
-                         float(r["power_W"]), int(r["temp_C"])))
-        except Exception:
-            pass
+    rows = rows_from_csv(a.csv, need_power=True)
     if not rows:
         print("时钟流水是空的（只有表头）"); return 1
     span = "%s ~ %s" % (rows[0][0].strftime("%H:%M:%S"), rows[-1][0].strftime("%H:%M:%S"))

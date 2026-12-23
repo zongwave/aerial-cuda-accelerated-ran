@@ -67,6 +67,7 @@
 import argparse
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -101,6 +102,63 @@ E2_HEAD_RE = re.compile(r"^e2_head=([0-9a-f]{7,40})")
 # `e2_head=<40位>`。两个都是"钉到 commit"的同一类证据 ⇒ 都认；**没有 head 就照旧 NA**。
 # 修的是"档案里有却读不出"，不是"没档案也放行"——下面 selftest 有反例。
 REPO_HEAD_RE = re.compile(r"^repo_head=([0-9a-f]{7,40})")
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ---- 硬门 D：**实测时钟**必须对得上档案自述的口径（12-23 加的）-----------------
+# 起因：`zE50lk_r8` 自述 `clock=lgc1980` 且被判过 PASS，但 15s 一采的时钟流水在它窗口内的
+# 实测均值是 **2385MHz**（偏 20.5%）——那一枚其实是 boost 口径的轮。评分器原来只看档案
+# **自述**（`CLOCK_LOCK_NOTE.txt` / `run.log` 的 `[gpu-config]`），自述一致就并组，
+# 于是"同一物理条件凑 N 轮"这条硬门可以被一张假自述糊过去。
+# 判据的**单一事实源**在 `clock_window_1223.verdict()`；本文件只决定它换算成哪种后果：
+#   自述锁频 + 实测对不上 ⇒ **FAIL**（锁频口径下时钟本该钉死，偏出去就是自相矛盾，不是噪声）
+#   自述 boost + 实测有下沉 ⇒ **NOTE**（boost 口径本来就允许 DVFS 下沉，拿它当门会把
+#                              共享机上正常的轮全杀了——那是把判据改紧到另一种错）
+#   流水没覆盖 / 自述没写 ⇒ NOTE；要升成硬门用 `--require-clock-audit`
+CLOCKS = None            # main() 填：{"rows":[(ts,sm)…], "peak":int, "tol":f, "floor":f, "csv":path}
+_CW = None
+
+
+def _clockwin():
+    """按需加载 clock_window_1223（模块名带数字，只能走 importlib）。加载失败不拖垮评分。"""
+    global _CW
+    if _CW is None:
+        path = os.path.join(HERE, "clock_window_1223.py")
+        spec = importlib.util.spec_from_file_location("clock_window_1223", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CW = mod
+    return _CW
+
+
+def find_clocks_csv(runs):
+    """自动找时钟流水：先在该批档案旁边的 `clocks/gpu4.csv`，再退到板上默认位置。"""
+    cand = []
+    for _tag, _rj, rundir in runs:
+        d = os.path.abspath(rundir)
+        cand += [os.path.join(os.path.dirname(d), "clocks", "gpu4.csv"),
+                 os.path.join(os.path.dirname(os.path.dirname(d)), "clocks", "gpu4.csv")]
+    cand.append(os.path.expanduser("~/wzong/workspace/airan/runs31/clocks/gpu4.csv"))
+    for c in cand:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def clock_gate(rundir, claim):
+    """返回 `(status, 文本)`：status ∈ OFF / OK / MISMATCH / NOCOVER / UNKNOWN。"""
+    if not CLOCKS or not CLOCKS.get("rows"):
+        return "OFF", ""
+    cw = _clockwin()
+    st, en, how = cw.window(rundir, None, None)
+    mm = cw.measure(CLOCKS["rows"], st, en) if st else None
+    if mm is None:
+        return "NOCOVER", "时钟流水未覆盖本轮窗口（窗口来源 %s）⇒ 实测不可主张" % how
+    avg, cmin, cmax, n = mm
+    stt, why = cw.verdict(claim, avg, CLOCKS["peak"], CLOCKS["tol"], CLOCKS["floor"])
+    txt = "实测 SM %d~%d 均值 %.0fMHz（%d 采样）vs 自述 %s" % (cmin, cmax, avg, n, claim or "未记")
+    return stt, (txt + " — " + why if why else txt)
 
 
 def load_run(path):
@@ -459,7 +517,27 @@ def score(tag, rj, rundir, min_margin, allow):
     # ⑤ 硬门 C 的原料：本轮指纹
     ident = identity(rundir, tag)
 
+    # ⑤b 硬门 D：实测时钟 vs 自述口径（见文件头 CLOCKS 的注释）
+    cstat, ctxt = clock_gate(rundir, ident.get("clock") or "未记")
+    hard_fail = []
+    disq_clock = False
+    if cstat == "MISMATCH":
+        if (ident.get("clock") or "").startswith("lgc"):
+            hard_fail.append("时钟自述与实测不符 ⇒ 这一枚不属于它自述的那个口径：" + ctxt)
+        else:
+            # boost 口径**本来就允许 DVFS 下沉**，这里只提醒不判死（判死等于把共享机上
+            # 正常的轮全杀了，那是把判据改紧到另一种错；要查降频用 clock_audit_1223.py）
+            notes.append("自述 boost 但实测有下沉（只提醒不判死）：" + ctxt)
+    elif cstat == "OK":
+        notes.append("时钟实测对得上自述（" + ctxt + "）")
+    elif cstat in ("NOCOVER", "UNKNOWN"):
+        notes.append(ctxt if cstat == "NOCOVER" else "时钟口径无法核对：" + ctxt)
+        disq_clock = bool(CLOCKS and CLOCKS.get("require") and cstat == "NOCOVER")
+
     disq = []
+    if disq_clock:
+        disq.append("按时钟实测硬门（--require-clock-audit）：本轮窗口没有被时钟流水覆盖，"
+                    "时钟口径不可主张")
     if missing:
         disq.append("缺通道 " + "/".join(missing))
     if drift:
@@ -506,6 +584,10 @@ def score(tag, rj, rundir, min_margin, allow):
         return tag, "NA", line + "  ⇒ 不计入交付（%s）" % "; ".join(disq), ident
     if worst is None:
         return tag, "NA", line + "  ⇒ 无有效样本，废轮", ident
+    if hard_fail:
+        # 判 FAIL 而不是 NA：自述造假/串了口径的轮若记 NA，就会"既不进分子也不进分母"，
+        # 反而把一次真实的越界掩掉（NA 掩盖低余量这个坑 12-23 已经栽过一次）。
+        return tag, "FAIL", line + "  ⇒ " + "; ".join(hard_fail), ident
     ok = worst >= min_margin
     verdict = "PASS" if ok else ("过线但余量不足" if worst >= 0 else "超预算")
     return tag, "PASS" if ok else "FAIL", line + "  ⇒ 最差余量 %+.1fµs %s" % (worst, verdict), ident
@@ -525,6 +607,15 @@ def main():
                     help="放宽硬门 C-2：配置指纹没归档的轮也允许进分子（默认判 NA）")
     ap.add_argument("--allow-unrecorded-harness", action="store_true",
                     help="放宽硬门 C-3：跑分壳身份没归档的轮也允许进分子（默认判 NA）")
+    ap.add_argument("--clocks-csv", default=None,
+                    help="GPU 时钟流水 CSV（tools/clocklog31.sh 产物）。缺省自动找档案旁边的 "
+                         "clocks/gpu4.csv；找不到 = 硬门 D 关闭")
+    ap.add_argument("--no-clock-audit", action="store_true", help="显式关掉硬门 D（只用于复算老档案）")
+    ap.add_argument("--clock-tol", type=float, default=1.0, help="锁频口径允许的实测均值偏离（%%）")
+    ap.add_argument("--clock-boost-floor", type=float, default=97.0,
+                    help="boost 口径要求的峰值占比（%%），低于它只 NOTE 不判死")
+    ap.add_argument("--require-clock-audit", action="store_true",
+                    help="把『窗口没被流水覆盖』也升成 NA（新档案应当全覆盖；老档案别用）")
     a = ap.parse_args()
     allow = set()
     if a.allow_any_n:
@@ -542,6 +633,23 @@ def main():
     if not runs:
         print("没有可判定的档案", file=sys.stderr)
         return 2
+    global CLOCKS
+    if not a.no_clock_audit:
+        csv_path = a.clocks_csv or find_clocks_csv(runs)
+        if csv_path:
+            try:
+                rows = _clockwin().rows_from_csv(csv_path)
+            except Exception as e:                          # noqa: BLE001
+                rows = []
+                print("时钟流水读不动（%s）⇒ 硬门 D 关闭" % e, file=sys.stderr)
+            if rows:
+                CLOCKS = {"rows": rows, "peak": max(c for _, c in rows), "tol": a.clock_tol,
+                          "floor": a.clock_boost_floor, "csv": csv_path,
+                          "require": a.require_clock_audit}
+                print("   硬门 D 已启用：流水 %s（%d 采样，峰值 %dMHz，锁频容差 %.1f%%）"
+                      % (csv_path, len(rows), CLOCKS["peak"], a.clock_tol))
+        elif a.clocks_csv:
+            print("--clocks-csv 指的 %s 不存在 ⇒ 硬门 D 关闭" % a.clocks_csv, file=sys.stderr)
     tally = {"PASS": 0, "FAIL": 0, "NA": 0}
     results = []
     for tag, rj, rundir in runs:
@@ -552,7 +660,8 @@ def main():
     print("-- 判读：PASS=%d FAIL=%d 不计入(NA)=%d / 共 %d 份档案"
           % (tally["PASS"], tally["FAIL"], tally["NA"], len(runs)))
     print("   硬门：四通道齐 + 样本数=28/4/4/4 + 逐 slot max + 最差余量 >= %.0fus + "
-          "GPU 守卫(on_target>=1 且 other=[]) + 指纹齐 + 同一指纹凑 %d 轮" % (a.min_margin, a.need))
+          "GPU 守卫(on_target>=1 且 other=[]) + 指纹齐 + 同一指纹凑 %d 轮%s"
+          % (a.min_margin, a.need, " + 时钟实测须与自述口径一致" if CLOCKS else "（本次没有时钟流水，硬门 D 未启用）"))
     if allow:
         print("   ⚠ 用了放宽开关：%s ⇒ 这不是交付口径，结论里必须写明放宽了什么"
               % ",".join(sorted(allow)), file=sys.stderr)
