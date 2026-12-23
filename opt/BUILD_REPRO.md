@@ -951,13 +951,14 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   逐枚 md5 对账后，板上 `tools/` 与仓库 `opt/scripts/` **一致**的是
   `score_run.py` / `cross_shell_check.py` / `selftest_score_run.py` / `clock_audit_1223.py` /
   `clock_window_1223.py` / `clocklog31.sh` / `kprof_slot_position.py` / `pdsch_slot_position.py` /
-  `check_yaml_equiv.py` / `prof_priv_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
+  `check_yaml_equiv.py` / `prof_priv_1223.sh` / `probe1980_1223.sh`（`1e8237b5`）/
+  `ncu_ul_1223.sh` / `ncu_sol_1223.py` / `selftest_ncu_sol.py`；**仓库独有**（构建与仓库侧自检，板上用不到）：
   `build_repro.sh` / `configure_repro.sh` / `check_env.sh` / `check_doc_refs.py` / `rdeb.sh` / `mk_allreg126.sh` /
   `run_cmcc_bench.sh`（板上跑的是 `run31.sh`）；**改名对应**：仓库 `lockrun_freq_locked.sh` == 板上 `lockrun_1223.sh`
   （`f95a88e0`，故意保留两个名字：仓库里用语义名，板上历史脚本名不动以免打断正在跑的队列）。
   抓到并已修的一次真实漂移：板上 `selftest_score_run.py` 停在 12-23 06:15 的旧版（252 行 vs 仓库 316 行，
   少的是亲和性用例）⇒ 若照旧在板上跑，得到的"N/N 通过"**不是仓库那一版的自检**。
-  同步后板上同样 40/40。⇒ **以后引用"N/N 自检通过"必须写明是在哪份文件上跑的**；
+  同步后板上同样通过（12-23 下午判分器又长了一次，两处现均为 **48/48**）。⇒ **以后引用"N/N 自检通过"必须写明是在哪份文件上跑的**；
   判分器本体两处一致，所以既有记账（含锁频臂 `clock=lgc1980 aff=numa4/4` 的识别）不受那次漂移影响。
 
 ## 同卡互斥锁的 fd 继承泄漏：真实丢掉两枚跑次与修法（12-23 12:45 UTC）
