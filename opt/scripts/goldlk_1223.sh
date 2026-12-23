@@ -20,6 +20,10 @@ set -uo pipefail
 P=$HOME/wzong/workspace/airan
 GPU_ID=${GPU_ID:-4}
 MAIN_PID=${MAIN_PID:-3911140}        # lkfinal2 主链；它退了才轮到探针/ncu 收尾
+NCU_PID=${NCU_PID:-4068687}          # ncu_watch_1223.sh：必须等它**连同 ncu 一起收摊**再动
+                                  # ⚠ 只等主链会撞车：主链一退，ncu_watch 正处在
+                                  # "flock 连击 3 次⇒立刻起 ncu"的节奏里，两个 watcher
+                                  # 在同一把锁的间隙里抢，谁赢都可能把对方测脏。
 LOCKF=/tmp/gpu${GPU_ID}.flock
 TSV=$P/runs31/probe1980_1223.tsv
 YAML=$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml
@@ -40,10 +44,11 @@ pick_k() {     # 探针实测最高 PASS 档；没有 PASS 锚点 ⇒ 空
   awk -F'\t' '{gsub(/[^0-9]/,"",$2); st=$3; if (st ~ /PASS/ && $2+0>k) k=$2+0} END{if (k>0) print k}' "$TSV"
 }
 
-log "待命：等主链 pid=$MAIN_PID 退场 + 场上无编排/bench/ncu + 锁连击 3 次（上限 ${MAXWAIT_H:-10}h）"
+log "待命：等主链 pid=$MAIN_PID + ncu_watch pid=$NCU_PID 双双退场 + 场上无编排/bench/ncu + 锁连击 3 次（上限 ${MAXWAIT_H:-10}h）"
 while :; do
   [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起 golden（宁可不测也不抢卡）"; exit 3; }
   kill -0 "$MAIN_PID" 2>/dev/null && { sleep 30; continue; }
+  kill -0 "$NCU_PID" 2>/dev/null && { sleep 30; continue; }
   others_busy && { sleep 30; continue; }
   ok=1
   for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
