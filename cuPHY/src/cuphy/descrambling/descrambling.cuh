@@ -400,6 +400,71 @@ __device__ inline uint32_t gold32(uint32_t seed2, uint32_t n)
     return output1 ^ output2;
 }
 
+// ---- 表版 gold32（12-23，PDSCH fused RM 的热路径改造）------------------------------------
+// 观测：fused_dl_rm_and_modulation 每线程只算 1 个扰码字，而 mulModPoly31LUT 在 CUDA 13.0 /
+// sm_89 这条链上没有 clmad（门限写在 13.3），退化成 31 次串行循环 —— SASS 里一段 273 条的
+// 纯整数连续段（IMAD99/LOP3 89/SHF 68），占该核 1206 条/warp 的 22.6%
+// （档案 runs31/ncu_dl_1223/dl_src_1223.csv，判读见 opt/OPTIMIZATIONS.md §5.5.13）。
+// 结构：gold32 里 a = polyBMulHigh31(__brev(seed2)>>1) 只由 cinit 决定，**一个 CTA 内 288 个
+// 线程共用同一个 a**；逐线程不同的只有 b = GOLD_2_32_P_LUT[n/32]。于是把"逐线程 31 步串行
+// 模乘"换成以 a 为键的 8x16 nibble 表：
+//   D[k]    = (x^k * a) mod POLY_2            31 步递推，每步 3 条指令（单线程串行一次）
+//   T[p][v] = XOR_{j: v_j=1} D[4p+j]          128 项，块内摊
+//   a*b     = XOR_{p=0..7} T[p][nibble_p(b)]  8 次 shared 读 + 7 次 XOR
+// 逐位一致的依据与门槛：opt/tools/goldmul_tab_1223.cu —— b 穷举 [0,2^31) x 8 个 a、整张
+// GOLD_2_32_P_LUT(110880 个 b) x 65544 个 a，反例 0。前提 b<2^31 已核实（表内最大 0x7fffe730）。
+struct gold_nibble_tab {
+    uint32_t t[8][16];
+};
+
+// x*v mod POLY_2（输入 v<2^31）。必须异或**整条** POLY_2：bit31 就是靠它清掉的，写成 0xF 会漏。
+__device__ inline uint32_t xmulModPoly31(uint32_t v)
+{
+    return (v << 1) ^ ((v & (1u << 30)) ? POLY_2 : 0u);
+}
+
+// 建表。内含两次 __syncthreads ⇒ 调用点必须在块一致的控制流里（和 gold32 那个循环同一层）。
+__device__ inline void gold_nibble_build(uint32_t seed2, gold_nibble_tab* tab, uint32_t* sD)
+{
+    const uint32_t a = polyBMulHigh31(__brev(seed2) >> 1);
+    if(threadIdx.x == 0) {
+        // 入口规约与 mulModPoly31LUT 同一条；参考只在 crc 的低 31 位上迭代 ⇒ bit31 显式丢掉。
+        // gold32 实际传进来的 a 恒有 bit31=0，但掩码写死，不依赖这个前提。
+        uint32_t d = (a ^ ((a >= POLY_2) ? POLY_2 : 0u)) & 0x7FFFFFFFu;
+        sD[0] = d;
+#pragma unroll
+        for(int k = 1; k < 32; k++) {
+            d = xmulModPoly31(d);
+            sD[k] = d;
+        }
+    }
+    __syncthreads();
+    for(uint32_t e = threadIdx.x; e < 128; e += blockDim.x) {
+        const uint32_t p = e >> 4;
+        const uint32_t v = e & 15u;
+        uint32_t     acc = 0;
+#pragma unroll
+        for(int j = 0; j < 4; j++) {
+            if(v & (1u << j)) acc ^= sD[(p << 2) + j];
+        }
+        tab->t[p][v] = acc;
+    }
+    __syncthreads();
+}
+
+// 与 gold32(seed2, n) 逐位一致；a 已进表 ⇒ 不再需要 seed2。
+__device__ inline uint32_t gold32_tab(uint32_t n, const gold_nibble_tab& tab)
+{
+    const uint32_t output1 = GOLD_1_SEQ_LUT[n / WORD_SIZE];
+    const uint32_t b       = GOLD_2_32_P_LUT[n / WORD_SIZE];
+    const uint32_t prod2   = tab.t[0][b & 0xFu] ^ tab.t[1][(b >> 4) & 0xFu] ^ tab.t[2][(b >> 8) & 0xFu]
+                           ^ tab.t[3][(b >> 12) & 0xFu] ^ tab.t[4][(b >> 16) & 0xFu]
+                           ^ tab.t[5][(b >> 20) & 0xFu] ^ tab.t[6][(b >> 24) & 0xFu]
+                           ^ tab.t[7][(b >> 28) & 0xFu];
+    uint32_t fstate2 = galois31MaskLFSRWord(prod2);   // fibonacciLFSR2_1bit 要非常量引用
+    return output1 ^ fibonacciLFSR2_1bit(fstate2);
+}
+
 // Compute 32 bits of the Gold sequence starting from bit n
 __device__ inline uint32_t gold32n(uint32_t seed2, uint32_t n)
 {

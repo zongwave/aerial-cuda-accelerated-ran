@@ -2065,10 +2065,15 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
 
     if (enable_scrambling) {
         const uint32_t cinit_val = TB_params->cinit;
+        // 每块一次：a 只由 cinit 决定 ⇒ 用 8x16 nibble 表替掉每线程 31 步串行 GF(2) 模乘。
+        // 表 512B + 递推暂存 128B 静态 shared；位级依据见 descrambling.cuh / opt/tools/goldmul_tab_1223.cu。
+        __shared__ gold_nibble_tab gold_tab;
+        __shared__ uint32_t       gold_sD[32];
+        gold_nibble_build(cinit_val, &gold_tab, gold_sD);
         for (int i = threadIdx.x; i <= rounded_Er_elements; i += blockDim.x) {
 	       // Heads up: if 2nd gold32 argument isn't divisible by 32, the gold32 returns the sequence 2nd_arg // 32. Offset it in tmp_final_index below.
 	       // For the same reason, CB_scrambling_vals needs to have (rounded_Er_elements + 1) elements
-	       CB_scrambling_vals[i] = gold32(cinit_val, gold32_CB_start_output + (i << ELEMENT_BITS));
+	       CB_scrambling_vals[i] = gold32_tab(gold32_CB_start_output + (i << ELEMENT_BITS), gold_tab);
         }
     }
     __syncthreads();
