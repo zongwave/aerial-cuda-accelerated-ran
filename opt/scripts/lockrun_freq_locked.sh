@@ -22,6 +22,20 @@ KEEP_LOCK=${KEEP_LOCK:-0}
 # pgrep 有十几秒时间窗（容量轮的 bench 比 gate 晚起 15 秒）⇒ 必须用 flock 原子占卡。
 exec 8>"/tmp/gpu${GPU_ID}.flock"
 flock -n 8 || { echo "GPU#${GPU_ID} 已被别的测试链 flock 占着 ⇒ 不起跑（宁等不测脏数）"; exit 4; }
+
+# **bench 身份守卫**（12-23 09:23 抓到的第二个坑）：`run31.sh` 的默认 `$BD=$P/benchdir` 是
+# **Dec 22 08:10 那构（3cb3b0a7）**，而容量臂 10 轮用的都是 `bench_clone`（Dec 22 13:02 构，82f41c66）。
+# 锁频臂首枚 `zE50lk_r2` 忘了改 BENCHDIR ⇒ 跑出错位的 bench，三条链齐刷刷 ×1.22~1.27（正好是
+# 2475/1980 的时钟比），账就没法读（评分器靠 `bench=` 指纹把它分到了另一组，没混进同臂——这是运气好）。
+# 所以：默认就用臂那颗 bench，并且**动手之前先核 md5**，对不上直接不起跑。
+export BENCHDIR=${BENCHDIR:-$P/bench_clone}
+EXPECT_BENCH=${EXPECT_BENCH:-82f41c66}
+BM=$(md5sum "$BENCHDIR/cubb_gpu_test_bench/cubb_gpu_test_bench" 2>/dev/null | cut -c1-8)
+if [ "$EXPECT_BENCH" != "any" ] && [ "$BM" != "$EXPECT_BENCH" ]; then
+  echo "bench 身份对不上：$BENCHDIR = ${BM:-取不到 md5}，期望 $EXPECT_BENCH ⇒ 不起跑（要故意换就 EXPECT_BENCH=any 显式覆盖）"
+  exit 5
+fi
+echo "bench 身份 OK：$BENCHDIR = $BM"
 MODE=${1:?mode}; YAML=${2:?yaml}; K=${3:?K}; TAG=${4:?tag}; LIBDIR=${5:-$P/libs/E}
 OUT=$P/runs31/$TAG
 [ -f "$YAML" ] || { echo "找不到 yaml: $YAML"; exit 2; }
@@ -57,6 +71,7 @@ mkdir -p "$P/runs31/$TAG"
     sleep 20
   done ) &
 AFF_SAMPLER=$!
+
 bash "$P/tools/run31.sh" "$MODE" "$YAML" "$K" "$TAG" "$LIBDIR"; RC=$?
 kill "$AFF_SAMPLER" 2>/dev/null
 END=$(date -u '+%F %T')
@@ -70,6 +85,7 @@ mkdir -p "$OUT"
   echo "命令: nvidia-smi -i $GPU_ID -lgc $FREQ  （跑完 $([ "$KEEP_LOCK" = 1 ] && echo '未还原 KEEP_LOCK=1' || echo '已 -rgc 还原')）"
   echo "注意: run31.sh 仍传 --no_gpu_config ⇒ measure.py 里那行 [gpu-config] apply=False 说的是它自己没动手，"
   echo "      卡是我们从外面锁的 ⇒ 读这行别误判成'没锁'，以本文件与 gpu_watch.txt 为准。"
+  echo "bench=$BM  BENCHDIR=$BENCHDIR   （容量臂口径：bench_clone=82f41c66）"
   echo "gpu_watch 里 clocks 采样: $(grep -o '[0-9]\{4\}, *[0-9]\+' "$OUT/gpu_watch.txt" 2>/dev/null | cut -d, -f1 | sort -n | uniq -c | tr '\n' ' ' | head -c 400)"
 } > "$OUT/CLOCK_LOCK_NOTE.txt" 2>&1
 cat "$OUT/CLOCK_LOCK_NOTE.txt"
