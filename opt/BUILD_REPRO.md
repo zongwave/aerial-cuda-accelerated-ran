@@ -798,7 +798,9 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   待验证线索：PUSCH 的 med ≈1200µs **大于 1ms 槽宽** ⇒ UL 工作必然跨槽溢出进 DL 段；这与
   "j2/j3/j5 贵、j0/j1/j6 便宜"的形状相符，但**尚未证实**。
   ⇒ **诊断轮的窗口要覆盖整段 DL 连续段 j0..j6**（不是只盯交接那根）：workload 相同 ⇒
-  j3 与 j0/j6 的 per-kernel 差值**逐字就是争用**，无需再猜配置。工具 `.31:tools/pdsch_pos_1223.py`。
+  j3 与 j0/j6 的 per-kernel 差值**逐字就是争用**，无需再猜配置。工具 `opt/scripts/pdsch_slot_position.py`
+  （同步一份 `.31:tools/`；`--runs` 选轮次，`--budget` 是 CMCC 配置里的预算，**不要为了出数去改它**；
+  已在 `.31` 用 9 轮档案复现上表，空档案目录会 rc=1 拒绝出空表）。
   **靶子**：给 PDSCH 链买回 **≥20µs/槽** 结构性余量（358→≤338）；优先落在 j3。
   ⚠ 已判死不开二价：green-context 分区（UL −220µs 但 DL ×2.6）、`cp.async` 预取（UL −26~−66µs 但 PDSCH 破线）、
   opt1222-MERGE。任何改动仍须过**位级 golden（bit-exact）→ 同臂 ≥6 轮 → 跨壳**。
