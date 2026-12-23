@@ -21,8 +21,10 @@ HEAD = ["ID", "Kernel Name", "gpu__time_duration.sum",
 UNITS = ["", "", "us", "%", "%", "%", "byte", "byte", "byte", "%", "%", "register/thread", "cycle"]
 
 
-def csv_of(rows):
-    out = [",".join('"%s"' % c for c in HEAD), ",".join('"%s"' % c for c in UNITS)]
+def csv_of(rows, head=None, units=None):
+    head = head or HEAD
+    units = units or UNITS
+    out = [",".join('"%s"' % c for c in head), ",".join('"%s"' % c for c in units)]
     for r in rows:
         out.append(",".join('"%s"' % c for c in r))
     return "\n".join(out) + "\n"
@@ -77,6 +79,39 @@ def main():
         io.open(f, "w", encoding="utf-8").write(csv_of([row("361.3", "41.0", "52.0", "46.0", "175000000")]))
         rc, out = run(f)
         cases.append(("175MB/361.3us ⇒ 报 484GB/s（≈56%）", "484 GB/s" in out, out))
+        # 8) 【12-23 回归】ncu 2025.3.0 的 `--page raw` 里 DRAM 那一路叫
+        #    **`gpu__dram_throughput.*`**，不是 `dram__throughput.*`。只认老命名时，
+        #    明明采到的一轮被读成"采不到"，白扔了一次 UL roofline 板窗（14 passes × 2 launch）。
+        #    这一例就是钉住那个命名，别再让它把有数据的轮判成没数据。
+        f = os.path.join(tmp, "renamed.csv")
+        head8 = list(HEAD)
+        head8[5] = "gpu__dram_throughput.avg.pct_of_peak_sustained_elapsed"
+        io.open(f, "w", encoding="utf-8").write(
+            csv_of([row("361.3", "70.0", "80.0", "78.0", "210000000")], head8))
+        rc, out = run(f)
+        cases.append(("gpu__dram_throughput 命名也认（12-23 修正）",
+                      "带宽受限" in out and rc == 0, out))
+        # 9) pct 那一路整个缺位、只剩 dram__bytes.sum.per_second ⇒ 走**下限**折算：
+        #    600/864 = 69.4% ≥ 65% ⇒ 可判带宽受限，但必须自曝"是折算的下限"。
+        head9 = HEAD[:6] + ["dram__bytes.sum.per_second"] + HEAD[6:]
+        units9 = UNITS[:6] + ["byte/s"] + UNITS[6:]
+        f = os.path.join(tmp, "fallback_hi.csv")
+        r9 = row("361.3", "70.0", "80.0", "", "")
+        r9 = r9[:6] + ["600000000000"] + r9[6:]
+        io.open(f, "w", encoding="utf-8").write(csv_of([r9], head9, units9))
+        rc, out = run(f)
+        cases.append(("只有 per_second ⇒ 折算 69%（标下限）判带宽",
+                      "带宽受限" in out and "下限" in out and rc == 0, out))
+        # 10) 同一折算路径但只有 200GB/s(=23%) ⇒ **不许**因为"总算有个折算值"就往带宽上靠
+        f = os.path.join(tmp, "fallback_lo.csv")
+        r10 = row("361.3", "82.0", "35.0", "", "")
+        r10 = r10[:6] + ["200000000000"] + r10[6:]
+        io.open(f, "w", encoding="utf-8").write(csv_of([r10], head9, units9))
+        rc, out = run(f)
+        # 注意别拿 `"带宽受限" not in out` 断言——文件末尾那行判据说明里本来就有这三个字，
+        # 要断的是**这一枚 launch 自己的标签**。
+        cases.append(("折算只有 23% ⇒ 不判带宽（该走算力受限）",
+                      "⇒ **算力受限**" in out and "⇒ **带宽受限**" not in out and rc == 0, out))
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)

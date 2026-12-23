@@ -21,3 +21,4 @@ cmake-build-*/
 5GModel/nr_matlab/*/*.asv
 5GModel/nr_matlab/.vscode/*.*
 5GModel/nr_matlab/core.*
+__pycache__/
