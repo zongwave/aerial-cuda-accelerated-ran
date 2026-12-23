@@ -15,6 +15,12 @@
 #     按真实 launch 全采会吃掉整个板窗；采够 2 次直接掐掉 target。
 #     bench 侧 `-w/-u` **保持母本轮（prof_k50_r2）原值 200/5**，不为省时间改小——
 #     改小等于换问题规模，采出来的占比就不能和 62.9% 那份结论对齐。
+#
+# 已知偏差（不影响"受限类型"判定，但记下来免得日后误用这组绝对数）：
+#   容量轮外壳是 `CUDA_MPS_PIPE_DIRECTORY=. … numactl --cpunodebind=4 --membind=4 bench …`，
+#   本脚本没套 numactl——CPU/内存亲和不改 device 侧计数器；且板上当前**没有** MPS 守护
+#   （`pgrep -af mps` 为空），那个环境变量是空转。
+#   vectors 已核：E2/acar 与 acar 两份 `vectors-50.yaml` md5 相同（a7473e84…），不存在选错目录。
 set -uo pipefail
 P=$HOME/wzong/workspace/airan
 GPU_ID=${GPU_ID:-4}
