@@ -18,7 +18,10 @@ MAIN_PID=${MAIN_PID:-3911140}
 LOCKF=/tmp/gpu${GPU_ID}.flock
 TSV=$P/runs31/probe1980_1223.tsv
 DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-8} * 3600 ))
-PATT='lkfinal2_1223\.sh|lkqueue2_1223\.sh|probe1980_1223\.sh|lockrun_1223\.sh|goldlk_122[3]\.sh|dlarm198[0]_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
+# ⚠ **只列"真在动卡的东西"**，绝不列 goldlk/dlarm 这两棒的名字（12-23 16:5x 实测的死锁）：
+#   ncu_both 等 goldlk+dlarm、goldlk 等 ncu_both+dlarm、dlarm 等 ncu_both+goldlk ⇒ **三棒互等，整晚一棒都没跑**。
+#   排在他后面的人是**等待者不是占用者**；顺序由显式 pid 依赖负责（goldlk 等 NCU_PID、dlarm 等 NCU_PID+GOLD_PID）。
+PATT='lkfinal2_1223\.sh|lkqueue2_1223\.sh|probe1980_1223\.sh|lockrun_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
 # 下行侧 kernel 名单（取自仓库源码 cuPHY/src/cuphy/{dl_rate_matching,descrambling,bfc}，不是猜的）
 DL_RE=${DL_RE:-'fused_dl_rm_and_modulation|fused_post_rm_scrambling|restructure_rate_matching_output|descrambleKernel|bfwMmseCoefComp'}
 log() { echo "$(date -u +%FT%TZ) [NCUB] $*"; }

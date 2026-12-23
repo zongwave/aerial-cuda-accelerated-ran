@@ -35,7 +35,9 @@ DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-10} * 3600 ))
 # （同一个坑在 pkill/pgrep 上踩过三次）；goldlk 由下面 grep -v 单独排除。
 PATT='lkfinal2_1223\.sh|lkqueue2_1223\.sh|probe1980_1223\.sh|ncu_ul_1223\.sh|lockrun_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
 # 交付容量臂也算"别人"（同上：字面量与正则不同形，不会自匹配）
-PATT_BUSY="$PATT|dlarm198[0]_1223\.sh|ncu_both_122[3]\.sh"
+# ⚠ 只算**上游**（ncu 那一棒）；**不能**把下游的 dlarm 算进来——dlarm 天生在等 goldlk，
+#    算进来就是"下游把上游堵死"的环（12-23 16:5x 三棒互等整晚的成因）。
+PATT_BUSY="$PATT|ncu_both_122[3]\.sh"
 
 log() { echo "$(date -u +%FT%TZ) [GOLDLK] $*"; }
 others_busy() {
