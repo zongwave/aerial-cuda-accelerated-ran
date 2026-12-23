@@ -89,6 +89,8 @@ GPU_CONF_RE = re.compile(r"\[gpu-config\] apply=(\w+)\s+requested_freq=(\d+)MHz"
 CLOCKS_OBS_RE = re.compile(r"clocks_sm:\s*before=(\d+)MHz\s+after=(\d+)MHz")
 # measure.py 自己承认"想锁但没锁成"（sudo 要口令）⇒ 这行本身就是"没锁"的实证
 LGC_FAIL_RE = re.compile(r"-lgc[^\n]*failed; continuing with GPU in its current state")
+# 生效亲和性：只认 bench 那条 `sh -c` 前缀里的 numactl（measure.py 现场拼的），不认 yaml
+AFF_RE = re.compile(r"--cpunodebind=(\d+)\s+--membind=(\d+)")
 SO_LINE_RE = re.compile(r"^([0-9a-f]{8,32})\s+(\S+/lib[^/]*\.so)\s*$")
 CFG_MD5_RE = re.compile(r"^cfg_md5=([0-9a-f]{32})\s+(\S+)")
 REFCHECK_RE = re.compile(r"enable_ref_check is enabled|mode=golden|--enable_ref_check")
@@ -312,6 +314,21 @@ def clock_identity(rundir):
     return "未记", None
 
 
+def affinity_identity(rundir):
+    """这一轮**实际生效**的 CPU/内存亲和性。返回 `(标签, 来源)`；没档案证据 ⇒ `("未记", None)`。
+
+    为什么不能读 yaml：`measure/cli.py` 是"CLI 给了就覆盖 yaml"，而档案里那份 yaml 一直写着
+    `numa: 5`，实测那几轮跑的是壳显式传的 `--numa 4` ⇒ **拿 yaml 当证据会记错口径**（复审点名的隐患）。
+    可信的只有 bench 那条 `sh -c ... numactl --cpunodebind=N --membind=N ...` 前缀，
+    所以跑分壳外面趁轮子活着把它抄进 `effective_affinity.txt`。
+    """
+    txt = read_all(rundir, ("effective_affinity.txt",))
+    m = AFF_RE.search(txt)
+    if not m:
+        return "未记", None
+    return "numa%s/%s" % (m.group(1), m.group(2)), "effective_affinity.txt"
+
+
 def identity(rundir, tag):
     """这一轮的指纹：`.so` 集合 / bench / K / 卡 uuid / 配置 / 跑分壳。
 
@@ -327,6 +344,7 @@ def identity(rundir, tag):
     cfg, cfgsrc, cfgeff = cfg_identity(rundir, mk.group(1) if mk else None)
     harness, hsrc = harness_identity(rundir)
     clk, clksrc = clock_identity(rundir)
+    aff, affsrc = affinity_identity(rundir)
     return {
         "so": "+".join("%s=%s" % (k, sos[k]) for k in sorted(sos)) or None,
         # 分组用 8 位归一键：仓库壳(32 位)与自研壳(8 位)记的是同一颗库时必须分进同一组，
@@ -339,6 +357,7 @@ def identity(rundir, tag):
         "cfg": cfg, "cfgsrc": cfgsrc, "cfgeff": cfgeff,
         "harness": harness, "harness_src": hsrc,
         "clock": clk, "clock_src": clksrc,
+        "aff": aff, "aff_src": affsrc,
     }
 
 
@@ -392,6 +411,9 @@ def score(tag, rj, rundir, min_margin, allow):
         if b0 - b1 >= 300:
             notes.append("不锁频口径：SM 从 %dMHz 掉到 %dMHz（-%dMHz）⇒ 逐 slot 数里含功率下沉，别当纯 kernel 差读"
                          % (b0, b1, b0 - b1))
+    if affinity_identity(rundir)[0] == "未记":
+        notes.append("本轮没有生效亲和性的档案证据：yaml 里的 gpu/numa 只是 CLI 没给时的默认值，不作证据"
+                         "（取证办法见 affinity_identity 的注释）")
     for k in keys:
         for ch, val in j[k].items():
             if isinstance(val, list):
@@ -469,14 +491,15 @@ def score(tag, rj, rundir, min_margin, allow):
     line += " | 守卫 " + gwhy
     if not gok and "missing_guard" in allow:
         line += "（已放宽）"
-    idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s clock=%s]" % (
+    idlabel = "id[so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s clock=%s aff=%s]" % (
         ident["so"] or "-", ident["bench"] or "-", ident["K"] or "-",
         (ident["cfg"][:8] + ("@" + ident["cfgsrc"] if ident["cfgsrc"] else "")
          + ("/有效" + ident["cfgeff"][:8] if ident.get("cfgeff") else "/有效未归档"))
         if ident["cfg"] else "未归档",
         ident["gpu"][:20],
         (ident["harness"] or "未归档") + ("@" + ident["harness_src"] if ident["harness_src"] else ""),
-        ident.get("clock") or "未记")
+        ident.get("clock") or "未记",
+        ident.get("aff") or "未记")
     line += " | " + idlabel
 
     if disq:
@@ -541,7 +564,7 @@ def main():
         cfgkey = (("eff:" + ident["cfgeff"][:8]) if ident.get("cfgeff")
                   else (("raw:" + ident["cfg"][:8]) if ident.get("cfg") else None))
         key = (ident.get("so_key"), ident.get("bench"), ident.get("K"), cfgkey,
-               ident.get("gpu"), ident.get("harness"), ident.get("clock"))
+               ident.get("gpu"), ident.get("harness"), ident.get("clock"), ident.get("aff"))
         groups.setdefault(key, []).append(tag)
     if not groups:
         print("   没有一轮过硬门 ⇒ 谈不上轮数", file=sys.stderr)
@@ -550,10 +573,10 @@ def main():
     best_key, best_tags = ranked[0]
     print("   按指纹分组（这才是 --need 的口径）：")
     for key, tags in ranked:
-        so, bench, kk, cfg, gpu, harness, clock = key
-        print("     so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s clock=%s ⇒ PASS %d/%d：%s"
+        so, bench, kk, cfg, gpu, harness, clock, aff = key
+        print("     so=%s bench=%s K=%s cfg=%s gpu=%s harness=%s clock=%s aff=%s ⇒ PASS %d/%d：%s"
               % (so or "-", bench or "-", kk or "-", cfg or "未归档",
-                 (gpu or "-")[:24], harness or "未归档", clock or "未记",
+                 (gpu or "-")[:24], harness or "未归档", clock or "未记", aff or "未记",
                  len(tags), a.need, " ".join(tags)))
     if len(ranked) > 1:
         print("   ⚠ 这批档案里存在**多个指纹**（上面 %d 组）⇒ 混臂/混配置的轮不许合并计数；"
