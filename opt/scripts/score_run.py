@@ -156,7 +156,8 @@ def clock_gate(rundir, claim):
     if mm is None:
         return "NOCOVER", "时钟流水未覆盖本轮窗口（窗口来源 %s）⇒ 实测不可主张" % how
     avg, cmin, cmax, n = mm
-    stt, why = cw.verdict(claim, avg, CLOCKS["peak"], CLOCKS["tol"], CLOCKS["floor"])
+    stt, why = cw.verdict(claim, avg, CLOCKS["peak"], CLOCKS["tol"], CLOCKS["floor"],
+                         cmin=cmin, cmax=cmax)
     txt = "实测 SM %d~%d 均值 %.0fMHz（%d 采样）vs 自述 %s" % (cmin, cmax, avg, n, claim or "未记")
     return stt, (txt + " — " + why if why else txt)
 

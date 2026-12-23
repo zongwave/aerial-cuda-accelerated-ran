@@ -101,19 +101,35 @@ def measure(rows, st, en, need=3):
     return (sum(win) / len(win), min(win), max(win), len(win))
 
 
-def verdict(claim, avg, peak, tol=1.0, floor=97.0):
-    """自述口径 vs 实测均值。返回 `(status, why)`，status ∈ OK / MISMATCH / UNKNOWN。
+def verdict(claim, avg, peak, tol=1.0, floor=97.0, cmin=None, cmax=None):
+    """自述口径 vs 实测时钟。返回 `(status, why)`，status ∈ OK / MISMATCH / UNKNOWN。
 
     **单一事实源**：`clock_audit_1223.py`（离线核账）和 `score_run.py`（验收硬门）都必须走这里。
     两处各写一份判据，迟早会互相矛盾，而"两个官方工具给出相反结论"比没有门更糟。
+
+    锁频口径有**两条**判据，缺一条就会漏（12-23 一天之内两条都有实证）：
+      ① **均值**必须贴在 N（容差 tol）——抓"整轮口径就不对"（`zE50lk_r8`：自述 lgc1980，均值 2385）。
+      ② **每一个采样**都必须在 N±tol（给了 `cmin/cmax` 才生效）——抓**短暂逃逸**。
+         只看均值会漏：真锁频轮实测是 `min=max=1980`（`zE50lk_r3/r5/r6` 三枚全平），
+         而 `zE50lk_r7` 有 5 个采样窜到 2520（我 14:20:5x 误 `-rgc` 造成的），均值 2003.9 刚好越过 1%；
+         同样形状只要 3 个采样（均值 1994.3，偏 0.72%）就会被均值判"对得上"，可那一枚里有一根
+         slot 翘到 **3118.9µs**。**锁住的卡物理上不可能读出 >N 的采样**——出现即"锁没保持住"，
+         跟偏移多少无关。所以边界是**定义**不是容差：给 cmin/cmax 就按定义查。
     """
     m = re.fullmatch(r"lgc(\d+)", claim or "")
     if m:
         tgt = int(m.group(1))
         off = abs(avg - tgt) / tgt * 100.0
-        if off <= tol:
-            return ("OK", "")
-        return ("MISMATCH", "自述锁 %dMHz，实测均值 %.1f（偏 %.1f%%）" % (tgt, avg, off))
+        if off > tol:
+            return ("MISMATCH", "自述锁 %dMHz，实测均值 %.1f（偏 %.1f%%）" % (tgt, avg, off))
+        if cmax is not None and cmax > tgt * (1.0 + tol / 100.0):
+            return ("MISMATCH", "自述锁 %dMHz 但窗口内实测出现过 %dMHz——**锁没保持住**"
+                    "（均值 %.1f 在容差内，是短暂逃逸；锁住的卡不该有任何一个采样高于锁值）"
+                    % (tgt, cmax, avg))
+        if cmin is not None and cmin < tgt * (1.0 - tol / 100.0):
+            return ("MISMATCH", "自述锁 %dMHz 但窗口内实测下探到 %dMHz（锁的下限没生效，"
+                    "均值 %.1f 被抬平看不出来）" % (tgt, cmin, avg))
+        return ("OK", "")
     if claim == "boost":
         pk = peak or 0
         if pk and avg >= pk * floor / 100.0:

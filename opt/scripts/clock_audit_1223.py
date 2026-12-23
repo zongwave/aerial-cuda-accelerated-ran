@@ -22,28 +22,23 @@ _spec = importlib.util.spec_from_file_location(
     "clock_window_1223", os.path.join(HERE, "clock_window_1223.py"))
 cw = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(cw)
 
-CLAIM_RE = re.compile(r"freq_source=.*?(\d{3,4})\s*MHz", re.S)
+# **口径解析不在这里写第二份**（12-23 实测到的真事故）：本文件原来自带一个 claim()，
+# 里面那条 `re.search(r"-lgc .*failed", txt)` 要求 `-lgc` 后面紧跟空格，而 bench 日志的真实形状是
+# `['-i', '4', '-lgc', '1980'] failed; continuing with GPU in its current state`（`-lgc` 后面是引号）
+# ⇒ 它把 `zE_r1..r9` 那批 boost 轮全读成**未记**，而 `score_run.clock_identity` 读成 **boost**——
+# 同一枚档案、两个官方工具、两种口径。修法不是把这条正则改对，而是**删掉这份副本**：
+# 口径只认 `score_run.clock_identity()` 一处（判据本身仍只在 `clock_window.verdict()` 一处）。
+try:
+    import score_run as _S          # 同目录；score_run 只在 main() 里解析参数，import 无副作用
+    _CLOCK_IDENTITY = _S.clock_identity
+except Exception as _e:             # noqa: BLE001
+    print("读不到 score_run.py（%s）⇒ 无法解析频率口径" % _e, file=sys.stderr)
+    raise SystemExit(2)
 
 
 def claim(d):
-    """档案**自己声称**跑在什么口径：('lgc1980'|'boost'|'未记', 依据)。与 score_run 同口径。"""
-    note = os.path.join(d, "CLOCK_LOCK_NOTE.txt")
-    if os.path.isfile(note):
-        # 与 score_run.clock_identity 同口径：note 里没写频率 ⇒ "锁过但不知锁到几" = lgc?
-        m = CLAIM_RE.search(open(note, errors="replace").read())
-        return ("lgc%s" % m.group(1) if m else "lgc?"), "CLOCK_LOCK_NOTE.txt"
-    txt = ""
-    for n in ("run.log", "shell.out", "summary.txt"):
-        p = os.path.join(d, n)
-        if os.path.isfile(p):
-            txt += open(p, errors="replace").read()
-    m = re.search(r"\[gpu-config\].*?apply=(\w+).*?(\d{3,4})\s*MHz", txt, re.S)
-    if m:
-        return (("lgc%s" % m.group(2)) if m.group(1).lower() in ("true", "1", "yes")
-                else "boost"), "run.log:gpu-config"
-    if re.search(r"-lgc .*failed", txt):
-        return "boost", "run.log:lgc_failed"
-    return "未记", None
+    """档案**自己声称**跑在什么口径。转调 `score_run.clock_identity`，不再自带解析。"""
+    return _CLOCK_IDENTITY(d)
 
 
 def main():
@@ -87,7 +82,7 @@ def main():
             else:
                 avg, cmin, cmax, n = mm
                 rec.update(cmin=cmin, cavg=round(avg, 1), cmax=cmax, n=n)
-                stt, why = cw.verdict(cl, avg, peak, a.tol, a.boost_floor)
+                stt, why = cw.verdict(cl, avg, peak, a.tol, a.boost_floor, cmin=cmin, cmax=cmax)
                 rec["status"] = stt
                 if why:
                     rec["why"] = why

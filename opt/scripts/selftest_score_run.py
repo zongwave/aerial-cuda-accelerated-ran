@@ -362,6 +362,28 @@ def main():
                       rc == 1 and " PASS " in out and "时钟自述与实测不符" in out
                       and "PASS 1/2" in out, out))
 
+        # 硬门 D 的第二条腿：**短暂逃逸**。真锁频轮的实测是 min=max=1980（板上 r3/r5/r6 三枚全平），
+        # 而 r7 有 5 个采样窜到 2520（我当时误 `-rgc`）——均值 2003.9 刚好越过 1% 才被均值判据抓到；
+        # 同样形状只要 3 个采样（均值 1994.3，偏 0.72%）均值判据就放过了，可那一枚里有一根 slot
+        # 翘到 3118.9µs。**锁住的卡不可能读出高于锁值的采样**，所以这里按定义查边界，不按偏移查。
+        c_esc = make_run(root, "clk_escape", clock_note=CN)
+        # 15s 一采 × 37min ≈ 113 个采样（与板上真实流水同量级——样本数决定均值能被几次逃逸抬起来，
+        # 只有 36 个采样的话 3 次逃逸就把均值推过 1% 了，那条旁证就失去意义）
+        esc = []
+        for i in range(111):
+            tot = 5 + 20 * i                       # 09:00:05 起，每 20s 一个
+            esc.append(("2026-12-23 %02d:%02d:%02d" % (9 + tot // 3600, (tot // 60) % 60, tot % 60), 1980))
+        for i in (30, 31, 32):                     # 三次逃逸，和 r7 同量级（r7 是 5 次）
+            esc[i] = (esc[i][0], 2520)
+        csv_esc = wcsv("clk_escape.csv", esc)
+        rc, out = run([c_esc], extra=["--clocks-csv", csv_esc])
+        cases.append(("硬门 D：均值在容差内但采样逃逸到 2520 ⇒ 仍 FAIL",
+                      rc == 1 and "锁没保持住" in out, out))
+        # 均值判据在这个形状下确实会放过——用来证明"第二条腿不是装饰"
+        mean_only = sum(c for _t, c in esc) / float(len(esc))
+        cases.append(("（旁证）该形状均值偏离 %.2f%% < 1%% ⇒ 只看均值会漏" % (abs(mean_only - 1980) / 1980 * 100),
+                      abs(mean_only - 1980) / 1980 * 100.0 < 1.0, ""))
+
         # 6) 真超预算 ⇒ FAIL（不是 NA）
         d = make_run(root, "late", margin=-40.0)
         rc, out = run([d])
