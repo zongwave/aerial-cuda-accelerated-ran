@@ -1,0 +1,87 @@
+--- a/fmtlog.h
++++ b/fmtlog.h
+@@ -158,6 +158,12 @@
+   // Get current log level
+   static inline LogLevel getLogLevel();
+ 
++  // PATCH(acar 26-3): 26-3 的 ml_chest_logging.hpp 在**自己**决定要不要格式化之前先问一次级别
++  // （`if (!enabled || !fmtlog::checkLogLevel(level)) return;`），fmtlog 2.0.0 没暴露这个判定。
++  // 签名/语义照上游 master：master 的实现就是 `logLevel >= currentLogLevel`，与本文件 FMTLOG 宏里
++  // 那句 `if (level < fmtlog::getLogLevel()) break;` 完全等价 ⇒ 不是新语义。
++  static inline bool checkLogLevel(LogLevel logLevel) noexcept;
++
+   // Run a polling thread in the background with a polling interval
+   // Note that user must not call poll() himself when the thread is running
+   static void startPollingThread(int64_t pollInterval = 1000000);
+@@ -188,8 +194,12 @@
+   typedef const char* (*FormatToFn)(fmt::string_view format, const char* data, MemoryBuffer& out, int& argIdx,
+                                     std::vector<fmt::basic_format_arg<Context>>& args);
+ 
++  // PATCH(acar 26-3): 26-3 的 ml_chest_logging.hpp 从类外调用这些 static；上游 fmtlog master
++  // 已把它们放进 public 区。这里只对齐访问说明符，函数体一个字符没动。
++ public:
+   static void registerLogInfo(uint32_t& logId, FormatToFn fn, const char* location, LogLevel level,
+                               fmt::string_view fmtString);
++ private:
+ 
+   // https://github.com/MengRao/SPSC_Queue
+   template<uint32_t Bytes = 1 << 20>
+@@ -406,10 +416,12 @@
+     return fmt::detail::mapped_type_constant<Arg, Context>::value == fmt::detail::type::cstring_type;
+   }
+ 
++ public:  // PATCH(acar 26-3): 见上（ml_chest 用它对 string_view 参数做 static_assert）
+   template<typename Arg>
+   static inline constexpr bool isString() {
+     return fmt::detail::mapped_type_constant<Arg, Context>::value == fmt::detail::type::string_type;
+   }
++ private:  // PATCH(acar 26-3): 恢复原访问区
+ 
+   template<typename Arg>
+   static inline constexpr bool needCallDtor() {
+@@ -560,6 +572,7 @@
+     }
+   }
+ 
++ public:  // PATCH(acar 26-3): 见上，formatTo 同批放开
+   template<typename... Args>
+   static const char* formatTo(fmt::string_view format, const char* data, MemoryBuffer& out, int& argIdx,
+                               std::vector<fmt::basic_format_arg<Context>>& args) {
+@@ -587,6 +600,7 @@
+     return ret;
+   }
+ 
++ private:  // PATCH(acar 26-3): 恢复原访问区
+   template<bool Reorder, typename... Args>
+   static constexpr fmt::string_view unNameFormat(fmt::string_view in, uint32_t* reorderIdx, const Args&... args) {
+     constexpr size_t num_named_args = fmt::detail::count<isNamedArg<Args>()...>();
+@@ -656,7 +670,11 @@
+       fmt::detail::check_format_string<typename UnrefPtr<fmt::remove_cvref_t<Args>>::type...>(format);
+     }
+     if (!logId) {
+-      auto unnamed_format = unNameFormat<false>(fmt::detail::to_string_view(format), nullptr, args...);  // PATCH(acar): fmt10
++      // PATCH(acar): fmt10 —— 再修一刀：26-3 传进来的是 fmt::format_string<Args...>（编译期校验的
++      // 格式串），fmt10 里 fmt::detail::to_string_view 对它**返回 void**（报 "invalid use of void
++      // expression"）。上游 master 用的是 fmt::string_view(format)，靠 basic_format_string 到
++      // basic_string_view 的转换，对 const char* / string_view / format_string 三种入参都成立。
++      auto unnamed_format = unNameFormat<false>(fmt::string_view(format), nullptr, args...);  // PATCH(acar): fmt10
+       registerLogInfo(logId, formatTo<Args...>, location, level, unnamed_format);
+     }
+     constexpr size_t num_cstring = fmt::detail::count<isCstring<Args>()...>();
+@@ -724,6 +742,16 @@
+   return fmtlogWrapper<>::impl.currentLogLevel;
+ }
+ 
++// PATCH(acar 26-3): 实现逐字取自上游 master 的 checkLogLevel。
++template<int _>
++inline bool fmtlogT<_>::checkLogLevel(LogLevel logLevel) noexcept {
++#ifdef FMTLOG_NO_CHECK_LEVEL
++  return true;
++#else
++  return logLevel >= fmtlogWrapper<>::impl.currentLogLevel;
++#endif
++}
++
+ #define __FMTLOG_S1(x) #x
+ #define __FMTLOG_S2(x) __FMTLOG_S1(x)
+ #define __FMTLOG_LOCATION __FILE__ ":" __FMTLOG_S2(__LINE__)
