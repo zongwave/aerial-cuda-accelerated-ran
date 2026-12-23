@@ -62,7 +62,13 @@ START=$(date -u '+%F %T')
 # 唯一可信的是 bench 那条 `sh -c` 前缀里的 `numactl --cpunodebind=N --membind=N`（measure.py 现场拼的），
 # 所以趁轮子活着把它抄进档案。放在**壳外**做 ⇒ run31.sh 的 harness md5 不变，同臂轮数不被拆散。
 mkdir -p "$P/runs31/$TAG"
-( for i in $(seq 1 500); do
+# ⚠ **fd 必须就地关掉**（12-23 12:45 事故根因）：这个采样器是 flock 持锁之后 fork 出来的，
+# 天然继承 fd 8。`kill $AFF_SAMPLER` 只杀得到子壳，杀不到正在 `sleep 20` 的孙进程，
+# 而孙进程手里那份 fd 8 就是锁本身 ⇒ 上一枚退出后锁还被握着 ~20s，
+# 下一枚 `flock -n` 抢不到 ⇒ rc=4 秒退（r6/r7 两枚就是这么丢的）。
+# 关掉 fd 之后，孙进程即使还活着也不持有锁；下面的 pkill 只是顺手收尸。
+( exec 8>&- 9>&-
+  for i in $(seq 1 500); do
     # 只认**我们自己那条 bench 命令行**上的 numactl/CUDA_VISIBLE_DEVICES（共享机上别人的 numactl 不算证据）
     line=$(ps -eo args 2>/dev/null | grep cubb_gpu_test_bench | grep -v grep | head -1)
     aff=$(printf '%s\n' "$line" | grep -m1 -o 'numactl --cpunodebind=[0-9]\+ --membind=[0-9]\+')
@@ -73,7 +79,9 @@ mkdir -p "$P/runs31/$TAG"
 AFF_SAMPLER=$!
 
 bash "$P/tools/run31.sh" "$MODE" "$YAML" "$K" "$TAG" "$LIBDIR"; RC=$?
+pkill -P "$AFF_SAMPLER" 2>/dev/null   # 先收孙进程（正在 sleep 的那颗）
 kill "$AFF_SAMPLER" 2>/dev/null
+wait "$AFF_SAMPLER" 2>/dev/null
 END=$(date -u '+%F %T')
 AFTER=$(q clocks.sm)
 
