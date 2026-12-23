@@ -122,6 +122,22 @@ def main():
         o2 = p2.stdout + p2.stderr
         cases.append(("--static-mb 0 ⇒ 不炸且不报假比值",
                       p2.returncode == 0 and "实测/静态" not in o2 and "没给" in o2, o2))
+        # 12) 目录输入：一种核一棒 ⇒ 产物是 `<根>/<核名>/sol_raw.csv` 一棵树，
+        #     判读必须一次吞下整棵树（漏掉某一种 = 那枚核"没测过"，不是"没问题"）。
+        root = os.path.join(tmp, "dl")
+        for kn, dram in (("kA", "78.0"), ("kB", "12.0")):
+            os.makedirs(os.path.join(root, kn))
+            io.open(os.path.join(root, kn, "sol_raw.csv"), "w", encoding="utf-8").write(
+                csv_of([row("100.0", "70.0", "80.0", dram, "210000000")]))
+        rc, out = run(root)
+        cases.append(("目录输入 ⇒ 两种核都判到",
+                      rc == 0 and "2 行" in out and "带宽受限" in out
+                      and out.count("⇒ **带宽受限**") == 1, out))
+        # 13) 空目录 ⇒ 必须非 0 且说清"没采到 ≠ 没问题"
+        os.makedirs(os.path.join(tmp, "empty_dir"))
+        rc, out = run(os.path.join(tmp, "empty_dir"))
+        cases.append(("空目录 ⇒ 非 0 且写明没采到",
+                      rc == 2 and "没采到" in out, out))
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
