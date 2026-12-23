@@ -8,8 +8,11 @@ GPU_ID=${GPU_ID:-4}
 YAML=$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml
 PW=$(cat $HOME/.sudo_pw)
 nv() { printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi "$@" >/dev/null 2>&1; }
+# 时钟守卫（12-23 抓到 zE50lk_r8 被越权 -rgc 打成 boost 口径）：见 clock_guard_1223.sh 头部说明
+source "$(dirname "${BASH_SOURCE[0]}")/clock_guard_1223.sh" \
+  || { echo "缺 clock_guard_1223.sh ⇒ 不许动时钟（宁停不脏）"; exit 7; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
-trap '{ nv -i '"$GPU_ID"' -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
+trap '{ nv_clock -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
 
 echo "==== 收尾监视器启动 $(date -u '+%F %T')：等 v1 lkqueue 退出 ===="
 while pgrep -f "bash tools/lkqueue_1223.sh" >/dev/null 2>&1; do sleep 60; done
@@ -32,5 +35,5 @@ echo "==== $(date -u '+%F %T') 容量臂齐了，跑 K=43 上限探针 zE43lk_r1
 KEEP_LOCK=0 GPU_ID=$GPU_ID bash $P/tools/lockrun_1223.sh cap "$YAML" 43 zE43lk_r1 "$P/libs/E" <<<"$PW"
 RC43=$?
 echo "---- zE43lk_r1 rc=$RC43 $(date -u '+%F %T') ----"   # 修：原来写的是 $@（空）
-nv -i "$GPU_ID" -rgc; sleep 2
+nv_clock -rgc; sleep 2
 echo "==== 全部结束 $(date -u '+%F %T') clocks.sm=$(q)MHz ===="
