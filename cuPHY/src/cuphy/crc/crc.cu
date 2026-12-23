@@ -63,13 +63,16 @@ __device__ uint32_t   NTBS[1];
 // Pure data movement: no arithmetic is reordered => bit-exact.
 // ---------------------------------------------------------------------------
 // sp4: segmented CRC-24 for the DL PDSCH code-block CRC kernel, SEG words folded per thread.
-// ⚠ DEFAULT IS 4 ON PURPOSE: that is the arm validated on the L20 board against the CMCC config
-// (K=50, [ref_check 50 cells] PASS = bit-exact; PDSCH med 344.1 / max 359.4us in the same window where
-// the delivered build measured med 357.4 / max 369.7), and SEG only picks a loop length -- it needs no
-// new tables. The CRC-16 path (small single-CB TBs) keeps the vendor per-word loop regardless.
-// Revert switch: -DCUPHY_DL_CRC_CB_SEG=0 restores the vendor per-word multiply chain for every width.
+// [rebase 26-3] DEFAULT FLIPPED BACK TO 0.  On the 26-2 base this helper was the body of the DL
+// CB-CRC loop.  Release 26-3 rewrote crcDownlinkPdschCodeBlocksKernel (PDSCH_TB_WORDS_PER_THREAD
+// segmented/clmul + crcDownlinkPdschAlignedCodeBlocksKernel + consumeSegmentsFromTbKernel, which
+// already emits final LDPC layout), so **this helper has no call site left** -- keeping the default
+// at 4 only compiled dead code and made the file read as if DL segmentation were active.
+// The segmented CRC-24A that IS still live is the uplink TB-CRC one (CRC24A_SEG_WORDS), below.
+// To redo sp4 on 26-3: re-derive it against the new kernel and re-measure; the old PDSCH numbers
+// (med 344.1 / max 359.4 at K=50) belong to prebase-26r2-1223 and cannot be quoted here.
 #ifndef CUPHY_DL_CRC_CB_SEG
-#define CUPHY_DL_CRC_CB_SEG 4
+#define CUPHY_DL_CRC_CB_SEG 0
 #endif
 
 #if CUPHY_DL_CRC_CB_SEG
@@ -1438,11 +1441,18 @@ void dlfpReport(cudaStream_t strm)
 // Verified reproducible: with these defaults, crc.cu compiled by the *plain CMake command* has the same
 // SASS instruction count per kernel as the delivered object (cuobjdump census, 5/5 kernels equal).
 // Escape hatches: -DCRC_FOLD_PREPARE=0 -DCRC_PREP_MIN=0 (build time), CRC_PREP_MIN=0 (runtime env).
+// [rebase 26-3] These two defaults were flipped to 1 in 02b43de because the delivered 26-2 library
+// had been built with -DCRC_FOLD_PREPARE=1 -DCRC_PREP_MIN=1.  On this base **optN/optU have no call
+// sites any more** (a696dd2 dropped them: 26-3's aligned/consumeSegments kernels already removed the
+// prepare->CRC round trip), so 1 would only compile the inert fold scaffolding against a rewritten
+// PdschPerTbParams consumer and misreport what this build does.  Reset to 0; the fold body stays
+// inside the guard for whoever redoes optN on 26-3.  The 109us measured on the old base does NOT
+// carry over.
 #ifndef CRC_FOLD_PREPARE
-#define CRC_FOLD_PREPARE 1
+#define CRC_FOLD_PREPARE 0
 #endif
 #ifndef CRC_PREP_MIN
-#define CRC_PREP_MIN 1
+#define CRC_PREP_MIN 0
 #endif
 #ifndef CRC_PREP_H2D
 #define CRC_PREP_H2D 0
@@ -1586,7 +1596,6 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
         dstTbBaseOffset = sh_dstTbBaseOffset;
         numPrecedingCBs = sh_numPrecedingCbs;
     }
-#endif
 
     const uint32_t numCrcBytesPerCb = (numCodeBlocks == 1) ? 0 : LARGE_L_BYTES;
     const uint32_t numCbWords = div_round_up<uint32_t>(K, 32);
