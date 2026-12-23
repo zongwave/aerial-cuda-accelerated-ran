@@ -1019,7 +1019,7 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   `score_run.py` / `cross_shell_check.py` / `selftest_score_run.py` / `clock_audit_1223.py` /
   `clock_window_1223.py` / `clocklog31.sh` / `kprof_slot_position.py` / `pdsch_slot_position.py` /
   `check_yaml_equiv.py` / `prof_priv_1223.sh` / `probe1980_1223.sh`（`1e8237b5`）/
-  `ncu_ul_1223.sh` / `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh` / `dlarm1980_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
+  `ncu_ul_1223.sh` / `ncu_both_1223.sh`（两棒：UL + **DL**）/ `ncu_sol_1223.py` / `selftest_ncu_sol.py` / `check_golden_run.py`（硬门 E 判分器）/ `selftest_check_golden_run.py` / `goldlk_1223.sh` / `dlarm1980_1223.sh`；**仓库独有**（构建与仓库侧自检，板上用不到）：
   `build_repro.sh` / `configure_repro.sh` / `check_env.sh` / `check_doc_refs.py` / `rdeb.sh` / `mk_allreg126.sh` /
   `run_cmcc_bench.sh`（板上跑的是 `run31.sh`）；**改名对应**：仓库 `lockrun_freq_locked.sh` == 板上 `lockrun_1223.sh`
   （`f95a88e0`，故意保留两个名字：仓库里用语义名，板上历史脚本名不动以免打断正在跑的队列）。

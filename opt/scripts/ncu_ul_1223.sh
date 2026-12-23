@@ -25,13 +25,18 @@ set -uo pipefail
 P=$HOME/wzong/workspace/airan
 GPU_ID=${GPU_ID:-4}
 YAML=$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml
-PERM=$P/E2/acar/testBenches/perf            # 与 prof_k50_r2 的 cwd/vectors 同口径
+PERM=${VECROOT:-$P/E2/acar/testBenches/perf}   # 与 prof_k50_r2 的 cwd/vectors 同口径
+# VECTORS_K 可换档：`ncu_both_1223.sh` 第二棒要采**交付档**（探针实测最高 PASS 那一档），
+# 因为卡点通道只在接近上限时才有意义；第一棒保持 50 不动，是为了和 §5.5 那份占比账可比。
+VK=${VECTORS_K:-50}
 BD=$P/bench_clone; LIB=$P/libs/E
 PW=$(cat $HOME/.sudo_pw)
 KNAME=${KNAME:-eqMmseSoftDemap}
 NCU=$(command -v ncu || echo /usr/local/cuda/bin/ncu)
 LOCKF=/tmp/gpu${GPU_ID}.flock
-OUT=$P/runs31/ncu_ul_1223; mkdir -p "$OUT"
+# OUT_DIR 可覆盖：同一支脚本要能跑**下行**那一组 kernel（`ncu_both_1223.sh` 第二棒），
+# 两棒的产物必须分开落盘，否则第二棒 -f 覆盖第一棒的 sol.ncu-rep，前一棒的数据就没了。
+OUT=${OUT_DIR:-$P/runs31/ncu_ul_1223}; mkdir -p "$OUT"
 nv() { printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi "$@" >/dev/null 2>&1; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
 FREQ=$(awk '/^[[:space:]]*freq:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$YAML")
@@ -39,7 +44,7 @@ trap '{ nv -i '"$GPU_ID"' -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)M
 
 flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ 不起跑"; exit 4; }
 [ -x "$NCU" ] || { echo "找不到 ncu"; exit 2; }
-[ -f "$PERM/vectors-50.yaml" ] || { echo "缺 vectors-50.yaml"; exit 2; }
+[ -f "$PERM/vectors-$VK.yaml" ] || { echo "缺 $PERM/vectors-$VK.yaml"; exit 2; }
 BM=$(md5sum "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" | cut -c1-8)
 [ "$BM" = "82f41c66" ] || { echo "bench 身份 $BM ≠ 82f41c66（容量臂那颗）⇒ 不起跑"; exit 5; }
 
@@ -58,14 +63,14 @@ COMMON=(--clock-control none --replay-mode kernel --kernel-name "regex:$KNAME"
 cd "$PERM" || exit 9
 echo "== 先试免 sudo =="
 "$NCU" "${COMMON[@]}" "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" \
-  -i "$PERM/vectors-50.yaml" -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g \
+  -i "$PERM/vectors-$VK.yaml" -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g \
   --M 8,42,42 -L --R -n --U --D > "$OUT/ncu_run.log" 2>&1
 RC=$?
 if grep -q "ERR_NVGPUCTRPERM\|permission" "$OUT/ncu_run.log"; then
   echo "== 计数器权限不足 ⇒ 带 sudo 重试 =="
   printf '%s\n' "$PW" | sudo -S -p '' "$NCU" "${COMMON[@]}" env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
     CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16 \
-    "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" -i "$PERM/vectors-50.yaml" \
+    "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" -i "$PERM/vectors-$VK.yaml" \
     -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D \
     >> "$OUT/ncu_run.log" 2>&1
   RC=$?
