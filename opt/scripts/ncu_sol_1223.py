@@ -17,6 +17,9 @@ roofline，而"该往哪打"完全取决于它是**带宽受限**还是**算力/
     "数字都不高"就随手挑一个方向（那等于回到拍脑袋）。
 静态预算（`OPTIMIZATIONS.md` §5.5.4）：每次 launch 逻辑字节 ≈ **184MB**（EqCoef 读 73 + LLR 写 68
 + DataRx 读 34 + ReeDiagInv 8.5），`dram__bytes` 比它小是**正常的**（L2 命中），大则有额外往返。
+
+⚠ 那个 **184MB 是上行 `eqMmseSoftDemap` 专属**的。判下行五核（`ncu_dl_1223.sh` 那一棒）时**必须**
+`--static-mb 0`，否则输出里会拿上行的预算去除下行的字节数，造出一个看着像结论的假比值。
 """
 import argparse, csv, io, os, re, sys
 
@@ -147,9 +150,14 @@ def main():
             print("   DRAM 实走 %.1fMB（读 %.1f / 写 %.1f）⇒ **%.0f GB/s = %.1f%% of %.0f**"
                   % (d["dram_bytes"] / 1e6, (d.get("dram_rd") or 0) / 1e6,
                      (d.get("dram_wr") or 0) / 1e6, gbs, gbs / a.peak_bw * 100.0, a.peak_bw))
-            print("   对照静态预算 %.0fMB/launch ⇒ 实测/静态 = %.0f%%"
-                  "（<100%% 正常：L2 命中；>100%% 说明有额外往返）"
-                  % (a.static_mb, d["dram_bytes"] / 1e6 / a.static_mb * 100.0))
+            if a.static_mb > 0:
+                print("   对照静态预算 %.0fMB/launch ⇒ 实测/静态 = %.0f%%"
+                      "（<100%% 正常：L2 命中；>100%% 说明有额外往返）"
+                      % (a.static_mb, d["dram_bytes"] / 1e6 / a.static_mb * 100.0))
+            else:
+                print("   静态预算：本轮**没给**（--static-mb 0）——默认那 184MB 只属于上行"
+                      " `eqMmseSoftDemap`（§5.5.4），下行核各有各的逻辑字节，**不许套用**；"
+                      "要这个比值就先把该核的读/写清单算出来再传进来")
         print("   L2 命中 %s%%  L1 命中 %s%%  达成占用 %s%%（理论 %s%%）  regs %s  waves %s"
               % (_f(d.get("l2_hit")), _f(d.get("l1_hit")), _f(d.get("occ_pct")),
                  _f(d.get("theo_occ")), _f(d.get("regs"), 0), _f(d.get("waves"))))
