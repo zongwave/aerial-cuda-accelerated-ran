@@ -427,6 +427,48 @@ git diff --name-only <上次打产物的 tip> HEAD | grep -vE '^opt/' && echo "�
 （本文和打分脚本这两笔就是）碰不到任何编译输入 ⇒ 增量 `build_repro.sh` 什么都不做，产物 md5 不变。
 
 
+### ①② 第三次重放：新目录全新 clone 到 tip `d3a009d`（12-23 00:24 UTC，全程离线 38 分钟）
+
+**为什么还要重放一次**：前两次的证据分别钉在 `7d7acb0`（同树 checkout）和 `1c4151f`（新目录全量重编），
+而分支后来又走了两笔。"clone 就能复现"这句话只对**当时那个 tip**成立 ⇒ 每挪 tip 就要重放一次，
+否则下一个人拿到的 tip 从没被整体编译验证过。
+
+命令（第 1 条起全程离线：不占 GPU、不占计时窗口；112 jobs 全量重编 18 分钟，普查 15 分钟）：
+
+```bash
+git clone -b opt/cmcc-l20 git@github.com:zongwave/aerial-cuda-accelerated-ran.git <新目录>
+cd <新目录>
+bash opt/scripts/check_env.sh                                    # PASS=31 WARN=2 FAIL=0
+JOBS=112 DELIVERED_LDPC=<交付目录>/libcuphy_ldpc.so \
+  bash opt/scripts/build_repro.sh bench                          # 三门 + 对交付普查
+python3 opt/tools/sassmulti.py --norm <打指纹的 libcuphy.so> build-repro/cuPHY/src/cuphy/libcuphy.so
+```
+
+本次实测（`repro-clone1222-2346`，工具链 nvcc/ptxas V12.8.93）：
+
+| 项 | 结果 | 判读 |
+|---|---|---|
+| ① 源等式 | `HEAD=d3a009d6…` == `remote_tip=d3a009d6…`，`dirty_tracked=0` | 成立 |
+| 环境体检 | `check_env: PASS=31 WARN=2 FAIL=0` | 两条 WARN 都是"没给 GPU="，构建期无关 |
+| ② 构建三门 | `PDBG]=0` / `.dynsym` 两枚 fuse 旋钮 = 2 / `kernels_total=361` | 全绿 |
+| 离线的两道位级门 | `HOSTCHECK PASS`（现生成的 LUTS 穷尽）/ `check_doc_refs PASS` | 全绿 |
+| 换路径后的设备码等式 | ldpc vs 打指纹 **`361 differing=0`**；`libcuphy.so --norm` **`1082 differing=0`**；bench 自身 **`6 differing=0`** | 三条全 0 ⇒ 与板上那套在设备码层同一份 |
+| 牙齿（防普查失明） | 与**交付**那颗 `--norm` 对拍 = **`361 differing=7`** | 若这里也报 0，说明工具在漏看，上面三条不可信 |
+| 与**板上 A 臂**那颗 `libcuphy.so` | `--norm` **`1082 differing=0`**，`.nv_fatbin` 两侧同为 **39,514,616 B** | ⇒ 交付口径与裸 clone 之间**唯一**的设备码差就是 ldpc 那 7 颗 |
+
+新路径下的三件产物 md5（**只对本树路径成立**，别拿去对上面的六件表；用途是"同路径复跑应当复现"）：
+
+```
+6abfee082dc43bd1580b9ace1c658f13  build-repro/cuPHY/src/cuphy/libcuphy_ldpc.so
+117695cb75987175fffbb43c2c2fc04a  build-repro/cuPHY/src/cuphy/libcuphy.so
+0e81901a3f6b6e801ae75cf7da0d987c  build-repro/testBenches/cubb_gpu_test_bench/cubb_gpu_test_bench
+```
+
+> 最后一行那格是本轮新增的**关键等式**：A 臂那颗 `libcuphy.so` 与裸 clone 逐核相同，但它自己的
+> host 段比 clone 那棵大 34,064 B —— 那是构建路径里的 `__FILE__` 串和"它早于 `470601b`"两件事，
+> 与 GPU 上跑什么无关（上面那节有归因）。**判据只看 `.nv_fatbin` 等长 + `differing=0`**，
+> 拿 host 段尺寸当复现判据会假失败。
+
 ### ③ 位级那一次的原样档案（12-22，`.31`/GPU#4，仓库自带脚本，env 里一个优化开关都没注入）
 
 ```
