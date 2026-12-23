@@ -276,6 +276,43 @@ E1 用 max 斜率 ⇒ **K\*=32**；E2 用 med 斜率 ⇒ **K\*=40**；E3 用 §5
 离线验证过序列——真值 36 ⇒ 探 36/39/38；真值 39 ⇒ 36/39/40；真值低于 32 ⇒ 36/34/33 且**不产出假上限**。
 判定直接 `import score_run.score()`，**门槛与验收一字不改**（探针绝不另造宽松判据）。
 
+### 5.5.3 上行 SM·µs 需求的真实构成：软解调 **62.9%**，LDPC 只有 **2.3%**（12-23，kernel 级构成，非容量结论）
+
+**先写口径**：这是**单个 nsys 诊断档**的 kernel 级构成，不是容量结论，也不给任何 µs 级承诺。
+母本 `runs31/prof_k50_r2/prof.sqlite`（K=50、E 栈 `639ca66a`/`e5db91ea`、bench 那颗 `82f41c66`，
+档案自己标了 `DIAGNOSTIC_DO_NOT_SCORE.txt`：**per-slot 时序不可用**）。所以能用的只有**相对构成**。
+
+**做法**：`CUPTI_ACTIVITY_KIND_KERNEL` join `StringIds`，按 `duration × (gridX·gridY·gridZ)` 作
+**SM·µs 需求的代理量**（记作 block·µs）。必须**先剔掉探针类**（`convert_kernel` 487 次共 29.6 秒、
+`delay_kernel_us`、`get_sm_id_kernel`、`graphs_empty_kernel`）——那是 CUDA graph 下的伪影，
+留着会把结论整个带跑（第一次算就把它们算成了 48.4%）。剔除后剩 13 种真实 kernel / 56 次 launch：
+
+| kernel | 均时长 | block·µs 占比 |
+|---|---|---|
+| `channel_eq::eqMmseSoftDemapKernel`（融合软解调） | 361.3µs | **62.9%** |
+| `ch_est::windowedChEstPreNoDftSOfdm` | 73.0µs | 12.9% |
+| `channel_eq::eqMmseCoefCompLowMimo` | 44.2µs | 7.7% |
+| `pusch_noise_intf_est::noiseIntfEstNoDftSOfdm` | 54.0µs | 4.7% |
+| `ch_est::chEstFilterNoDftSOfdmDispatch` | 51.7µs | 4.5% |
+| **`ldpc2_BG1_algo103_tb`** | 87.2µs | **2.3%** |
+| `de_rate_matching_global2`（融合后空跑） | 24.6µs | 1.6% |
+| rsrp / crc / rssi / deRM clamp·reset | — | ≈3.5% |
+
+**三条推论（都还要实测检验）**：
+1. **`lgc1980` 口径 K=50 缺的那 ≈26% SM·µs，算术上只有软解调一个地方放得下**——其余全部加起来才 37.1%。
+   要把需求从 124 SM 压到 92 SM，等价于把软解调砍掉约四成；不动它，别的 kernel 全优化到底也不够。
+2. **LDPC 不是上行的大头**（2.3%）。这解释了为什么此前 UL 方向最大单项收益只有 −66µs：
+   按这个构成，LDPC 即使清零也远填不上 285µs 的缺口。**"优化 UL = 优化 LDPC"这个提法是错的。**
+3. 这个 62.9% 是**我们优化之后的残余**（第 10 项软解调→deRM 融合、第 24 项缺省交付态都已在这颗二进制里；
+   旁证：`de_rate_matching_global2` 还在跑但只有 24.6µs，正是融合后"空跑"的样子）。
+   而 §5.3 已经证明**压它的并行度是净亏**（`S2_CAP=1` ⇒ PUSCH1 med +370.9~+373.3µs），
+   ⇒ 剩下的问题只能是"它是**带宽**受限还是**别的**受限"。
+
+**这里有一个真空**：`.31` 全树 `find -name "*.ncu-rep"` **为空**——占上行需求 62.9% 的这个 kernel
+**从来没做过 roofline 测量**。备好的定点探针 `opt/scripts/ncu_ul_1223.sh`：只采这一个 kernel，
+`--clock-control none`（**关键**：ncu 默认自己锁频，那样算出来的计算/带宽占比就不是交付口径的时钟）
++ 自己按 yaml 锁 1980 + 走 flock + `--launch-count` 压到 2。排在当前容量臂与二分之后执行。
+
 ### 5.6 流优先级：**只有「UL ≥ DL」这个方向封线**；反向（DL 仍严格高一档 + 把 UL 抬到其余流量之上）是白拿的钱（12-22，§7.25）
 
 ⚠ 本节取代 §5 首行原来那句「**流优先级（跷跷板证伪）**」—— 那句**过宽**，把一条还没花的钱提前写死了。
