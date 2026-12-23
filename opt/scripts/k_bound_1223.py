@@ -14,6 +14,11 @@
      可以差 2 倍——这正是单点外推最不可信的地方，所以两条都给，取区间。
   E3 SM·µs 守恒：demand ∝ K ⇒ K* = K × 可用SM / 需求SM（需求取自 OPTIMIZATIONS §5.5.1）。
 
+12-23 晚补 **E4/E5**（`--locked-pair`）：K=36(PASS) 与 K=50(FAIL×4) 都是 `lgc1980` 实测 ⇒
+斜率可以**直接在锁频口径里量**，不必再借 boost 档乘时钟比（`2520/1980` 那个比值本身是个假设：
+`-lgc` 只锁图形时钟，显存时钟不动）。E4 用逐通道 `max`、E5 用 `median`（PUSCH1/2 只有 4 个样本，
+max 与 med 的斜率可以差很多，两条都给）。**仍然只是选点工具**：对外报上限只认探针的 `lo_pass`。
+
 判据（CMCC 冻结，不许改）：PDSCH<=375 PUSCH1<=1250 PUSCH2<=1250 PRACH<=1196，逐 slot 取 max，
 最差余量 >= 15us。
 """
@@ -60,9 +65,15 @@ def margins(f):
     return {c: BUDGET[c] - f(c) for c in CH if f(c) is not None}
 
 
-def solve_K(k0, base, slope, gate):
-    """从已知点 (k0, base) 沿 slope 往回走，解"所有通道最差余量 >= gate"的最大整数 K。"""
-    for K in range(k0, 0, -1):
+def solve_K(k0, base, slope, gate, up=64):
+    """从已知点 (k0, base) 沿 slope 外推，解"所有通道最差余量 >= gate"的最大整数 K。
+
+    ⚠ 搜索区间必须**覆盖 k0 上方**：E1/E2 的锚点是 K=50（超预算，真值一定在下面），
+    但 E4/E5 的锚点是**实测通过的低点** K=36 —— 真值在它上面。第一版只从 k0 往下走，
+    于是 E4/E5 无论数据怎么说都只能回 36，把"K\*≈39"这个结论直接埋掉了
+    （12-23 15:5x 实测抓到：探针第二枚就在 K=39）。
+    """
+    for K in range(k0 + up, 0, -1):
         worst = min(BUDGET[c] - (base[c] + slope[c] * (K - k0)) for c in base)
         if worst >= gate:
             return K
@@ -71,8 +82,9 @@ def solve_K(k0, base, slope, gate):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pair", nargs=2, metavar=("K_LOW", "K_HIGH"), required=True,
-                    help="boost 口径的两档档，用来定每小区斜率（必须同 build 同机）")
+    ap.add_argument("--pair", nargs=2, metavar=("K_LOW", "K_HIGH"), default=None,
+                    help="boost 口径的**相邻**两档，用来定每小区斜率（必须同 build 同机）。"
+                         "不给就跳过 E1/E2，只算 E4/E5（有了同口径两点以后这才是主证据）")
     ap.add_argument("--locked", nargs="+", required=True, help="锁频口径的档案（同一 K，取最差）")
     ap.add_argument("--gate", type=float, default=15.0)
     ap.add_argument("--ratio", type=float, default=None,
@@ -82,12 +94,17 @@ def main():
                     help="板上已排队的探针点；给了就顺便判断这个点选得好不好")
     ap.add_argument("--sm-demand", type=float, default=None,
                     help="锁频口径 K 点的 SM 需求（折扣后），用于 E3；缺省则跳过 E3")
+    ap.add_argument("--locked-pair", nargs=2, metavar=("K_LO", "K_HI"), default=None,
+                    help="**同一锁频口径**的两档档案（现在 K=36 与 K=50 都有了）⇒ 斜率不再需要"
+                         "借 boost 档 × 时钟比，直接实测差值。给这一条就会多出 E4/E5。")
     a = ap.parse_args()
 
-    klo, vlo = read_archive(a.pair[0])
-    khi, vhi = read_archive(a.pair[1])
-    if khi - klo != 1:
-        raise SystemExit("斜率档要求相邻 K（%d/%d），否则斜率不是每小区" % (klo, khi))
+    vlo, vhi, klo, khi = {}, {}, 0, 0
+    if a.pair:
+        klo, vlo = read_archive(a.pair[0])
+        khi, vhi = read_archive(a.pair[1])
+        if khi - klo != 1:
+            raise SystemExit("斜率档要求相邻 K（%d/%d），否则斜率不是每小区" % (klo, khi))
     locked = [read_archive(d) for d in a.locked]
     K = locked[0][0]
     if any(k != K for k, _ in locked):
@@ -96,10 +113,17 @@ def main():
     # 锁频点同一 K 多枚 ⇒ 逐通道取**最差**（最保守）
     lk = {c: max(max(v[c]) for k, v in locked if v.get(c)) for c in CH if any(v.get(c) for _, v in locked)}
     lk_med = {c: max(st.median(v[c]) for k, v in locked if v.get(c)) for c in CH if any(v.get(c) for _, v in locked)}
-    bo50 = {c: max(max(v[c]) for k, v in [(klo, vlo), (khi, vhi)] if v.get(c)) for c in CH}
+    # 没给 --pair 时这里必须是空 dict（原来那行 `max(空)` 会 ValueError：
+    # "少一个可选输入"不该变成崩溃，更不该把 E4/E5 这条主路径一起带崩）
+    bo50 = {}
+    for _c in CH:
+        _vals = [x for (_k, _v) in ([(klo, vlo), (khi, vhi)] if a.pair else []) for x in (_v.get(_c) or [])]
+        if _vals:
+            bo50[_c] = max(_vals)
 
     print("== 输入（全部来自档案，不做手工修正）==")
-    print("  boost 斜率档  K=%d %s / K=%d %s" % (klo, a.pair[0], khi, a.pair[1]))
+    print("  boost 斜率档  %s" % ("K=%d %s / K=%d %s" % (klo, a.pair[0], khi, a.pair[1])
+                                 if a.pair else "**未给** ⇒ 跳过 E1/E2（斜率改由 E4/E5 的锁频两点实算）"))
     print("  锁频档        K=%d  %d 枚 %s" % (K, len(locked), [os.path.basename(d.rstrip('/')) for d in a.locked]))
     for c in CH:
         if vlo.get(c) and vhi.get(c) and lk.get(c):
@@ -109,12 +133,18 @@ def main():
 
     ratio = a.ratio
     if ratio is None:
-        ratio = lk_med["PUSCH1"] / st.median(vhi["PUSCH1"])
-        print("  时钟比（由 PUSCH1 中位数实测反推）= %.4f" % ratio)
+        if vhi.get("PUSCH1"):
+            ratio = lk_med["PUSCH1"] / st.median(vhi["PUSCH1"])
+            print("  时钟比（由 PUSCH1 中位数实测反推）= %.4f" % ratio)
+        else:
+            ratio = 1.0      # 没有 boost 档可比 ⇒ E1/E2 反正会被跳过，这里只是占位不参与计算
+            print("  时钟比：没有 boost 斜率档可比 ⇒ 不反推（E1/E2 跳过，改看 E4/E5）")
 
     print("\n== 三条独立估计：锁频口径下 最差余量 >= %.0fus 的最大 K ==" % a.gate)
     out = {}
     for tag, key in (("E1 max 斜率", "max"), ("E2 med 斜率", "med")):
+        if not a.pair:
+            break
         src_lo, src_hi = (vlo, vhi)
         slope, base = {}, {}
         for c in CH:
@@ -131,7 +161,32 @@ def main():
         out["E3 SM·µs 守恒"] = int(K * a.sm_avail / a.sm_demand)
         print("  %-12s K* = %-3d   (%d SM 需求 / %d SM 可用)" % ("E3 SM·µs 守恒", out["E3 SM·µs 守恒"], a.sm_demand, a.sm_avail))
 
+    if a.locked_pair:        # E4/E5：**同口径两点**的实测斜率，不借 boost、不乘时钟比
+        dlo, dhi = a.locked_pair
+        klo2, vlo2 = read_archive(dlo)
+        khi2, vhi2 = read_archive(dhi)
+        if khi2 <= klo2:
+            raise SystemExit("--locked-pair 要求后者 K 更大：%d/%d" % (klo2, khi2))
+        print("\n== E4/E5：同一锁频口径两点实测斜率（K=%d → K=%d，不借 boost、不乘时钟比）==" % (klo2, khi2))
+        for key, tag, gkey in (("max", "E4 锁频两点(max)", "max"), ("med", "E5 锁频两点(med)", "med")):
+            sl, bs = {}, {}
+            for c in CH:
+                if not (vlo2.get(c) and vhi2.get(c)):
+                    continue
+                lo2 = max(vlo2[c]) if key == "max" else st.median(vlo2[c])
+                hi2 = max(vhi2[c]) if key == "max" else st.median(vhi2[c])
+                sl[c] = (hi2 - lo2) / float(khi2 - klo2)
+                bs[c] = lo2
+                print("   %-7s %6.1f → %6.1f  每小区 %+.2fus  ⇒ 到门槛还剩 %.1fus ⇒ 还能加 %.1f 个小区"
+                      % (c, lo2, hi2, sl[c], BUDGET[c] - a.gate - lo2,
+                         (BUDGET[c] - a.gate - lo2) / sl[c] if sl[c] > 0 else float("inf")))
+            out[tag] = solve_K(klo2, bs, sl, a.gate)
+            binding = min([c for c in bs], key=lambda c: BUDGET[c] - (bs[c] + sl[c] * (out[tag] - klo2)))
+            print("   %-18s K* = %-3d   卡点通道 = %s" % (tag, out[tag], binding))
+
     band = sorted(v for v in out.values() if v > 0)
+    if not band:
+        raise SystemExit("三条估计一个都没算出来：要么给 --pair（boost 相邻两档），要么给 --locked-pair")
     lo, hi = band[0], band[-1]
     mid = int(round((lo + hi) / 2.0))
     print("\n== 判定 ==")
