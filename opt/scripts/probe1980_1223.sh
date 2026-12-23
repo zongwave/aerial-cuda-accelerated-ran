@@ -28,13 +28,45 @@ wait_lock() { local n=${1:-120} i=0; while ! lock_free; do i=$((i+1)); [ $i -gt 
 
 verdict() {   # $1=run 目录 -> 打印 "<PASS|FAIL|NA> <最差余量us>"
   RUNDIR=$1 python3 - <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ.get("TOOLS") or os.path.expanduser("~/wzong/workspace/airan/tools"))
+import importlib.util, os, re, sys
+TOOLS = os.environ.get("TOOLS") or os.path.expanduser("~/wzong/workspace/airan/tools")
+sys.path.insert(0, TOOLS)
 import score_run as S
 d = os.environ["RUNDIR"]
 tag, rj, rundir = S.load_run(d)
 if not rj:
     print("NA no-archive"); raise SystemExit
+
+# 硬门 D（12-23 复审后加）：探针这一枚也必须被**实测时钟**核对，判据仍走
+# clock_window.verdict()（单一事实源，与 clock_audit / score_run 同一份），但**后果换成 NA**——
+# "自述锁频而实测对不上"属于**档案不合格**，不是"这个 K 跑不过"。判成 FAIL 会把二分区间
+# 往错的方向夹（把一次测量事故读成容量结论），判成 NA 则不更新上下界、只重跑这一枚。
+# 为什么探针原来没有这道门：它 import score_run 后直接调 score()，而 CLOCKS 只有 main() 会填
+# ⇒ 走 score() 这条路门 D 天然是关的。这里显式补上，别让"验收有门、探针对账无门"。
+_spec = importlib.util.spec_from_file_location(
+    "clock_window_1223", os.path.join(TOOLS, "clock_window_1223.py"))
+cw = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(cw)
+csvp = S.find_clocks_csv([(tag, rj, rundir)])
+rows = cw.rows_from_csv(csvp) if csvp else []
+claim = S.clock_identity(rundir)[0]
+if not rows:
+    print("  [clock] 探针：读不到时钟流水 ⇒ 这一枚的 1980 口径**无法核对**（PASS 也只是自述）",
+          file=sys.stderr)
+else:
+    st, en, how = cw.window(rundir, None, None)
+    mm = cw.measure(rows, st, en) if st else None
+    if mm is None:
+        print("  [clock] 探针：流水没覆盖本轮窗口（%s）⇒ 口径无法核对" % how, file=sys.stderr)
+    else:
+        stt, why = cw.verdict(claim, mm[0], max(c for _, c in rows))
+        print("  [clock] 探针 %s：实测均值 %.0fMHz（%d 采样）vs 自述 %s ⇒ %s %s"
+              % (os.path.basename(rundir.rstrip("/")), mm[0], mm[3], claim, stt, why),
+              file=sys.stderr)
+        if stt == "MISMATCH":
+            print("NA clock-mismatch"); raise SystemExit
+        if stt == "UNKNOWN":
+            print("NA clock-unknown"); raise SystemExit
+
 out = S.score(tag, rj, rundir, 15.0, set())          # 与验收同一门槛，allow 为空
 m = re.search(r"最差余量 ([-+][0-9.]+)", out[2])
 print("%s %s" % (out[1], m.group(1) if m else "NA"))
