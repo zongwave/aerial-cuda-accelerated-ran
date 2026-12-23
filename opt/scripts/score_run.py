@@ -22,6 +22,9 @@
      `.so` + 同一颗 bench + 同一个 K + 同一份配置指纹 + 同一张卡；缺任何一项 ⇒ 该轮
      进不了分子（判 NA）。混臂/混配置凑数从"靠人核对"变成脚本自己挡住。
 
+`.so` 指纹从哪来（两种壳不同，都认）：自研壳写 `so_attr`，仓库自带壳写 `provenance.txt` /
+`repo_provenance.txt`；同名以 `so_attr` 为准。
+
 配置指纹（cfg）从哪来，按优先级：
   1) 轮目录里的 `cmcc_k<K>.yaml`（`run_cmcc_bench.sh` 归档的**渲染后**实物）⇒ 直接 md5；
   2) `cfg_provenance.txt` 里的 `cfg_md5=<32位md5> <路径> <mtime> <依据>`（**回溯归档**用的：
@@ -56,6 +59,7 @@ EXPECT_N = {"PDSCH": 28, "PUSCH1": 4, "PUSCH2": 4, "PRACH": 4}
 
 GUARD_RE = re.compile(r"gpu_guard\b[^\n]*?on_target=(\d+)\s+other=\[([^\]]*)\]")
 BENCH_RE = re.compile(r"\bbench=([0-9a-f]{6,32})")
+GPU_PAREN_RE = re.compile(r"\((GPU-[0-9a-fA-F-]{8,})\)")
 SO_LINE_RE = re.compile(r"^([0-9a-f]{8,32})\s+(\S+/lib[^/]*\.so)\s*$")
 CFG_MD5_RE = re.compile(r"^cfg_md5=([0-9a-f]{32})\s+(\S+)")
 REFCHECK_RE = re.compile(r"enable_ref_check is enabled|mode=golden|--enable_ref_check")
@@ -107,12 +111,21 @@ def cfg_identity(rundir, k):
 
 
 def identity(rundir, tag):
-    """这一轮的指纹：.so 集合 / bench / K / 卡 uuid / 配置。缺项以 None 返回，由调用方判废。"""
-    txt = read_all(rundir, ("summary.txt", "so_attr", "run.log", "queue_log.txt"))
+    """这一轮的指纹：.so 集合 / bench / K / 卡 uuid / 配置。缺项以 None 返回，由调用方判废。
+
+    `.so` 指纹的落盘位置**两种壳不一样**，两处都要认，否则仓库自带壳的轮会被自己的硬门误杀：
+      * 自研壳 `tools/run31.sh` -> `so_attr`（md5 + 路径逐行）；
+      * 仓库自带壳 `opt/scripts/run_cmcc_bench.sh` -> `provenance.txt` / `repo_provenance.txt`
+        （同一个行格式；实测 K=50 golden 那轮 `summary.txt` 里根本没有 `.so` 行）。
+    同名 `.so` **以先读到的为准**（`so_attr` 在前）：那是本轮跑分壳自己算的，比归档件更贴现场；
+    真出现两处不一致，说明档案本身有问题，应该人去核对而不是让脚本挑一个好看的。
+    """
+    txt = read_all(rundir, ("summary.txt", "so_attr", "run.log", "queue_log.txt",
+                            "provenance.txt", "repo_provenance.txt"))
     sos = {}
     for ln in txt.splitlines():
         m = SO_LINE_RE.match(ln.strip())
-        if m:
+        if m and os.path.basename(m.group(2)) not in sos:
             sos[os.path.basename(m.group(2))] = m.group(1)
     mb = BENCH_RE.search(txt)
     mk = re.search(r"\bK=(\d+)", txt)
@@ -122,9 +135,19 @@ def identity(rundir, tag):
         "so": "+".join("%s=%s" % (n, sos[n]) for n in sorted(sos)) or None,
         "bench": mb.group(1) if mb else None,
         "K": mk.group(1) if mk else None,
-        "gpu": mg.group(0).split("uuid=")[1].split()[0] if mg and "uuid=" in mg.group(0) else "未记uuid",
+        "gpu": gpu_id(txt, mg),
         "cfg": cfg, "cfgsrc": cfgsrc,
     }
+
+
+def gpu_id(txt, mg):
+    """卡的 uuid：自研壳的 `gpu_guard uuid=GPU-… on_target=…`，仓库壳的 uuid 在
+    `rc=0 … gpu=4(GPU-…)` 那行里。两种都要认——硬门 C 靠它把"同一张卡"分进同一组，
+    认不出来就会退化成常量 `未记uuid`，等于这条维度白设。"""
+    if mg and "uuid=" in mg.group(0):
+        return mg.group(0).split("uuid=")[1].split()[0]
+    m = GPU_PAREN_RE.search(txt)
+    return m.group(1) if m else "未记uuid"
 
 
 def guard_verdict(rundir):

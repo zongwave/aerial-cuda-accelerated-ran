@@ -512,6 +512,14 @@ gpu_guard on_target=63 other=[]
 | **B GPU 守卫** | 只在 `summary.txt` 里搜 `GPU_GUARD_FAIL` 字样 ⇒ **守卫记录整条缺失的轮也能 PASS**；而且自研壳把守卫写在 `so_attr` 里，老脚本根本没读那份文件 | 必须同时满足 ① `summary.txt` 存在 ② 能抓到 `gpu_guard … on_target=N other=[…]` ③ `N>=1` ④ `other` 为空 ⑤ 无 `GPU_GUARD_FAIL`；任一不满足判 **NA** |
 | **C `--need` 的口径** | 只数 PASS 的**总个数**，"同一批轮必须同一组 `.so` + 同一颗 bench + 同一份 yaml"写在注释里靠人核对 | **按指纹分组** `(so md5 集合, bench md5, K, 配置 md5, GPU uuid)`，只有**同一组**的轮数进分子；出现多组时打「多个指纹 ⇒ 不许合并计数」 |
 
+**指纹的每一项都得从档案里真读到**，而两种壳的落盘位置不一样，脚本两处都认（只认一种就会把自家硬门砸到仓库壳的轮上）：
+
+* `.so` md5：自研壳 `tools/run31.sh` 写 `so_attr`；仓库自带 `opt/scripts/run_cmcc_bench.sh` 写
+  `provenance.txt` / `repo_provenance.txt`（实测 K=50 golden 那轮 `summary.txt` 里根本没有 `.so` 行）。
+  同名 `.so` 两处不一致时**以 `so_attr`（跑分壳现场算的）为准**，不许脚本自己挑一个好看的。
+* GPU uuid：自研壳在 `gpu_guard uuid=GPU-…` 里；仓库壳的 uuid 在 `rc=0 … gpu=4(GPU-…)` 那行。
+  认不出来就会退化成常量 `未记uuid` ⇒ "同一张卡"这一维等于白设。
+
 顺带补的两条：golden / `--enable_ref_check` 轮以前靠"剔掉 `>1e5µs` 样本后缺通道"间接兜，现在直接判 NA
 （**位级轮不证容量**）；有 FAIL 轮时退出码仍是 1，但**分组表照打**，不至于"6 PASS + 1 FAIL"时看不见是哪一轮拖的。
 
@@ -531,9 +539,11 @@ cfg_md5=<32位md5> <配置文件绝对路径> <该文件mtime> <依据>
 不是"我记得没改过"。两样都没有 ⇒ 判 NA（只有 `--allow-unrecorded-cfg` 才放行）。
 
 **"门真的会咬人"的证据**：`python3 opt/scripts/selftest_score_run.py`
-（合成反例自检 13 项：基准轮 PASS / `n=27` NA / 放宽开关把 A 降回 NOTE / 守卫缺失·`other` 非空·
+（合成反例自检 **16 项**：基准轮 PASS / `n=27` NA / 放宽开关把 A 降回 NOTE / 守卫缺失·`other` 非空·
 `on_target=0`·缺 `summary.txt` 各 NA / 缺 `.so` 指纹 NA / 配置未归档 NA / 回溯 provenance 可当指纹 /
-混臂不许合并凑轮数 / golden 轮不证容量 / 超预算 FAIL）。
+**仓库壳的 `so` 指纹在 `provenance.txt` 里也算数** / **`so` 两处冲突时以 `so_attr` 为准** /
+**仓库壳的 uuid 从 `gpu=4(GPU-…)` 取** / 混臂不许合并凑轮数 / golden 轮不证容量 / 超预算 FAIL，
+12-23 实测 `16/16 通过`）。
 
 硬门落地后对 K=50 容量档案的实测（**离线重放**，不是板上重跑）：
 
