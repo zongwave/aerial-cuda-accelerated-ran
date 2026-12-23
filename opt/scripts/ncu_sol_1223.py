@@ -29,7 +29,12 @@ WANT = [
     ("dur_us",     r"^gpu__time_duration\.sum$"),
     ("sm_pct",     r"^sm__throughput\.avg\.pct_of_peak_sustained_elapsed$"),
     ("mem_pct",    r"^gpu__compute_memory_throughput\.avg\.pct_of_peak_sustained_elapsed$"),
-    ("dram_pct",   r"^dram__throughput\.avg\.pct_of_peak_sustained_elapsed$"),
+    # 12-23 实测更正：ncu 2025.3.0 的 `--page raw` 里 DRAM 那一路叫 **gpu__dram_throughput.***
+    # （列 238），`dram__throughput.*` 是老命名/别的 section 才有。之前只认后者，
+    # 于是把**明明采到了**的一轮判成"采不到"，白扔了一次 UL roofline 板窗（14 passes × 2 launch）。
+    # 两种命名都认，取先命中的；都没有才算真缺。
+    ("dram_pct",   r"^(gpu__dram_throughput|dram__throughput)\.avg\.pct_of_peak_sustained_elapsed$"),
+    ("dram_Bps",   r"^dram__bytes\.sum\.per_second$"),   # 绝对带宽兜底（见下面的折算）
     ("dram_bytes", r"^dram__bytes\.sum$"),
     ("dram_rd",    r"^dram__bytes_read\.sum$"),
     ("dram_wr",    r"^dram__bytes_write\.sum$"),
@@ -93,8 +98,10 @@ def classify(d):
     """返回 `(标签, 依据, 建议)`。口径见文件头。"""
     dram, sm, mem = d.get("dram_pct"), d.get("sm_pct"), d.get("mem_pct")
     if dram is None or sm is None:
-        return ("采不到", "关键计数器缺位（sm__/dram__throughput 有一个读不到）",
-                "先看 ncu_run.log 有没有 ERR_NVGPUCTRPERM；**不许**拿缺计数的轮下结论")
+        return ("采不到", "关键计数器缺位（sm__%s / dram 那一路%s）"
+                % ("缺" if sm is None else "在", "缺" if dram is None else "在"),
+                "先分清是**没采到**还是**计数器改名了**：`head -1 sol_raw.csv | tr , \\n | grep dram`；"
+                "真缺再查 ncu_run.log 的 ERR_NVGPUCTRPERM。**不许**拿缺计数的轮下结论")
     if dram >= BW_HEAVY and dram >= sm - 10.0:
         return ("带宽受限", "dram %.1f%% ≥ %.0f%% 且不小 SM 10pp 以上" % (dram, BW_HEAVY),
                 "减 DRAM 往返：L2 驱逐提示（bit-exact 由构造保证）→ 再谈 EqCoef 往返融合")
@@ -121,13 +128,20 @@ def main():
     bad = 0
     for i, r in enumerate(recs):
         d = {k: num(r, p) for k, p in WANT}
+        # 兜底折算：pct 那一路没采到时用 dram__bytes.sum.per_second / 峰值带宽。
+        # 这是**下限**（gpu__dram_throughput 取的是各子单元的最大值，折算值是平均带宽），
+        # 所以只允许把"够不够 65%"往保守方向判：折算值 >=65% 才算带宽受限。
+        if d.get("dram_pct") is None and d.get("dram_Bps"):
+            d["dram_pct"] = d["dram_Bps"] / (a.peak_bw * 1e9) * 100.0
+            d["dram_src"] = "（由 dram__bytes.sum.per_second 折算，是**下限**）"
         name = r.get("Kernel Name") or r.get("Kernel_Name") or "?"
         tag, why, todo = classify(d)
         print("\n== launch %d  %s" % (i, name[:110]))
         if d.get("dur_us"):
             print("   时长 %.1fµs" % d["dur_us"])
-        print("   SOL：SM %s%%  计算内存 %s%%  DRAM %s%%"
-              % (_f(d.get("sm_pct")), _f(d.get("mem_pct")), _f(d.get("dram_pct"))))
+        print("   SOL：SM %s%%  计算内存 %s%%  DRAM %s%%%s"
+              % (_f(d.get("sm_pct")), _f(d.get("mem_pct")), _f(d.get("dram_pct")),
+                 d.get("dram_src", "")))
         if d.get("dram_bytes") and d.get("dur_us"):
             gbs = d["dram_bytes"] / (d["dur_us"] * 1e-6) / 1e9
             print("   DRAM 实走 %.1fMB（读 %.1f / 写 %.1f）⇒ **%.0f GB/s = %.1f%% of %.0f**"
