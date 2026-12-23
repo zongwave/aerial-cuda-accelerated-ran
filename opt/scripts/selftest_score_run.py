@@ -116,6 +116,25 @@ def main():
             rc, out = run([d4])
             cases.append(("so 指纹冲突（%s）必须 NA 并报两边" % cname,
                           rc == 1 and "md5 对不上" in out and "ffffffff" in out and "e5db91ea" in out, out))
+        # 4b-2) 12-23 06:1x 实测：跨壳那轮的壳身份字段叫 `repo_head=a9341d1`（短 sha），
+        #       不是 golden 那轮的 `e2_head=<40位>`。字段名漏了会把**档案齐全**的跨壳轮判成
+        #       "harness 未归档"⇒ 跨壳确认白跑（真出过一次：cloneRepo_k50_r1 余量 +18.7µs 被 NA）。
+        #       同时留反例：档案里压根没有 head ⇒ 照旧 NA，不许因为"有 repo_provenance.txt"就放行。
+        d9 = make_run(root, "repohead", guard=None, harness=None, summary_extra=GOOD_GUARD)
+        io.open(os.path.join(d9, "repo_provenance.txt"), "w", encoding="utf-8").write(
+            "tag=cloneRepo_k50_r1  K=50  band=mid\n"
+            "repo_shell=/abs/E2/acar/opt/scripts/run_cmcc_bench.sh\nrepo_head=a9341d1\n"
+            + GOOD_SO)
+        rc, out = run([d9])
+        cases.append(("repo_head=<短 sha> 也算壳身份（跨壳轮别再误判 NA）",
+                      rc == 0 and "git:a9341d1" in out, out))
+        d10 = make_run(root, "nohead", guard=None, harness=None, summary_extra=GOOD_GUARD)
+        io.open(os.path.join(d10, "repo_provenance.txt"), "w", encoding="utf-8").write(
+            "tag=x K=50\nconfig=/abs/cmcc_tdd_k50.yaml\n" + GOOD_SO)
+        rc, out = run([d10])
+        cases.append(("有 repo_provenance.txt 但没有任何 head ⇒ 照旧 NA",
+                      rc == 1 and "harness)身份未归档" in out, out))
+
         # 4b2) 仓库壳的 uuid 只认 `rc=…  gpu=N(GPU-…)`；日志里别的 GPU-… 是诱饵
         d8 = make_run(root, "decoy", guard=None,
                       summary_extra="gpu_guard on_target=9 other=[]\n"
