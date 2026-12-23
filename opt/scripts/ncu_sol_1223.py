@@ -122,12 +122,37 @@ def main():
     ap.add_argument("--peak-bw", type=float, default=PEAK_BW_GBS, help="显存峰值带宽 GB/s")
     ap.add_argument("--static-mb", type=float, default=STATIC_BYTES_MB, help="§5.5.4 的静态字节预算")
     a = ap.parse_args()
-    head, recs = load_raw(a.csv)
+    src = a.csv
+    if os.path.isdir(a.csv):
+        # "一种核一棒"是 12-23 18:10 实测逼出来的（`--launch-count` 是**全局**上限，
+        # 五种核的正则 + `--launch-count 2` 只采到最先命中的那枚核两次，其余四种零枚）
+        # ⇒ 产物按核分子目录。判读要能一次吞下一棵目录树，否则五枚核要手敲五条命令、
+        # 还容易漏掉某一种（漏掉 = 那枚核的结论是"没测过"，不是"没问题"）。
+        import glob
+        # 只认**一层子目录**里的那份：`<根>/<核名>/sol_raw.csv`。
+        # 不用 `**` 递归——根目录上还躺着 12-23 那次 launch-count 事故的
+        # `sol_raw.csv`（同一枚核重复两行），递归会把它和后面的按核分档混在一起，
+        # 等于拿一次坏数据给好数据投票。
+        subs = sorted(glob.glob(os.path.join(a.csv, "*", "sol_raw.csv")))
+        direct = os.path.join(a.csv, "sol_raw.csv")
+        files = [f for f in (subs or ([direct] if os.path.isfile(direct) else []))
+                 if os.path.getsize(f) > 0]
+        head, recs = [], []
+        for f in files:
+            h, r = load_raw(f)
+            head = head or h
+            recs += r
+        src = "%s（目录里 %d 份非空 sol_raw.csv：%s）" % (
+            a.csv, len(files), ", ".join(os.path.relpath(f, a.csv).replace("/sol_raw.csv", "")
+                                         for f in files) or "无")
+    else:
+        head, recs = load_raw(a.csv)
     if not recs:
-        print("%s：%s ⇒ **没有数据就是没有数据**，别拿空表下结论"
-              % (a.csv, "文件不存在" if not os.path.isfile(a.csv) else "只有表头/没有 kernel 行"))
+        why = ("目录里没有非空 sol_raw.csv（**没采到 ≠ 没问题**）" if os.path.isdir(a.csv)
+               else "文件不存在" if not os.path.isfile(a.csv) else "只有表头/没有 kernel 行")
+        print("%s：%s ⇒ **没有数据就是没有数据**，别拿空表下结论" % (src, why))
         return 2
-    print("来源 %s：%d 行（每行一次 launch）" % (a.csv, len(recs)))
+    print("来源 %s：%d 行（每行一次 launch）" % (src, len(recs)))
     bad = 0
     for i, r in enumerate(recs):
         d = {k: num(r, p) for k, p in WANT}

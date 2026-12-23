@@ -34,7 +34,10 @@ pick_vec() {   # 采哪一档：探针实测最高 PASS 优先，退到已有 ve
   local k="" c r
   [ -f "$TSV" ] && k=$(awk -F'\t' '{gsub(/[^0-9]/,"",$2); if ($3 ~ /PASS/ && $2+0>k) k=$2+0} END{print k+0}' "$TSV")
   for c in "$k" 39 36 50; do
-    case "${c:-0}" in ''|*[!0-9]*) continue ;; esac
+    # 注意别写 `${c:-0}`：默认值只喂给了 case 的测试串，下一行 `[ "$c" -ge 1 ]`
+    # 用的还是**空的** $c ⇒ `[: : 需要整数表达式`（12-23 DRY 干跑炸出来的，
+    # 板上有 TSV 时 k 非空所以一直没露脸）。
+    case "${c:-}" in ''|*[!0-9]*) continue ;; esac
     [ "$c" -ge 1 ] || continue
     for r in "$P/E2/acar/testBenches/perf" "$P/acar/testBenches/perf"; do
       [ -f "$r/vectors-$c.yaml" ] && { echo "$c $r"; return; }
@@ -42,6 +45,18 @@ pick_vec() {   # 采哪一档：探针实测最高 PASS 优先，退到已有 ve
   done
   echo ""
 }
+
+if [ "${DRY:-0}" = 1 ]; then
+  PV=$(pick_vec); KV=${PV%% *}
+  echo "[DRY] UL 棒：KNAME=eqMmseSoftDemap vectors=50 OUT=runs31/ncu_ul_1223"
+  echo "[DRY] DL 档：vectors-${KV:-无}"
+  IFS='|' read -ra DRYL <<< "$DL_RE"
+  n=0
+  for k in "${DRYL[@]}"; do n=$((n+1)); echo "[DRY]   DL 2-$n：KNAME=^$k LC=${LC:-1} OUT=runs31/ncu_dl_1223/$k"; done
+  echo "[DRY] 代价：实测 ≈18min/launch（14 passes）⇒ DL 合计 ≈ $(( n * ${LC:-1} * 18 ))min"
+  echo "[DRY] 只打印计划，不起跑、不碰时钟、不碰锁"
+  exit 0
+fi
 
 log "待命（两棒：UL=eqMmseSoftDemap / DL=$DL_RE）：等主链 pid=$MAIN_PID 退场 + 锁连击 3 次"
 while :; do
@@ -64,11 +79,26 @@ KV=${PV%% *}; VROOT=${PV#* }
 if [ -z "$KV" ]; then
   log "第 2 棒跳过：两个 vectors 根目录里都没有可用档（采一个不存在的档 = 白跑）"; RC2=2
 else
-  log "第 2 棒：**下行 PDSCH 侧**（vectors-$KV @ $VROOT = 探针实测档；卡点通道就在这条链上）"
-  KNAME="$DL_RE" OUT_DIR=$P/runs31/ncu_dl_1223 GPU_ID=$GPU_ID VECTORS_K="$KV" VECROOT="$VROOT" \
-    bash "$P/tools/ncu_ul_1223.sh"
-  RC2=$?
-  log "第 2 棒收摊 rc=$RC2 ⇒ 判读："; python3 "$P/tools/ncu_sol_1223.py" "$P/runs31/ncu_dl_1223/sol_raw.csv" 2>&1 | tail -12
+  # ⚠ **必须一种核一棒**。`--launch-count N` 是 ncu 的**全局**上限，不是"每种核各 N 次"：
+  #   12-23 17:34 那一棒用五枚核的正则 + `--launch-count 2`，ncu 采到最先命中的
+  #   `fused_dl_rm_and_modulation` 两枚就 `--kill` 掐了 target，**另外四种一枚都没采到**
+  #   （`ncu_run.log` 里只有两行 `Profiling "fused_dl_rm_and_modulation" ... 14 passes`）。
+  #   那时判读器报"2 行"看着像"下行就这么多核"，其实是**采漏了**——
+  #   漏采被读成"没问题"，是这类工具最贵的一种错。
+  # 代价实测 ≈18min/launch（14 passes × 每 pass 重放到该核）⇒ **别五枚全采**，
+  # 先用 nsys 的 SM·µs 占比挑前几名，用 DL_RE 传子集；LC 默认 1，要重复性证据再给 2。
+  RC2=0; I=0
+  IFS='|' read -ra DLS <<< "$DL_RE"
+  ND=${#DLS[@]}
+  for k in "${DLS[@]}"; do
+    I=$((I + 1))
+    log "  第 2-$I/$ND 棒：下行核 $k（LC=${LC:-1} ⇒ 约 $(( ${LC:-1} * 18 ))min，产物按核分目录）"
+    KNAME="^${k}" OUT_DIR=$P/runs31/ncu_dl_1223/$k GPU_ID=$GPU_ID VECTORS_K="$KV" VECROOT="$VROOT" \
+      LC=${LC:-1} bash "$P/tools/ncu_ul_1223.sh"
+    rk=$?; [ "$rk" -ne 0 ] && RC2=$rk
+    # --static-mb 0：默认那 184MB 是上行 eqMmseSoftDemap 的逻辑字节（§5.5.4），套下行核=假比值
+    log "  第 2-$I 棒收摊 rc=$rk ⇒ 判读："; python3 "$P/tools/ncu_sol_1223.py" "$P/runs31/ncu_dl_1223/$k" --static-mb 0 2>&1 | tail -8
+  done
 fi
 log "两棒结束（UL rc=$RC1 / DL rc=$RC2）⇒ 产物 runs31/ncu_ul_1223、runs31/ncu_dl_1223；下一棒交给 goldlk"
 exit $RC1
