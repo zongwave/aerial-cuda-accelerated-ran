@@ -894,3 +894,9 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
   `clock_window_1223.py` 的窗口来源顺序同步修正：`CLOCK_LOCK_NOTE.txt` →
   `repo_provenance.txt` → `.stamp` mtime → 目录最旧 mtime（拷过的档案 mtime 全变拷贝时刻，
   会落回 `NOCOVER`，宁可承认取不到也不拿假窗口去量时钟）。
+* **`utilization.gpu` / `power.draw` 在这台机器上不能当"有没有在算"的判据**（12-23 实测）：
+  `clocklog31.sh` 在 K=50 容量轮**满载运行期间**采到 `util=0%`（整小时峰值也只有 72%）、
+  `power≈69~88W`（上限 350W），boost 臂与锁频臂一样低，锁频臂甚至与空载读数无法区分
+  （aarch64 + 580.65.06 驱动上这俩对这种短核/图回放负载不敏感）。
+  ⇒ 判断"这一枚到底在不在算"，用 **`ps` 里 bench 命令行 + `run.log` 是否在推进 + `nvidia-smi` 的显存占用**
+  （容量轮 ~18GB），不要拿 util/power 说事；时钟列（`clocks.sm`）是唯一可信的那一维。
