@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """cross_shell_check.py —— "换个跑分壳能不能跑出同一个数"的机械判据（替代 ±3µs 那句拍脑袋）。
-RULE_VERSION = "2026-12-23b"
+RULE_VERSION = "2026-12-24c"
 
 为什么要有这一支（12-23 05:4x UTC，写在跨壳 K=50 那一轮出数**之前**，md5 落档可核）：
   原先 `cap_repo50_score_1223.sh` 的跨壳结论是 |本轮最差余量 − zE_r* 中位数| ≤ 3.0µs。
@@ -30,6 +30,20 @@ v2026-12-23b 增补（同一天，仍在跨壳轮出数之前）：仓库自带�
   ⇒ ① 统计行三级来源：summary.txt → report31_stats.txt → 现场调 `report31.py --only` 现算；
      ② 余量一律用 `constraints` **复算**（预算表读自同臂基线轮的 result.json，出处照打），
         并和壳自己报告的数对账；复算与 report31 在 zE_r7 上逐通道吻合（见 `recompute_margin` 注）。
+
+v2026-12-24c 增补（12-24，跨壳轮 cloneRepo_f13_k50_r1 出数**之后**发现的口径洞，逐条写清是补漏不是放宽）：
+  5) **位级（golden/--enable_ref_check）轮一律不折进基线组** —— 这是修 bug，不是收门槛：
+     实测 12-24 那一版把 `zG50f13_g1`（位级轮，PRACH max **9110µs**，每 slot 夹带秒级校验）
+     折进了同臂基线 ⇒ PRACH 散布被撑到 7942µs，容差等于没有。判据用 `score_run.REFCHECK_RE`
+     （与交付打分**同一支正则、同一份档案字段**，不在这里复制第二份判据）。
+     位级轮不删、照列，但归到"位级轮（只证位级 ⇒ 不折进散布）"一组。
+     ⚠ 这条**无条件生效**：位级轮折进容量散布在任何档位下都是错的，没有"保留旧行为"的开关。
+  6) **留一法（leave-one-out）带宽**一并打印：容差是"基线组自身散布"，而散布天然被最极端的
+     那一轮撑着 ⇒ 只要有一轮特别离谱，谁都能落进带内。留一法 = 依次踢掉每一轮再算带宽，
+     等价于用**次小/次大**当边界（踢掉最小值 ⇒ 下界升到次小；踢掉最大值 ⇒ 上界降到次大）。
+     缺省**只报不判**：已归档的 `cloneRepo_f13_k50_r1` 是在旧口径下判的，把新硬门回填上去
+     = 追溯改判已交付档案（那是要单独说明的事，不能藏在一次脚本改动里）。
+     下一棒起想让它承重：显式加 `--strict-loo`。
 """
 from __future__ import annotations
 
@@ -47,7 +61,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import score_run  # noqa: E402  同一支 scorer ⇒ 身份/口径与交付判据逐字同源
 
-RULE_VERSION = "2026-12-23b"
+RULE_VERSION = "2026-12-24c"
 CH = ("PUSCH1", "PUSCH2", "PRACH", "PDSCH")
 CH_RE = re.compile(r"(PUSCH1|PUSCH2|PRACH|PDSCH)\s+n=(\d+)\s+med\s+([0-9.]+)/max\s+([0-9.]+)")
 MARGIN_RE = re.compile(r"最差余量\s*([+-][0-9.]+)")
@@ -137,6 +151,49 @@ def dist(vals):
             "spread": max(vals) - min(vals)}
 
 
+def loo(vals):
+    """留一法带宽：依次踢掉每一枚样本再算散布，等价于拿**次小/次大**当边界。
+    为什么要它：`spread = max − min` 天然被最极端那一轮撑着，一轮离谱 ⇒ 带宽到能装下任何东西。
+    `spread_loo` 越小 ⇒ 这条带越不是靠单轮撑出来的。样本 <3 时给 None（判不了就别装能判）。"""
+    v = sorted(vals)
+    if len(v) < 3:
+        return None
+    second_min, second_max = v[1], v[-2]
+    return {"n": len(v), "second_min": second_min, "second_max": second_max,
+            "spread_loo": min(v[-1] - second_min, second_max - v[0]),
+            "full_spread": v[-1] - v[0],
+            "spread_inflation": (v[-1] - v[0]) - min(v[-1] - second_min, second_max - v[0])}
+
+
+def bitlevel_reason(rundir):
+    """这一轮是不是**位级轮**（golden / --enable_ref_check）？判据来自 score_run，不在这儿重写。
+    位级轮每个 slot 夹带秒级校验耗时 ⇒ 它的逐通道 max 不是容量数据，折进散布会把尺子撑弯。"""
+    txt = score_run.read_all(rundir, ("summary.txt", "run.log", "shell.out"))
+    m = score_run.REFCHECK_RE.search(txt)
+    if m:
+        return "位级轮（档案里的标记：%s）" % m.group(0)
+    mm = re.search(r"mode=(\S+)", txt)
+    if mm:
+        tok = mm.group(1).rstrip(r"\,")
+        if tok not in ("cap", "capacity", "perf"):
+            return "mode=%s（不是容量轮）" % tok
+    return None
+
+
+def capacity_shaped(st):
+    """容量形状的硬门槛：四通道齐全且 max 不是秒级样本。位级轮天然过不了这一条
+    （实测 zG50f13_g1：PDSCH 整个缺失、PRACH max 9110µs）⇒ 双保险，不靠文案措辞。"""
+    if not st:
+        return "没有统计行"
+    miss = [c for c in CH if c not in st["chans"]]
+    if miss:
+        return "缺通道 " + "/".join(miss)
+    slow = [c for c in CH if st["chans"][c]["max"] > 1e5]
+    if slow:
+        return "秒级样本 " + "/".join(slow)
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True, help="runs31 根目录")
@@ -144,6 +201,9 @@ def main():
     ap.add_argument("--min-margin", type=float, default=15.0)
     ap.add_argument("--tol", type=float, default=1.0,
                     help="容差 = 基线组自身散布 x tol（缺省 1.0，即'不许抖得比同臂自己更凶'）")
+    ap.add_argument("--strict-loo", action="store_true",
+                    help="把留一法带宽变成硬门（缺省只报不判 ⇒ 不追溯改判已归档的跨壳轮；"
+                         "下一棒想让它承重就显式加上）")
     ap.add_argument("--budget-from", default=None,
                     help="预算表取自哪一轮的 result.json.constraints（缺省：目标轮有就用它，"
                          "否则用同臂基线里第一个有的——仓库壳不落该字段）")
@@ -178,6 +238,11 @@ def main():
               "⇒ 不知道跑分壳是哪一版，无从谈\u201c跨壳\u201d")
         return 2
 
+    bl = bitlevel_reason(tgt_dir)
+    if bl:
+        print("NA：目标轮 %s 是%s ⇒ 位级轮只证位级，不构成跨壳容量结论" % (a.target, bl))
+        return 2
+
     rounds = {}          # name -> (stats, idn)
     for name in sorted(os.listdir(a.root)):
         d = os.path.join(a.root, name)
@@ -190,12 +255,21 @@ def main():
         rounds[name] = (st, score_run.identity(d, name))
     rounds[a.target] = (tgt_stats, tgt_id)
 
-    base, ref = [], []
+    base, ref, excluded = [], [], []
     for name in sorted(rounds):
         if name == a.target:
             continue
         st, idn = rounds[name]
-        if arm_key(idn) == tkey and idn.get("harness") and idn["harness"] != tgt_id.get("harness"):
+        same_arm = arm_key(idn) == tkey and idn.get("harness") and idn["harness"] != tgt_id.get("harness")
+        if same_arm:
+            # 基线组的尺子只准拿**容量形状的容量轮**量：位级轮（golden/--enable_ref_check，
+            # 每 slot 夹带秒级校验）或缺通道/秒级样本的轮一旦进来，散布就不是散布而是事故报告
+            why = bitlevel_reason(os.path.join(a.root, name))
+            if not why:
+                why = capacity_shaped(st)
+            if why:
+                excluded.append((name, why, idn["harness"]))
+                continue
             base.append((name, st, idn["harness"]))
         elif idn.get("so_key") == tgt_id["so_key"] and idn.get("K") == tgt_id["K"]:
             ref.append((name, st))          # 同库同 K 但身份不全/同壳 ⇒ 只作参照
@@ -205,8 +279,12 @@ def main():
         tgt_id["cfgeff"], tgt_id["harness"] or "未归档", tgtsrc))
     print("同臂基线（同 so/bench/K/卡/有效配置，harness 不同）n=%d：%s" % (
         len(base), ", ".join("%s[%s]" % (n, h) for n, _, h in base)))
+    if excluded:
+        print("--- 同臂但**不折进基线**的轮（v%s 起机械剔除，理由照打）---" % RULE_VERSION)
+        for n, why, h in excluded:
+            print("  %-28s [%s] %s" % (n, h, why))
     if len(base) < 3:
-        print("NA：同臂基线不足 3 轮 ⇒ 容差算不出来，判不了（不拿单轮当基线）")
+        print("NA：同臂容量基线不足 3 轮（剔除位级/缺形状轮后）⇒ 容差算不出来，判不了（不拿单轮当基线）")
         return 2
 
     # 预算表：目标轮有就用它；仓库自带壳不落 constraints ⇒ 退回同臂基线轮（同一份冻结配置）
@@ -234,7 +312,8 @@ def main():
         return mc
 
     bad = []
-    print("--- 逐通道对照（容差 = 基线自身散布 x%.1f）---" % a.tol)
+    loo_notes = []
+    print("--- 逐通道对照（容差 = 基线自身散布 x%.1f；留一法容差 = 踢掉最极端那一轮后重算）---" % a.tol)
     for c in CH:
         for stat in ("med", "max"):
             vals = [st["chans"][c][stat] for n, st, _ in base if c in st["chans"]]
@@ -242,15 +321,23 @@ def main():
                 print("  %-7s %-3s 跳过（基线不足）" % (c, stat))
                 continue
             d = dist(vals)
+            L = loo(vals)
             x = tgt_stats["chans"][c][stat]
             delta = x - d["med"]
             tol = a.tol * d["spread"]
+            tol_loo = a.tol * (L["spread_loo"] if L else d["spread"])
             ok = abs(delta) <= tol
+            ok_loo = abs(delta) <= tol_loo
             if not ok:
                 bad.append("%s.%s 偏 %.1fµs(容差 %.1f)" % (c, stat, delta, tol))
-            print("  %-7s %-3s 目标 %8.1f | 基线中位 %8.1f [%8.1f, %8.1f] 散布 %5.1f | Δ%+6.1f %s" % (
-                c, stat, x, d["med"], d["min"], d["max"], d["spread"], delta,
-                "OK" if ok else "✗带外"))
+            elif not ok_loo:
+                loo_notes.append("%s.%s 只靠单轮撑开的带过线（Δ%.1f > 留一法容差 %.1f）"
+                                 % (c, stat, delta, tol_loo))
+                if a.strict_loo:
+                    bad.append("%s.%s 留一法容差 %.1f 装不下 Δ%.1fµs" % (c, stat, tol_loo, delta))
+            print("  %-7s %-3s 目标 %8.1f | 基线中位 %8.1f [%8.1f, %8.1f] 散布 %5.1f/留一 %5.1f | Δ%+6.1f %s" % (
+                c, stat, x, d["med"], d["min"], d["max"], d["spread"], tol_loo / max(a.tol, 1e-9),
+                delta, "OK" if (ok and ok_loo) else ("⚠撑带" if ok else "✗带外")))
 
     bm = [marg(n) for n, _, _ in base]
     if any(x is None for x in bm):
@@ -265,12 +352,22 @@ def main():
             tm_report, abs(tm - tm_report), "复算口径一致" if abs(tm - tm_report) <= 0.05 else "口径不一致，以复算为准")
     m_ok = tm is not None and tm >= a.min_margin
     in_band = bmargin["min"] <= tm <= bmargin["max"]
+    lm = loo(bm)
+    in_band_loo = bool(lm) and lm["second_min"] <= tm <= lm["second_max"]
     print("--- 容量门与一致性门（分开报，不混）---")
     print("  最差余量：本轮 %+.1fµs%s（门限 ≥%.1f）基线组 n=%d 中位 %+.1f 带 [%+.1f, %+.1f] 散布 %.1f ⇒ %s" % (
         tm if tm is not None else float("nan"), agree, a.min_margin, bmargin["n"], bmargin["med"],
         bmargin["min"], bmargin["max"], bmargin["spread"], "过线" if m_ok else "未过线"))
     print("  落在同臂自身带内：%s（同臂自己就抖 %.1fµs ⇒ 单看 Δ中位 %.1fµs 说明不了壳的问题）" % (
         "是" if in_band else "否", bmargin["spread"], abs(tm - bmargin["med"])))
+    if lm:
+        print("  留一法带（踢掉最极端那一轮 ⇒ 次小~次大）[%+.1f, %+.1f] ⇒ %s%s" % (
+            lm["second_min"], lm["second_max"], "仍在带内" if in_band_loo else "带外",
+            "" if in_band_loo else "（= 那条带是**某一轮单独撑出来的**）"
+            + (" ⇒ --strict-loo 下判不一致" if a.strict_loo else "")))
+        if not in_band_loo and a.strict_loo:
+            bad.append("最差余量落进留一法带外 [%+.1f, %+.1f]（本轮 %+.1f）" % (
+                lm["second_min"], lm["second_max"], tm))
     if tgt_stats["load5"]:
         bl = [st["load5"] for _, st, _ in base if st["load5"]]
         if bl:
@@ -283,6 +380,9 @@ def main():
         for n, st in ref:
             print("  %s margin %+.1fµs" % (n, marg(n) if marg(n) is not None else st["margin"]))
 
+    if loo_notes:
+        print("⚠ 留一法提示（%s）：%s" % ("已按 --strict-loo 判" if a.strict_loo else "只报不判",
+                                          "; ".join(loo_notes)))
     if bad:
         print("结论：✗ 跨壳不一致 —— 带外项：%s" % "; ".join(bad))
         print("      这是**两壳系统性差异**的信号（不是抖动），查注入开关/编译宏/env 三处。")
@@ -292,9 +392,9 @@ def main():
         print("      ⇒ 只能说'仓库路径复现出同一组数'，**不能**写成 K=%s 通过；补一轮再看。" % tgt_id["K"])
         return 1
     print("结论：✓ 跨壳一致 —— 逐通道偏差都在同臂自身散布内，且本轮最差余量过线"
-          "（同臂带 [%+.1f, %+.1f]，本轮 %+.1f%s）" % (
+          "（同臂带 [%+.1f, %+.1f]，本轮 %+.1f%s；基线组 n=%d **已剔除位级轮**）" % (
               bmargin["min"], bmargin["max"], tm,
-              "" if in_band else "，略高于同臂带，属更好"))
+              "" if in_band else "，略高于同臂带，属更好", len(base)))
     return 0
 
 
