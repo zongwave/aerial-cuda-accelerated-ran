@@ -35,10 +35,14 @@ PATT='f13chain_1224\.sh|lkqueue2_1223\.sh|lkfinal2_1223\.sh|lockrun_1223\.sh|gol
 log() { echo "$(date -u +%FT%TZ) [F1G2] $*" | tee -a "$LOG"; }
 
 busy() { pgrep -af "$PATT" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
-log "待命：等上游 pid=$UPSTREAM 收摊 + 空窗（上限 ${MAXWAIT_H:-10}h）"
+log "待命：等上游 pid=[$UPSTREAM] 全部收摊 + 空窗（上限 ${MAXWAIT_H:-10}h）"
 while :; do
   [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 放弃本棒（不抢卡）"; exit 3; }
-  if [ -n "$UPSTREAM" ] && kill -0 "$UPSTREAM" 2>/dev/null; then sleep 30; continue; fi
+  # 12-24 改：UPSTREAM 支持**多个 pid**（原来只认一个 ⇒ 场上第三条链 f13k50 起 bench、
+  #   把时钟 -rgc 回 boost 时本脚本看不见它，会撞进别人正在跑的轮次里）。
+  _up_alive=0
+  for _pid in $UPSTREAM; do kill -0 "$_pid" 2>/dev/null && _up_alive=1; done
+  [ "$_up_alive" = 1 ] && { sleep 30; continue; }
   busy && { sleep 30; continue; }
   ok=1; for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
   [ "$ok" = 1 ] && break
