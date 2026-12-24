@@ -35,6 +35,9 @@
 #       UPSTREAM="<pid> <pid>"   前序编排都收摊才起；ARMS="c4n32 c4n96"
 # =============================================================================
 set -uo pipefail
+# 待命者心跳：见 waitmark_1224.sh 头部（12-24 三条链互等成环、K=50 睡了 14min 的教训）
+source "$(dirname "${BASH_SOURCE[0]}")/waitmark_1224.sh"
+WAIT_ID=c4ncu
 P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
 GPU_ID=${GPU_ID:-4}
 ARMS=${ARMS:-"c4n32 c4n96"}
@@ -47,7 +50,7 @@ UPSTREAM=${UPSTREAM:-}
 DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-14} * 3600 ))
 PATT_BUSY='lkqueue2_1223\.sh|lkfinal2_1223\.sh|f13chain_1224\.sh|f1gate2_1224\.sh|f13k50_1224\.sh|goldlk_122[3]\.sh|probe1980_1223\.sh|dlarm1980_122[3]\.sh|qchain_diag_122[3]\.sh|f1arm_1223\.sh|f1gate_1223\.sh|e38arm_1223\.sh|prof50lk_1224\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
 log() { echo "$(date -u +%FT%TZ) [C4] $*" | tee -a "$OUTLOG"; }
-others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
+others_busy() { others_busy_marked "$PATT_BUSY"; }
 wait_window() {
   while :; do
     [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起"; return 3; }

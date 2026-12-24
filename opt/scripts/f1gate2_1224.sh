@@ -23,6 +23,9 @@
 # 待命规矩（老三条）：板窗串行 —— 等 f13chain(pid 见 UPSTREAM) 收摊 + 场上没有别人的 bench/ncu
 #   + 连续三次 flock 探空 ⇒ 才起跑；不常驻占锁。等到上限（默认 10h）就放弃，宁可不测也不抢卡。
 set -uo pipefail
+# 待命者心跳：见 waitmark_1224.sh 头部（12-24 三条链互等成环、K=50 睡了 14min 的教训）
+source "$(dirname "${BASH_SOURCE[0]}")/waitmark_1224.sh"
+WAIT_ID=f1gate2
 P=$HOME/wzong/workspace/airan
 GPU_ID=${GPU_ID:-4}
 UPSTREAM=${UPSTREAM_PID:-135689}
@@ -34,7 +37,7 @@ LOG=$P/runs31/f1gate2_1224.log
 PATT='f13chain_1224\.sh|lkqueue2_1223\.sh|lkfinal2_1223\.sh|lockrun_1223\.sh|goldlk_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
 log() { echo "$(date -u +%FT%TZ) [F1G2] $*" | tee -a "$LOG"; }
 
-busy() { pgrep -af "$PATT" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
+busy() { others_busy_marked "$PATT"; }
 log "待命：等上游 pid=[$UPSTREAM] 全部收摊 + 空窗（上限 ${MAXWAIT_H:-10}h）"
 while :; do
   [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 放弃本棒（不抢卡）"; exit 3; }
@@ -42,7 +45,9 @@ while :; do
   #   把时钟 -rgc 回 boost 时本脚本看不见它，会撞进别人正在跑的轮次里）。
   _up_alive=0
   for _pid in $UPSTREAM; do kill -0 "$_pid" 2>/dev/null && _up_alive=1; done
+  waitmark_touch "upstream-alive:[$UPSTREAM]"
   [ "$_up_alive" = 1 ] && { sleep 30; continue; }
+  waitmark_touch "waiting-window"
   busy && { sleep 30; continue; }
   ok=1; for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
   [ "$ok" = 1 ] && break
