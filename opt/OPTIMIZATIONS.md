@@ -1410,3 +1410,102 @@ ncu 实测 `fused_dl_rm_and_modulation<false>` 动态共享内存 = **2.252 KB/b
        TTL 边界/场上没人/不自锁。写这种自检有两个坑也记在这里：假待命者的名字要**运行时拼接**
        （写连续字面量会被脚本自己的 `pkill` 命中"正在调用它的那条命令行"而自杀）；
        上一世残留的假进程会让"新鲜标记"只盖住一枚 ⇒ 测出**假 FAIL**，开测前必须清场。
+
+### 5.5.22 把逐 SASS 动态计数落到**源码行**：最贵的一档不是 gold32，而是从来没被单独归因过的 `bit_interleave_256qam_rv0`（28.15%）；gold32 那 21.73% 里 18.16% 是 `mulModPoly31LUT` 的 31 步展开，而它**不是"忘了开 CLMAD"，是本工具链编不出来**（12-24 11:1x~11:5x UTC，`.30` 离线，**0 板窗**）
+
+> 用户 12-24 的优先级指示：候选 4 的三关交给脚本链在板上走，"下一轮最值得投入的是**下行 kernel 的实际指令成本**"。
+> 本节就是这条，且**不新增板窗**（用的是已落盘的 `runs31/ncu_src_1223/rows_dedup.json` + 本机一次重编）。
+
+#### 1) 方法：地址段猜源码 → 行号（这一步把上一节的一条假设当场打死）
+
+`sass_dyn_hot_1224.py` 能数"哪段**地址**贵"，但地址→源码一直靠**人读指纹猜**。猜错一次的真实代价见下面第 6 条。
+把行号真正拿回来的链条（三段都有硬门，任一不通就 `rc=2` 拒答）：
+
+```bash
+# ① 用**已配置构建树原样的 flags** 把这一枚 TU 重编成带 -lineinfo 的 cubin（2m8s，输出不落构建树）
+bash opt/scripts/rebuild_lineinfo_1224.sh <build 树> \
+     cuPHY/src/cuphy/CMakeFiles/cuphy_ldpc.dir/flags.make \
+     cuPHY/src/cuphy/dl_rate_matching/dl_rate_matching.cu  <out>/dlrm.cubin
+# ② ncu SourceCounters 档案 × 带行号 cubin ⇒ 按源码行归因
+python3 opt/tools/sass_line_attr_1224.py <out>/dlrm.cubin <arch>/rows_dedup.json \
+     --fn fused_dl_rm_and_modulationILb0E --metric 64330656 \
+     --bucket dl_rate_matching.cu:291:1250 --bucket dl_rate_matching.cu:1251:1404 \
+     --bucket descrambling.cuh:1:9999 --bucket dl_rate_matching.cu:1923:2418
+```
+
+- **对齐门**：本地重编的 `<false>` 核 **49,000 条 == ncu 档案 49,000 条**，且**逐条助记符全等 49,000/49,000**
+  ⇒ "按序号对齐"成立（助记符比较要先剥掉 `@P0` 谓词前缀，不剥的话所有带谓词的行会互相误配，门等于没有）。
+- **"-lineinfo 不改码"不是断言，是量出来的**：把交付件 `libcuphy_ldpc`（本地副本
+  `airan/optwork/cand3_1224/libcuphy_ldpc_E.so`，md5 前 8 `e5db91ea`）里同一枚核的 SASS 拉出来逐条比，
+  **48,999/49,000 归一化全等**，唯一差异是分支目标的打印形式（`BSSY B0, 0x4e0` vs 符号名）。
+  顺带一条白捡的证据：**本机树 + flags 编出来的设备码 = 板上交付件的设备码**。
+- 顺手修掉普查器一处**分箱重叠**：原先 `common` 写成 `0<count<=1.05W`，把"部分分支"那 98 条重复计了一遍，
+  于是"被执行 810 条"却打出 641+98+169=908 条、公共路径虚高 0.68 个百分点。已改成互斥分箱 +
+  **"分箱必须正好覆盖/求和必须等于合计"的 assert**（这类"分段求和 > 全集"的错眼睛看不出来，只能让脚本喊）。
+  修后：公共路径 543 条 / 45.03%，部分分支 98 / 0.68%，循环体 169 / 54.29%，未执行 48,190。
+
+#### 2) 表 A：`fused_dl_rm_and_modulation<false>` 的 1,205.8 instr/warp 花在哪（K=39 锁频 `zP39lk_n3` 档案，一次 launch）
+
+| 占比 | instr/warp | 源码位置 | 是什么 |
+|---|---|---|---|
+| **28.15%** | 339.4 | `dl_rate_matching.cu:1251–1404` = **`bit_interleave_256qam_rv0`** | 256QAM·rv0 的位交织：每 lane 每 q 各付一次"独立 32 位全局读 + 移位 + 与"（1377 行单行 10.32%），跳填充位的 `+F_val` 判定（1374 行 7.74%）、`b |= bit<<q`（1378，4.52%）、`src_bit_idx += stride`（1379，2.26%）≈ **4 条指令/bit** |
+| **21.73%** | 262.0 | `descrambling.cuh` = **gold32** | 其中 `mulModPoly31LUT` 那 31 步展开（339 行 14.35% + 338 行 3.81%）= **18.16%**，其余是 BREV/galois/fibonacci 推进与两张 LUT 的取数 |
+| **19.31%** | 232.8 | `dl_rate_matching.cu:1923–2418` generic 核本体 | 描述符装载、共享内存清零、位选择主循环、扰码 XOR 回写 |
+| **12.94%** | 156.0 | `dl_rate_matching.cu:291–1250`（`QAM*_work` / RE 映射家族，被内联的那部分） | **单行第 3 名在这里**：`dl_rate_matching.cu:400` **8.29%**（下表） |
+| 17.88% | — | 零散行（层映射 1561–1585、`map_index_8bits` 101 行 1.99%、`cuda_fp16.hpp` 组装复数…） | 没有单点，>1% 的行只有 6 枚 |
+
+单行冠军榜（占比 / 静态条数 / instr每warp）：`descrambling.cuh:339` 14.35%/173/173.0 ·
+`dlrm.cu:1377` 10.32%/32/124.4 · **`dlrm.cu:400` 8.29%/25/100.0** · `dlrm.cu:1374` 7.74%/24/93.3 ·
+`dlrm.cu:1378` 4.52%/14/54.4 · `descrambling.cuh:338` 3.81%/46/46.0。
+
+#### 3) 结论 A（新目标，此前从未被单独归因）：`bit_interleave_256qam_rv0` 28.15% > gold32 21.73%
+
+这段是 §5.5.13/§5.5.21 一路数"扰码占多少"时**从头到尾没被单独看过**的一块——它比 gold32 还大一档。
+形状是"逐 bit gather"：`for q in 0..Qm: word = src[read_bit_idx/32]; b |= (word>>read_bit_idx%32)&1`。
+跨 lane 是合并的（lane 递增 ⇒ `word_idx` 递增），但**沿 q 方向要付 8 次分离事务**，且每 bit 平均 ~4 条指令。
+按字取数 + **位转置**（每 lane 1 个字、`__shfl_sync` 蝴蝶机或 `__funnelshift` 对齐后组装）把它压到 ~1 instr/bit
+是教科书做法，**但**：① 改的是数据通路不是指令替换，位级风险要按候选规矩全量对拍；
+② 现在还不知道这 8 次 LD 是不是同时把 LSU 顶住（§5.5.21 的 `lsu<85` 门）——**LSU 顶住的话减指令不兑现**。
+⇒ 只登记为**设计**，不动手，等候选 4 的 ncu 回来一起看（`inst/lsu/issue` 三个数一起才配谈改数据通路）。
+
+#### 4) 结论 B（**负面事实**，替后面省一次白跑的构建）：gold32 的 31 步展开**不是没开 CLMAD，是开不出来**
+
+`mulModPoly31LUT` 里那条 `#if CUPHY_CLMAD_AVAILABLE` 快路（`clmul_lo` + Barrett 式 `opt_reduction`）在 L20 上
+从来没进过编译。三条**互相独立**的证据：
+
+1. 构建配置里明写 **`-DCUPHY_CLMAD_BUILD_ENABLED=0`**（见 `build-*/cuPHY/src/cuphy/CMakeFiles/cuphy_ldpc.dir/flags.make`）；
+2. `cuphy_clmad_util.cuh` 的宏还要求 **CUDA ≥ 13.3**，而这一栈实际用 **nvcc 12.8** 编（板上 `nvcc` 是 13.0）；
+3. **直接探针** `opt/tools/probe_clmul_1224.sh`（一条命令，任何人可重跑）：`clmad.lo.u64` 与 `clmul.lo/hi.u32` 在 **ptxas 13.0** 上
+   对 **sm_89 / sm_90 / sm_100 全部** `error: Not a name of any known instruction`
+   —— 连 PTX 名字都不认 ⇒ **不存在"翻个开关就拿到 CLMAD"这条路**，连"升级到 13.3 再看"都还没有可编的指令名可验。
+
+推论：攻击这 18.16% 只有两类办法——**少付几次 jump**（= 候选 4 的增量式扰码，已在板上走三关），
+或**换掉 jump 本身**（候选 6 的设计：`S0` 每块固定 ⇒ 每块建一张 GF(2) 乘表 `T_i[v]=S0·v·x^{8i} mod P`，
+4×256 项·建表 ~15 instr/线程·查表 ~12 instr/字，把一次 jump 从 ~250 条压到 ~12 条，
+好处是**不动线程映射**（没有候选 4 的占用率/尾巴问题），代价是多 4 KB 共享内存 ⇒ 要先量 smem 余量）。
+两条**互斥**（增量式把 jump 次数减到段头，表把单次 jump 变便宜），**谁赢看板上 ncu 的 `inst_executed`**，不许拍脑袋并排。
+
+#### 5) 结论 C（本轮最便宜的一笔可收之财）：`dl_rate_matching.cu:400` 的一次运行期除法 = **8.29%**
+
+```c
+int potential_symbol = qam_in_num_qams_per_layer_per_TB / REs_per_OFDM_symbol;   // 400 行
+```
+
+`output_index_no_precoding()` 是 `__forceinline__` 进每 QAM 符号一次的 RE 映射循环（调用点在 1570 行），
+除数是**运行值** ⇒ ptxas 展成 **25 条** `IABS`/`I2F.RP`/`MUFU.RCP`/`F2I...TRUNC`/`IMAD.HI` + 符号与余数修正，
+档案里 fac = 4.0 ⇒ **100 instr/warp = 8.29%**。
+`REs_per_OFDM_symbol` 在同一 UE 组内是**常量**，被除数只是每层 QAM 序号 ⇒
+预一次倒数（`__umulhi` + 移位）或按符号推进增量，都能把 25 条换成 2–3 条。
+**为什么它天生 bit-exact**：这是纯整数强度削减，且定义域小——被除数 ≤ 每层 QAM 数（~1e4）、
+除数 ≤ 12·PRB 数（~1.3e3）⇒ **CPU 上穷举全域**（≤1.3e7 组合）就能给出"逐位相同"的完整证明，
+比候选 4 那种"表尾域界 + 采样"的举证还硬。**候选 6 的第一步就定在这里**（先 CPU 穷举，再上四关）。
+
+#### 6) 更正一条我自己写过的话（记下来，因为它差点烧掉一个板窗）
+
+§5.5.21 收尾时我读到"26% 的动态指令在一段**每 warp 只跑一次的直线段**（fac 0.96）"，
+就写下"疑为 per-block 描述符 setup 被 9 个 warp 冗余重算 ⇒ 提升到 per-block 可省 ~23% 指令"。
+行号落下来后**证伪**：那 325 条 = `descrambling.cuh` 里 **gold32 的一次调用**
+（`mulModPoly31LUT` 31 步展开 + `BREV` + galois/fibonacci 推进 + 两张 LUT 取数），
+**与 `blockIdx` 无关，一次都省不掉**；真要做只能做第 4 条那两类。
+⇒ 结论级的教训：**"地址段 + 指纹"能提出假设，不能判生死**；把它当结论用，代价就是一整块板窗换一条假收益。
+以后凡是要按"这段能不能 hoist"来决定动不动手，先跑 `sass_line_attr_1224.py`（2 分钟，0 板窗）。
