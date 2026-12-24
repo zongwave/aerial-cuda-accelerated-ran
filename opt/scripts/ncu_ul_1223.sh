@@ -29,7 +29,7 @@ PERM=${VECROOT:-$P/E2/acar/testBenches/perf}   # 与 prof_k50_r2 的 cwd/vectors
 # VECTORS_K 可换档：`ncu_both_1223.sh` 第二棒要采**交付档**（探针实测最高 PASS 那一档），
 # 因为卡点通道只在接近上限时才有意义；第一棒保持 50 不动，是为了和 §5.5 那份占比账可比。
 VK=${VECTORS_K:-50}
-BD=$P/bench_clone; LIB=$P/libs/E
+BD=$P/bench_clone; LIB=${LIBDIR:-$P/libs/E}
 PW=$(cat $HOME/.sudo_pw)
 KNAME=${KNAME:-eqMmseSoftDemap}
 NCU=$(command -v ncu || echo /usr/local/cuda/bin/ncu)
@@ -51,23 +51,39 @@ flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ �
 BM=$(md5sum "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" | cut -c1-8)
 [ "$BM" = "82f41c66" ] || { echo "bench 身份 $BM ≠ 82f41c66（容量臂那颗）⇒ 不起跑"; exit 5; }
 
-nv_clock -lgc "$FREQ"; sleep 2
-echo "锁频 clocks.sm=$(q)MHz（yaml freq=$FREQ） ncu=$NCU  过滤 kernel~$KNAME"
 # 库路径**照抄 prof_k50_r2/prof_provenance.txt 里那一轮实际用的值**（逐段对齐），不要凭记忆拼：
 # 之前这里引用了一个本脚本里根本没定义的 $BV，在 `set -u` 下会让脚本在 export 那行当场死掉。
 ACAR=$HOME/acar-prefix
 export LD_LIBRARY_PATH=$LIB:$ACAR/usr/lib/aarch64-linux-gnu:$ACAR/usr/lib/aarch64-linux-gnu/hdf5/serial/lib:$ACAR/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib
 export CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16
-# ⚠ **采的是哪几枚 launch，必须自己说清楚**（12-23 复盘出来的坑）：
-#   bench 侧是 `-w ${WARM:-200} -r 1` ⇒ 前 200 次迭代是 warmup；而 --launch-count 没有 skip 时
-#   取的是**最先命中的 N 枚** ⇒ 采到的其实是 **warmup 段的 launch**。
-#   "两枚 launch 尺寸逐条相同"≠"这是稳态"——warmup 段本来就在重复同一个形状。
-#   要拿稳态段就传 SKIP（≥ WARM 的枚数；一帧发射几枚要看 nsys，别拍脑袋），
-#   否则就把结论限定在"warmup 形状"上，别拿它的 µs 去乘帧。
+# 12-24 00:5x 补：bench 的 RUNPATH 指向早已不存在的 build-clone1222b ⇒ 三枚运行时依赖
+#   （libaerial_utils / libnvlog / libfmtlog-shared）必须从**自研壳 run31.sh 用的那套 BV 目录**取。
+#   以前这里只拼 $LIB（候选库目录）⇒ 哪个候选目录里没这三枚（libs/F1 就是这样），bench 当场 rc=127，
+#   而脚本还当"采完了"往下走 ⇒ 白烧一轮 + 留一份空档（12-24 F1 ncu 就是这么废的）。
+BV=$P/build-1222u
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$BV/_acar_fmtlog:$BV/cuPHY/util/aerial_utils:$BV/aerial_common/src:$BV/cuPHY/nvlog
+
+# ---- 起跑前硬门：先走一遍 bench 的动态依赖，缺一件就**在锁频之前**退出 ----
+#   12-24 实测：F1 那轮 rc=127 是在锁频之后才炸的 ⇒ 时钟被锁着空转，档案还是空的。
+MISS=$(LD_LIBRARY_PATH="$LD_LIBRARY_PATH" ldd "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" 2>/dev/null \
+       | awk "/not found/{print \$1}" | sort -u | tr "[:space:]" " ")
+[ -z "${MISS// /}" ] || { echo "缺运行时依赖: $MISS  ⇒ 不起跑, 更不锁频"; exit 6; }
+
+nv_clock -lgc "$FREQ"; sleep 2
+echo "锁频 clocks.sm=$(q)MHz（yaml freq=$FREQ） ncu=$NCU  过滤 kernel~$KNAME"
+# 12-23 23:4x 加：**逐 SASS 指令的动态归因**（SECSRC=0 可关）。
+#   为什么要它：§5.5.13 那句"gold32 占 22.6%"是把**整核静态码**里 LOP3+SHF+PRMT 的占比当成了扰码循环的
+#   **动态**占比（10,289/49,000≈21%）；而那个循环是 `for (i=threadIdx.x; i<=rounded_Er_elements; i+=blockDim.x)`
+#   ⇒ 每线程约 1 次迭代。静态换表（候选 1 实测 49,000→49,008 条）证明这循环根本不是大头。
+#   要终结"猜哪段指令贵"，只能采 SourceCounters（逐指令 inst_executed）+ InstructionStats（逐 opcode 动态直方图）。
+SRCC=(); [ "${SECSRC:-1}" = 1 ] && SRCC=(--section InstructionStats --section SourceCounters)
+# ⚠ **采的是哪几枚 launch，必须自己说清楚**（12-23 复盘 / 12-24 同步回仓库时差点丢掉）：
+#   bench 侧是 `-w ${WARM:-200} -r 1` ⇒ 前 200 次迭代是 warmup；`--launch-skip` 不给（SKIP=0）时
+#   取的是**最先命中的 N 枚 = warmup 段的 launch**。"两枚 launch 尺寸逐条相同"≠"这是稳态"。
+#   要稳态段就传 SKIP（≥ WARM 的枚数，一帧发射几枚看 nsys，别拍脑袋），否则把结论限定在"warmup 形状"。
 COMMON=(--clock-control none --replay-mode kernel --kernel-name "regex:$KNAME"
-        --launch-skip "${SKIP:-0}" --launch-count "${LC:-2}" --kill 1
-        --section SpeedOfLight --section MemoryWorkloadAnalysis
-        --section Occupancy --section WarpStateStats -f -o "$OUT/sol")
+        --launch-skip "${SKIP:-0}" --launch-count "${LC:-2}" --kill 1 --section SpeedOfLight --section MemoryWorkloadAnalysis
+        --section Occupancy --section WarpStateStats "${SRCC[@]}" -f -o "$OUT/sol")
 # --kill 1：采够 --launch-count 就把 target 掐掉。没有它，ncu 采完之后 bench 还会
 # 按容量轮的节奏跑到底（约 37 分钟白等）；有了它才敢把 bench 侧 -w/-u 保持母本原值。
 cd "$PERM" || exit 9
@@ -98,4 +114,9 @@ KEYRE='sm__throughput\.avg\.pct_of_peak_sustained_elapsed|gpu__compute_memory_th
 head -1 "$OUT/sol_raw.csv" 2>/dev/null | tr ',' '\n' | grep -n -E "$KEYRE" | head -20 || true
 echo "DIAGNOSTIC：本轮只用于判 kernel 的受限类型，per-slot 时序不可用，不进 --need 计数" \
   > "$OUT/DIAGNOSTIC_DO_NOT_SCORE.txt"
+# ---- 采空硬门：sol_raw.csv 里必须真有目标核，否则这轮等于没跑（别让下游拿空表下结论）----
+if ! grep -q "$KNAME" "$OUT/sol_raw.csv" 2>/dev/null; then
+  echo "硬门：$OUT/sol_raw.csv 里没有目标核 $KNAME ⇒ 本轮采空，rc 由 $RC 改判 9"
+  RC=9
+fi
 exit $RC
