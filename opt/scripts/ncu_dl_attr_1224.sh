@@ -53,7 +53,7 @@ for K in $KNAMES; do
   wait_window || { log "$K：等不到空窗 ⇒ 不起"; break; }
   OUT=$P/runs31/ncu_attr_${K}
   log "$K：ncu 采集 → $OUT"
-  flock "$LOCKF" -c "LIBDIR=$LIBE KNAME=$K LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=$VK bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
+  flock "$LOCKF" -c "HOLDS_LOCK=1 LIBDIR=$LIBE KNAME=$K LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=$VK bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
   RC=${PIPESTATUS[0]}
   # 归因档案不是评分档案，明写出来，别让下游把它当分数读
   echo "补记（12-24 ncu_dl_attr）：E 交付臂归因采集 rc=$RC；本目录不参与任何 PASS/FAIL 判定" \

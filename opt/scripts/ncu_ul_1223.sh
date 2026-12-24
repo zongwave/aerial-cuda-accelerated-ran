@@ -45,7 +45,17 @@ q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nouni
 FREQ=$(awk '/^[[:space:]]*freq:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$YAML")
 trap '{ nv_clock -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
 
-flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ 不起跑"; exit 4; }
+# ⚠ **HOLDS_LOCK=1**：调用方自己已经 `flock "$LOCKF" -c "…"` 把卡握住时**必须**传它（12-24 真坑）。
+#   flock(1) 的锁挂在**打开文件描述**上 ⇒ 外层持锁时，内层再对同一文件 `flock -n` 一定 EWOULDBLOCK
+#   （**同一个进程族也算冲突**）⇒ 这句守卫会把"我自己"判成"别的测试链在跑"而 exit 4。
+#   后果：c4ncu / c6ncu / ncu_dl_attr 三棒"目录里没有 sol_raw.csv"的真因就是它（**不是抢卡**），
+#   而门把"没料"念成"用法错"，一路追错方向（配套改动：门 rc=8 与 rc=9 已分开）。
+#   HOLDS_LOCK=1 = 调用方断言"锁在我手上"，跳过自锁守卫；**外层没 flock 就别传**（那样等于裸跑）。
+if [ "${HOLDS_LOCK:-0}" = 1 ]; then
+  echo "HOLDS_LOCK=1 ⇒ 外层已持 $LOCKF，跳过自锁守卫（外层没 flock 却传它 = 裸跑，责任在调用方）"
+else
+  flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ 不起跑"; exit 4; }
+fi
 [ -x "$NCU" ] || { echo "找不到 ncu"; exit 2; }
 [ -f "$PERM/vectors-$VK.yaml" ] || { echo "缺 $PERM/vectors-$VK.yaml"; exit 2; }
 BM=$(md5sum "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" | cut -c1-8)
