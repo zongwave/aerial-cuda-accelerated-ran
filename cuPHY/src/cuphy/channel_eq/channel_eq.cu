@@ -5347,6 +5347,56 @@ eqMmseSoftDemapKernel_v3(puschRxChEqStatDescr_t* pStatDescr, const puschRxChEqSo
     }
 }
 
+// -------------------------------------------------------------------------------------
+// 候选 3（F3，12-24）：软解调热实例的**寄存器上限 → 占用率**（CUPHY_EQ_SOFTDEMAP_MAXREGS）
+// 依据（全部实测；档案 .31:runs31/ncu_ul_1223/sol_raw.csv，K=50 / lgc1980 / kernel replay 隔离）：
+//   交付档实跑的只有一枚 = <N_BS_ANTS=4, FULL_SLOT 位图, dbg=false>（nsys 里 8 次/8 个 UL slot，
+//   其余 mask=15/31 的 early-HARQ 实例在本 CMCC 档**一次都不跑**）；
+//   REG=52、块 (24,13)=312 线程、静态 shared 8784B、inst_executed=121,759,400、隔离态 298.336µs；
+//   occupancy_limit: registers=3 / warps=4 / shared=6 ⇒ 理论占用 62.5%（warps_active 59.2%），
+//   而 issue 56.7 / ALU 49.9 / LSU 47.8 / FMA 22.1 全没打满，warp 延迟 12.38 cycle/issue
+//   里 long_scoreboard 3.63 + wait 2.39 占大头 ⇒ **典型的"活不够多 warp 去盖延迟"**，不是算不动。
+// 账（L20 = sm_89：65536 regs/SM、48 warps/SM、寄存器按 warp 以 256 为一格分配）：
+//   52 regs ⇒ 每 warp 进位到 7×256=1792 ⇒ 每块 10 warp×1792=17920 ⇒ 65536/17920 = **3 块/SM**；
+//   48 regs ⇒ 6×256=1536 ⇒ 每块 15360 ⇒ 65536/15360 = **4 块/SM**（= 40 warp ⇒ 占用 83.3%）。
+//   48 是**精确落点**：warps 上限本来就是 4 块，再往下压只有溢出风险、没有占用率收益。
+// 位级：只改 ptxas 的分配目标，不动任何算术/归约顺序/精度 ⇒ 逐位一致是构造性的。
+//
+// ⚠ 为什么用 `__maxnreg__` 而不是 `__launch_bounds__(336, 4)`（12-24 在 `.30` 编过一遍才知道）：
+//   ptxas 会按**声明的最大线程数**去凑 minBlocks，而声明是 336 线程 = 11 个 warp（10.5 进一），
+//   于是目标变成 65536/(4×11)=1489 regs/warp，再向下取到 256 的整格 = 1280 ⇒ **40 regs/线程**，
+//   实测那族 REG 52→40 且 **STACK=8（溢出 2 枚寄存器）**——为了多一档占用率反而把值搬到了栈上。
+//   `__maxnreg__(48)` 只封顶、不参与这块反算，实测正好落在 48 且不溢出，才是要的形态。
+//   （两者互斥：CUDA 12.8 明确 "__launch_bounds__ 与 __maxnreg__ 不能同时用在同一枚核上"，
+//    所以下面用 #if 二选一；关档（=0）展开成**与今天逐字符相同**的属性行。）
+// 只封顶这一族（整 slot 位图 + 不输出 debug EQ + N_BS_ANTS<=8）；其余实例给 255 = 不封顶。
+// ⚠ 为什么要再按 N_BS_ANTS 切一刀（12-24 resdiff_1224.py 实测：
+//   optwork/cand3_1224/resdiff_maxr48_vs_off.txt）：不加这刀时 **N_BS_ANTS=16 那枚**被强压到 48 会溢出
+//   （REG 56→48 且 **STACK=8**）；NANTS=1/2/3/4/5/6/7/8 分别 50/50/52/52/55/56/56/56 → 48，STACK/LOCAL 全 0。
+//   溢出只会变慢不会变值 ⇒ 位级门照样 PASS，**只有资源表能抓到**，所以必须在源码这一层就切掉。
+//   （库里这一族只有 NANTS=1..8 与 16 九档，16 是唯一会溢出的那档。）
+//   ⚠ 已知连带：其余实例因丢掉 __launch_bounds__ 而重新分配（early-HARQ mask=15/31 的
+//   REG 40→56、dbg=true 的 56→67，STACK/LOCAL 仍为 0）。本 CMCC 档一次都不跑它们（nsys 已证），
+//   代价只落在"别的配置/调试档"的占用率上，且不改数值。
+//   （负对照，别再试第二遍：想用 __maxnreg__(40) 复刻非目标实例今天的 40 regs 是**错的**——
+//    那 40 是 ptxas 从 launch_bounds(336) 反算出的*上限*，各实例实际用量是 40/50/52/55/56 不等，
+//    统一封顶 40 会把 dbg=true 那几枚顶出栈。要真正零连带只能把 kernel 体挪进 __device__ body、
+//    由两枚 __global__ wrapper 各带各的属性，那是另一个改动，不在本候选范围内。）
+#ifndef CUPHY_EQ_SOFTDEMAP_MAXREGS
+#define CUPHY_EQ_SOFTDEMAP_MAXREGS 48
+#endif
+
+#if (CUPHY_EQ_SOFTDEMAP_MAXREGS != 0)
+constexpr uint32_t
+eqSoftDemapMaxRegs(const uint32_t nBsAnts, const uint16_t symbolBitmask, const bool dbgEqOutput)
+{
+    return ((!dbgEqOutput && nBsAnts <= 8u &&
+             CUPHY_PUSCH_RX_SOFT_DEMAPPER_FULL_SLOT_SYMBOL_BITMASK == symbolBitmask)
+                ? static_cast<uint32_t>(CUPHY_EQ_SOFTDEMAP_MAXREGS)
+                : 255u);
+}
+#endif
+
 template <typename TStorageIn,
           typename TDataRx,
           typename TStorageOut,
@@ -5354,7 +5404,11 @@ template <typename TStorageIn,
           uint32_t N_BS_ANTS,            // # of BS antenna (# of cols of C matrix)
           uint16_t SYMBOL_BITMASK,
           bool enableDebugEqOutput>
+#if (CUPHY_EQ_SOFTDEMAP_MAXREGS == 0)
 __launch_bounds__(CUPHY_N_TONES_PER_PRB * OFDM_SYMBOLS_PER_SLOT * 2)
+#else
+__maxnreg__(eqSoftDemapMaxRegs(N_BS_ANTS, SYMBOL_BITMASK, enableDebugEqOutput))
+#endif
 __global__ void
 eqMmseSoftDemapKernel(puschRxChEqStatDescr_t *pStatDescr, const __grid_constant__ puschRxChEqSoftDemapDynDescr_t dynDescr)
 {
