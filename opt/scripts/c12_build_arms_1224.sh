@@ -55,6 +55,7 @@ SEG=4 时每 128 字付 2 次环乘，SEG=${SEG} 时付 2/( ${SEG}/4 ) 次。
 
 ⚠ 静态指令条数不是门，本臂的收益全在动态侧；判据见 opt/scripts/c12ncu_1224.sh 头部的预登记。
 MSG
+  git add "$SEG_FILE"
   git -c user.name=zongwave -c user.email=zongwave@hotmail.com commit -q -F "$MSGDIR/c12s${SEG}.txt" \
       --author="zongwave <zongwave@hotmail.com>" || { echo "提交失败"; exit 2; }
   SHA=$(git rev-parse --short HEAD)
