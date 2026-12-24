@@ -73,10 +73,32 @@ for A in $ARMS; do
   log "$A：ncu 采集（臂指纹 $(md5sum $LIB/libcuphy_ldpc.so | cut -c1-8)，KNAME=$KNAME，LC=$LC）"
   flock "$LOCKF" -c "LIBDIR=$LIB KNAME=$KNAME LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=39 bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
   # 判定只走这台门（判据不在本脚本里复制）
+  mkdir -p "$OUT"
   python3 "$P/tools/ncu_gate_1224.py" --base "$BASE" --cand "$OUT" --kernel "$KNAME" \
       --max-inst-ratio 0.94 --max-lsu 85 --max-dur-ratio 1.00 --require-no-spill --min-launch 5 \
-      2>&1 | tee -a "$OUTLOG"
+      --json 2>&1 | tee "$OUT/gate_stdout.txt" | tee -a "$OUTLOG"
   RC=${PIPESTATUS[0]}
+  case "$RC" in
+    0) VERDICT="PASS" ;;
+    5) VERDICT="INCONCLUSIVE_launch不足" ;;
+    *) VERDICT="DEAD" ;;
+  esac
+  # 机器可读判定 ⇒ 下游棒只读这一个文件（12-24 复审的教训：接力棒去 grep 人读的日志，
+  # 等于把判据的第二份副本藏进字符串匹配里；rc=5"不可判定"尤其容易被读成"过"）。
+  { echo "ts=$(date -u +%FT%TZ)"
+    echo "arm=$A"
+    echo "lib=$LIB"
+    echo "lib_ldpc_md5=$(md5sum "$LIB/libcuphy_ldpc.so" 2>/dev/null | cut -d" " -f1)"
+    echo "gate=ncu_gate_1224.py"
+    echo "base=$BASE"
+    echo "cand=$OUT"
+    echo "kernel=$KNAME"
+    echo "args=--max-inst-ratio 0.94 --max-lsu 85 --max-dur-ratio 1.00 --require-no-spill --min-launch 5"
+    echo "rc=$RC"
+    echo "verdict=$VERDICT"
+    grep "^JSON " "$OUT/gate_stdout.txt" 2>/dev/null | head -1
+  } > "$OUT/GATE_VERDICT" 2>&1
+  log "$A：判定落档 $OUT/GATE_VERDICT（rc=$RC verdict=$VERDICT）"
   case "$RC" in
     0) log "**$A：归因门过 ⇒ 进位级 golden + 容量轮的排队名单**" ;;
     5) log "$A：launch 不足 ⇒ **不可判定**（不是过），补采 LC=8 再判" ;;
