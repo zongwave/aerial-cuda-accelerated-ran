@@ -1966,3 +1966,99 @@ sudo 不可用时**当场 exit 8**（不再跑完整臂才知道口令错了）�
   ⚠ 坑：这枚 `cuobjdump` 打的是 **mangled** 名（`_Z26fused_dl_rm_and_modulationILb0EEvP19dlRateMatchingDescr`），`--fn` 写 `<0>` 命中 0 颗 ⇒ 工具直接 rc=2 明说"没匹配到"，**不静默出空表**。
 * 臂差异范围没有扩大：`libcuphy.so` 逐指令全同；`libcuphy_ldpc.so` 361 颗里只有 4 颗不同 = 候选 6 的落点（`so_sass_equal_1224.py` RC=0）。
 * 候选 6 仍是**候选态**，不进交付支 tip；板上下一棒 `c6k50cap_1224.sh`（G 位级 → C 六轮 K=50 boost → T 同窗 F13 对照 → M 算术）已排在归因棒之后。
+
+### 5.5.32 候选 7 **静态门判死（0 板窗）**；表 B 补齐四颗核 ⇒ 下一棒的靶子换成 CRC 的**逐字节搬运**（12-24 20:1x~20:4x UTC，`.30` 纯 CPU，板窗 0 分钟）
+
+#### 一 候选 7 第一刀：假设对，收益是零
+
+按 §5.5.30 登记的第一刀实现完（分支 `opt/cmcc-l20-c7onf13`=`799a978`，**不进 tip**）：把 `bit_interleave_256qam_rv0` 按调用点定死地址空间——`:1489` 那颗传的是 `extern __shared__ intlv_out`（保持原样），`:2119` 那颗传的是 `desc.d_rate_matching_input`（走 `__ldg`）。模板常量 `RO` ⇒ 没有运行期分支；`-DCUPHY_DL_RM_INTLV_LDG=0` 逐字回到交付支写法。读侧安全已核：本文件对 `d_rate_matching_input` **零写点**（由上一枚核 `ldpc_encode_in_bit` 产出）⇒ `__ldg` 的"同核写后读"禁忌不适用。
+
+用 `opt/scripts/rebuild_lineinfo_1224.sh`（已配置构建树的原样 flags，单 TU，约 3min）编出两臂 cubin，喂 `opt/tools/sass_static_opdelta_1224.py`：
+
+```
+A=c7base  fn=_Z26fused_dl_rm_and_modulationILb0EEvP19dlRateMatchingDescr  静态=49008
+B=c7a     fn=同上                                                          静态=49008
+static_ratio=1.0000  Δ=+0        唯一差异：LD.E 970→954 / LDG.E.CONSTANT 0→16
+```
+
+**假设是对的**（基址是从 `*p_desc` 里 load 出来的 ⇒ 编译器证明不了地址空间 ⇒ 只能编通用 `LD.E`），
+但**省下来的是缓存通路，不是指令条数**：`LDG.E` 的寻址模式同样要 `LEA.HI` + `IMAD.WIDE.U32` 造 64 位地址。
+⇒ 归因门 H2（inst ≤0.97）先验不可能过 ⇒ **不占板窗**，直接结案。
+
+#### 二 候选 7 第二刀：微基准里 3.14× **更差**（`opt/tools/c7_intlv_micro_1224.cu`，sm_89 `-O3`）
+
+| 写法 | 该核内层静态条数 | 说明 |
+|---|---:|---|
+| 交付支原文（`#pragma unroll 8` + 每 q 判 `>=Kd`） | **112** | 基线 |
+| 一次算翻转点 `q0` + 两段直线 + `off/word` 递推 | **352** | ❌ |
+| 原文 + `__ldg` | 112 | 与第一刀同结论：条数不变 |
+
+两条机理都记下来，因为它们**普适**：
+1. `q0` 是运行期值 ⇒ `#pragma unroll 8` 退化成真循环（省下的每 q 谓词，全被循环开销和无法跨 q 合并的地址算术吃回去还倒贴）；
+2. `ceil(need/stride)` 把**一次运行期整除**装了回来——正是候选 6 刚拆掉的那一串 `I2F.RP/MUFU.RCP/F2I/IMAD.HI`。
+⇒ **"把单调谓词拆成两段"这类招，在依赖全展开的小循环里默认是负的**，以后要提这一招，先跑这枚微基准（2 分钟，0 板窗）。
+
+#### 三 纠正 §5.5.30 的一笔账（它把下一棒的靶子指错了方向）
+
+§5.5.30 写的是"`1377` 单行 124.4 instr/warp、每 q 摊 ~15 条——理论下限只有 4~5 条"。行归因的原始数据是：`1377` 静态 **32 条**、动态 **3.889 次/条/warp**（批循环每 warp 平均跑 3.9 轮）⇒ **每 bit 4 条**：
+
+```
+LEA.HI R19, R29, R8, RZ, 0x1b        ← 位号>>5 的高位
+IMAD.WIDE.U32 R18, R19, 0x4, R32     ← 加基址造 64 位地址
+LD.E R40, [R18.64]                   ← 通用地址取字
+SHF.R.W.U32.HI R40, RZ, R29, R40     ← 按位号取那一位
+```
+
+加上 `1374`（`ISETP+SEL+IADD`，每 bit 3 条）、`1378`（`SHL+LOP3`，1.75 条）、`1379`（64 位自增，1 条），
+**每 bit 全核约 10 条**；而"每次只取 1 个 bit"这件事的下限本来就是 ~4 条。
+那个"15 条"是把 32 条**静态块整体**当成**一个 q** 的代价读错了（124.4 ÷ 8 = 15.5 只在这块只跑一轮时成立，实测跑 3.9 轮）。
+⇒ **`bit_interleave` 那 28.15% 不是软柿子**。要动它只能动**访问粒度**（整字搬运 + 目的端拆位，或走上游 `_fast` 那条共享内存预取再 `LDS` 的路），
+**索引算术侧已经没有肉**。这条判断的代价是一整个板窗，所以值得写在显眼处。
+
+#### 四 表 B 补齐：四颗从没被 ncu 单看的核，分类落定（K=50 / `lgc 1980` / `vectors-50`，DIAGNOSTIC 无门槛，pid 1948001，20:12:42 收摊）
+
+A 侧（谁贵，nsys `ksum_zP50lk_n1`，4 帧）+ B 侧（贵在哪，本轮 ncu，各 n=2 枚）：
+
+| 核 | 链 | µs/枚 | µs/帧 | 占负载 | grid | inst | Minst/µs | issue% | lsu% | regs | occ% | 分类 |
+|---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---|
+| `fused_dl_rm_and_modulation<0>` | DL | 257.1 | **1799.9** | 29.9% | (152,50,1) | （见 §5.5.29） | — | 65.7 | 63.0 | 54 | 71.7 | ISSUE |
+| `crcDownlinkPdschCodeBlocksKernel` | DL | 77.3 | 541.3 | **9.0%** | (152,50,1) | 24.18M | 0.31 | **71.0** | 81.3 | 40 | 92.8 | **ISSUE** |
+| `ldpc_encode_in_bit_kernel` | DL | 42.6 | 298.4 | 5.0% | (152,50,1) | 10.14M | 0.24 | 55.6 | 81.9 | 40 | 90.0 | LATENT |
+| `crcDownlinkPdschTransportBlockKernel` | DL | 34.6 | 242.3 | 4.0% | (79,50,1) | 9.10M | 0.30 | **67.0** | 51.2 | 40 | 89.0 | **ISSUE** |
+| `windowedChEstPreNoDftSOfdmKernel` | UL | 115.6 | 231.2 | 3.8% | (69,4,50) | 14.23M | 0.28 | **38.3** | 42.7 | 71 | 46.2 | LATENT |
+
+⚠ **自曝一处口径污染**：容量棒在 19:39 抢先跑过一次 `-rgc` 收摊（交棒竞态），当时第 2 颗核正在采集 ⇒ **绝对 µs 列可能带时钟扰动**；
+分类用的是占用率/发射口份额这类**比值**，受影响小，µs 列只当量级看（A 侧那列来自更早的 nsys 档案，不受影响）。
+
+三条读法：
+1. **`ldpc_encode_in_bit` 与 `windowedChEstPre` 划掉**：前者 LATENT（issue 55.6%）、后者连占用率都只有 46.2%、issue 38.3% ⇒ 减指令不兑现（§5.5.13 的老账），要动得先动占用/依赖，而 `windowedChEstPre` 每实例 `MUFU.RCP` 只有 1 条且是浮点——**§5.5.26 那句"没有除法可换"仍然成立**，不必再看它第二眼。
+2. **两颗 CRC 核是新靶子**：ISSUE 分类（71.0% / 67.0%）⇒ 按 §5.5.31 实测的 0.8:1 换算，减指令能兑时长；合计 9.0%+4.0% = **13% 的负载**，且都在 PDSCH 链上（7 枚/帧）。
+3. 与 §5.5.29 的结构结论对上：**贵的从来不是"算"，是"搬运形态"**——CRC CB 的热点循环就是逐字节搬：
+
+```c
+// crc.cu:920 起（交付支原文，节选）——源/目的都是**逐字节**共享内存访问，且两侧都可能 0~3 字节错位
+for(int i = threadIdx.x; i < CB_data_byte_size; i += blockDim.x) {
+    uint8_t byte;
+    if(最后一个 CB && i >= CB_data_byte_size - per_CB_CRC_byte_size) byte = tbCRCBytes[...];   // 每字节一条谓词
+    else                                                            byte = shmem_CB_input_bytes[i];   // LDS.U8
+    dataBytes[i + cbShiftBytes] = byte;                                                          // STS.U8
+    if(i < extra_padding)        CB_output_bytes[...] = 0x0;                                     // 每字节再判一次（全局窄写）
+    if(i < per_CB_CRC_byte_size) dataBytes[i + cbShiftBytes + CB_data_byte_size] = 0x0;          // 再一次
+}
+```
+错位来源写在源码里：`shmem_CB_input_bytes` 带 `(CB_id * CB_data_byte_size) % 4`，`cbShiftBytes = cbShiftBits >> 3`（0~3）——**这正是 lsu 81.3% 而 wavefront 通道只 35.7% 的形状**。
+
+#### 五 下一棒＝候选 8（登记，**未实施**，前置门先立着）
+
+* 形态：按字搬（首部 peel 0~3 字节 + 主体 `LDS.U32`/`STS.U32` 或 `uint4`，错位用 `__funnelshift_r` 拼字），**末 3 字节的 TB-CRC 替换段留在原逐字节路**；
+  三条 per-byte 谓词副作用（`extra_padding` 全局零写 / CRC 位置零 / 末 CB 替换）先从主循环**剥出来**——它们的边界是 per-block 常量，不该每字节判一次。
+* 位级：同字节同地址 ⇒ 可穷举证等价（整数域，无容差）；**硬门槛不变**：板上 `check_golden_run.py` rc=0。
+* 上板前的两道静态门（0 板窗）：① `sass_static_opdelta_1224.py` 看 `LDS.U8/STS.U8` 条数是否真降、总条数是否 ≤0.97；
+  ② `wavefront` 侧要有依据（`l1tex__data_pipe_lsu_wavefronts` 现在只 35.7% ⇒ 减**条数**才兑现，减**指令**不兑现的那一面要防）。
+* 排队纪律：候选 8 **不许**插候选 6 的容量棒（`c6k50cap_1224.sh` 20:13 起跑，四关 G→C×6→T→M，预计 ~05:00 收）。
+
+#### 六 这一节的成本记账（因为它定义了工作顺序）
+
+至此**三个候选全部死在板上之前**：候选 1（rebase 不适用，§5.5.14）、候选 4（归因门 rc=1，§5.5.27）、候选 7（静态门 1.0000 + 微基准 3.14×，本节）。
+只有候选 6 活着并已进容量棒。三者的共同点：**判死用的都是分钟级 CPU 工具**（`so_sass_equal` / `ncu_gate` / `rebuild_lineinfo` + `sass_static_opdelta` / 微基准）。
+⇒ 立规矩：**板上只该收过了静态门的臂**；任何"看着像"的 kernel 改动，先过 `rebuild_lineinfo + opdelta`（3min）再过微基准（2min），再过归因门，最后才谈板时。
