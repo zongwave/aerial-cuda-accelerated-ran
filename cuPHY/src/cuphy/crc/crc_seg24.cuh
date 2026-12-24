@@ -28,7 +28,7 @@
 namespace crc
 {
 // Consecutive words folded by one thread in the segmented CRC-24A transport-block kernels.
-constexpr uint32_t CRC24A_SEG_WORDS = 4u;
+constexpr uint32_t CRC24A_SEG_WORDS = 16u;
 } // namespace crc
 
 // state (*) x^32, sliced by state byte
