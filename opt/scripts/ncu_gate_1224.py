@@ -13,6 +13,13 @@
      本脚本把"口径必须一致"写成硬门：**grid 不同直接判 rc=4（不可比），绝不用一个换算完的数冒充判定**；
      确需换算时用 `--per-cell`，它会把"这是换算后的口径"打进输出并在 verdict 行里标 `PERCELL`。
 
+退出码语义（12-24 定稿：**"没料"与"用错"必须分开**）：
+  0=PASS  1=门槛不过（这是**候选**的问题）  2=核名/过滤词问题  3=档案里的数读不出来
+  4=口径不可比（grid 不同等）  5=样本不足=不可判定  **8=没料**（档案缺失/采集空 ⇒ 重采，
+  既不是候选退化也不是门用错）  **9=门自己用错了**（不认识的参数、缺 --base/--cand ⇒ 同步工具）
+  为什么补 8：12-24 c4ncu/c6ncu 两棒 ncu 因抢锁 rc=4 没起 ⇒ 目录里没有 sol_raw.csv ⇒ 门回 rc=9，
+  下游照旧念成"门脚本用法错 ⇒ 先同步 tools/ncu_gate"，白追了半小时工具同步，真因是**没采到数**。
+
 硬门（任何一条不过 ⇒ 退出码非 0，不解释、不放行）：
   G1 两个档案里都能按 `--kernel`（子串）找到 ≥1 行；且两侧命中的 **kernel 名必须完全一致**      rc=2
   G2 必需 metric（`inst_executed`、`sm__inst_executed_pipe_lsu.sum.pct…`、`gpu__time_duration.sum`、
@@ -71,10 +78,11 @@ def csv_path(p):
     if os.path.isdir(p):
         q = os.path.join(p, "sol_raw.csv")
         if not os.path.isfile(q):
-            raise GateFail(9, "%s 目录里没有 sol_raw.csv（不猜文件名）" % p)
+            raise GateFail(8, "%s 目录里没有 sol_raw.csv ⇒ **没料**（八成是 ncu 采集没起/采空）"
+                             "，不是候选判死，也不是门用错（那是 rc=9）" % p)
         return q
     if not os.path.isfile(p):
-        raise GateFail(9, "档案不存在：%s" % p)
+        raise GateFail(8, "档案不存在：%s ⇒ **没料**，不是候选判死（用法错才是 rc=9）" % p)
     return p
 
 
@@ -387,8 +395,10 @@ def selftest():
             f.write(",".join(['"%s"' % x for x in [kn, "(152, 39, 1)", gi, "54", "202"]]) + "\n")
     case("13 过滤词同时命中两枚不同核 ⇒ rc=2（不许混着比）", 2,
          dict(base=bfull, cand=c2, kernel="fused_dl_rm", max_inst_ratio=0.9, max_lsu=85))
-    case("14 目录入参：目录里没有 sol_raw.csv ⇒ rc=9", 9,
+    case("14 目录入参：目录里没有 sol_raw.csv ⇒ rc=8（没料，不是用法错）", 8,
          dict(base=tmp, cand=c2, kernel="fused_dl_rm", max_inst_ratio=0.9, max_lsu=85))
+    case("14b 档案路径根本不存在 ⇒ rc=8（没料）", 8,
+         dict(base=fp("nope.csv"), cand=c2, kernel="fused_dl_rm", max_inst_ratio=0.9, max_lsu=85))
 
     # ---- 12-24 追加：S3 那种"判据只写在注释里"的四条，做成机器门后的自检 ----
     def write_ul(path, regs, spill, occ, dur, grid="(273, 1, 50)"):
@@ -446,7 +456,26 @@ def selftest():
         ok = (rc == want)
         bad += 0 if ok else 1
         print("  %-2s %-58s 期望 rc=%d 实得 rc=%d" % ("OK" if ok else "BAD", name, want, rc))
-    print("\n自检 %d 例：%d 过 / %d 败" % (len(cases), len(cases) - bad, bad))
+    # ---- 用法门：run_gate 直接吃 dict，绕过了参数解析 ⇒ 这几例必须走 parse_args ----
+    usage = [
+        ("23 不认识的参数 ⇒ rc=9（门自己用错，不是候选退化）", 9,
+         ["--base", b, "--cand", c, "--min-launchh", "5"]),
+        ("24 只给 --base 不给 --cand ⇒ rc=9", 9, ["--base", b, "--kernel", "fused_dl_rm"]),
+        ("25 认识 --min-launch（12-24 板上旧版把它当不认识的参数 ⇒ 误判候选）", 0,
+         ["--base", b, "--cand", c, "--kernel", "fused_dl_rm_and_modulation",
+          "--max-inst-ratio", "1.0", "--max-lsu", "85", "--min-launch", "1"]),
+    ]
+    for name, want, argv in usage:
+        try:
+            parse_args(argv)
+            rc = 0
+        except GateFail as e:
+            rc = e.rc
+        ok = (rc == want)
+        bad += 0 if ok else 1
+        print("  %-2s %-58s 期望 rc=%d 实得 rc=%d" % ("OK" if ok else "BAD", name, want, rc))
+    total = len(cases) + len(usage)
+    print("\n自检 %d 例：%d 过 / %d 败" % (total, total - bad, bad))
     return 0 if bad == 0 else 1
 
 

@@ -94,6 +94,7 @@ RC=${PIPESTATUS[0]}
 case "$RC" in
   0) VERDICT="PASS_比F13再省≥5%_可谈替换" ;;
   5) VERDICT="INCONCLUSIVE_launch不足_补LC=8重采" ;;
+  8) VERDICT="NO_DATA_采集没出数_重采_不是候选判死" ;;
   9) VERDICT="TOOL_ERROR_门脚本用法错_不是候选判死" ;;
   *) VERDICT="DEAD_不替换F1" ;;
 esac
@@ -118,6 +119,7 @@ log "判定落档 $CAND_OUT/GATE_VERDICT（rc=$RC verdict=$VERDICT）"
 case "$RC" in
   0) log "**候选 4 在『已含 F1 的交付支』上仍再省 ≥5% ⇒ 值得让 c4onboard 花板时（位级+容量）**" ;;
   5) log "launch 不足 ⇒ 不可判定（不是过）：LC=8 重采再判" ;;
+  8) log "没料（rc=8）⇒ 采集没起或采空（多半是抢锁 rc=4）：重采再判，与候选无关，也不是门用错" ;;
   9) log "门脚本用法错（rc=9）⇒ 工具问题，先同步 tools/ncu_gate 再重判" ;;
   *) log "候选 4 没跑赢 F13 ⇒ **不换**：F1 留在交付支，候选 4 到此为止，不占容量轮板时" ;;
 esac

@@ -81,6 +81,7 @@ for A in $ARMS; do
   case "$RC" in
     0) VERDICT="PASS" ;;
     5) VERDICT="INCONCLUSIVE_launch不足" ;;
+    8) VERDICT="NO_DATA_采集没出数_重采_不是候选判死" ;;
     9) VERDICT="TOOL_ERROR_门脚本用法错_不是候选判死" ;;
     *) VERDICT="DEAD" ;;
   esac
@@ -104,6 +105,7 @@ for A in $ARMS; do
   case "$RC" in
     0) log "**$A：归因门过 ⇒ 进位级 golden + 容量轮的排队名单**" ;;
     5) log "$A：launch 不足 ⇒ **不可判定**（不是过），补采 LC=8 再判" ;;
+    8) log "$A：**没料（rc=8）⇒ 采集没起或采空（多半是抢锁 rc=4）：重采再判，与候选无关，也不是门用错**" ;;
     9) log "$A：**门脚本用法错（rc=9）⇒ 不可用**：这是工具问题不是候选问题，先把 tools/ncu_gate 与仓库同步再重判" ;;
     *) log "$A：归因门 rc=$RC ⇒ **判死**，不占容量轮板时（原因见上面逐条）" ;;
   esac
