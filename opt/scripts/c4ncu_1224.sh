@@ -81,6 +81,7 @@ for A in $ARMS; do
   case "$RC" in
     0) VERDICT="PASS" ;;
     5) VERDICT="INCONCLUSIVE_launch不足" ;;
+    9) VERDICT="TOOL_ERROR_门脚本用法错_不是候选判死" ;;
     *) VERDICT="DEAD" ;;
   esac
   # 机器可读判定 ⇒ 下游棒只读这一个文件（12-24 复审的教训：接力棒去 grep 人读的日志，
@@ -90,6 +91,7 @@ for A in $ARMS; do
     echo "lib=$LIB"
     echo "lib_ldpc_md5=$(md5sum "$LIB/libcuphy_ldpc.so" 2>/dev/null | cut -d" " -f1)"
     echo "gate=ncu_gate_1224.py"
+    echo "gate_md5=$(md5sum "$P/tools/ncu_gate_1224.py" 2>/dev/null | cut -d" " -f1)"
     echo "base=$BASE"
     echo "cand=$OUT"
     echo "kernel=$KNAME"
@@ -102,6 +104,7 @@ for A in $ARMS; do
   case "$RC" in
     0) log "**$A：归因门过 ⇒ 进位级 golden + 容量轮的排队名单**" ;;
     5) log "$A：launch 不足 ⇒ **不可判定**（不是过），补采 LC=8 再判" ;;
+    9) log "$A：**门脚本用法错（rc=9）⇒ 不可用**：这是工具问题不是候选问题，先把 tools/ncu_gate 与仓库同步再重判" ;;
     *) log "$A：归因门 rc=$RC ⇒ **判死**，不占容量轮板时（原因见上面逐条）" ;;
   esac
 done

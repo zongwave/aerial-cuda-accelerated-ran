@@ -43,14 +43,41 @@ waitmark_self() {
   ln -sfn "$WAITMARK_DIR/$id.mark" "$WAITMARK_DIR/pid-$$.mark" 2>/dev/null || true
 }
 
-# others_busy_marked <PATT>：等价于原来的 others_busy，但**跳过正在待命的兄弟**
+# —— 两类"看起来在跑、其实绝不碰 GPU"的进程必须排除（12-24 板上实测事故）——
+# 事故机理：上一世的 ssh 启动器 `bash -c 'cd … && setsid nohup bash tools/f13k50_1224.sh …'`
+#   在 sshd 断开后变成 PPID=1 的**孤儿**长期存活，而它的**命令行里就带着脚本名** ⇒
+#   pgrep 把"我这条链的启动器"和"任何共用同一模式的兄弟棒次"全判成"有人在跑"。
+#   后果：排队中的棒次一路睡到 MAXWAIT_H（本轮实测：16 分钟起不来，上限 14h，板窗白等）。
+#   已核对 .31：2026-12-24 13:36 手工清掉三枚孤儿启动器（2676681 / 3237501 / 3308638），
+#   但清一次只活一世 ⇒ 这里补成结构性排除。
+# 口径（诚实说明）：下面两条只是**避让信号**的降噪，不是锁；真互斥仍旧只有 flock /tmp/gpuN.flock。
+LAUNCHER_PATT=${LAUNCHER_PATT:-'(setsid[[:space:]]+nohup|(^|[[:space:]]/)ssh([[:space:]]|$)|(^|[[:space:]])ssh[[:space:]]+-)'}
+
+# 我自己的祖先前缀：链是 bash -c -> setsid -> bash 套出来的，父进程命令行里必然带脚本名
+_waitmark_ancestors() {
+  local p=$$ pp guard=0
+  while [ -n "$p" ] && [ "$p" != 0 ] && [ "$guard" -lt 40 ]; do
+    printf '%s\n' "$p"
+    pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+    [ -n "$pp" ] || break
+    p=$pp
+    guard=$((guard+1))
+  done
+}
+
+# others_busy_marked <PATT>：等价于原来的 others_busy，但跳过三种假阳性
+#   ①心跳新鲜的兄弟（它在待命不是在跑） ②我自己与我的祖先前缀 ③ssh/setsid 启动器壳
 others_busy_marked() {
-  local patt=$1 line pid
-  while read -r pid; do
-    [ -n "$pid" ] || continue
+  local patt=$1 line pid anc
+  anc=" $(_waitmark_ancestors | tr '\n' ' ') "
+  while IFS= read -r line; do
+    pid=${line%% *}
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
     [ "$pid" = "$$" ] && continue
-    waitmark_fresh "$pid" && continue      # 它在睡觉 ⇒ 不算占卡
+    case "$anc" in *" $pid "*) continue ;; esac        # 我的父/祖 ⇒ 就是我这条链
+    [[ "$line" =~ $LAUNCHER_PATT ]] && continue        # 启动器壳不碰 GPU
+    waitmark_fresh "$pid" && continue                  # 它在睡觉 ⇒ 不算占卡
     return 0
-  done < <(pgrep -af "$patt" 2>/dev/null | grep -v "waitmark_1224" | awk '{print $1}')
+  done < <(pgrep -af "$patt" 2>/dev/null | grep -v "waitmark_1224")
   return 1
 }
