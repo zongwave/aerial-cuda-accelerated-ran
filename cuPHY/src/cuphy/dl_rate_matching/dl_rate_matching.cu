@@ -383,10 +383,63 @@ __device__ __forceinline__ uint16_t find_freq_idx(int re_within_PRB_alloc, const
             return freq_idx;
 }
 
+
+/* ---- cand6 (§5.5.22 / §5.5.23)：把 RE 映射热路径上的运行期整数除法做强度削减 ----
+   dl_rate_matching.cu 的 `qam_in_num_qams_per_layer_per_TB / REs_per_OFDM_symbol` 每 QAM 符号
+   执行一次，编成 25 条 SASS（IABS/I2F.RP/MUFU.RCP/F2I/IMAD.HI + 符号修正）= 该核动态指令的 8.29%。
+   换成 magic = floor((2^32-1)/d) 后：
+     上界 magic <= (2^32-1)/d < 2^32/d          =>  x*magic/2^32 <  x/d        =>  q <= Q
+     下界 magic >  (2^32-1-d)/d                 =>  x*magic/2^32 >  x/d - eps,
+                                                 eps = x*(1+d)/(d*2^32)
+   对 0 <= x <= INT_MAX、1 <= d <= INT_MAX：eps <= 2*x/2^32 < 1 ⇒ q ∈ {Q-1, Q}（Q = floor(x/d)）。
+   于是**一次**修正 q + ((x - q*d) >= d) 就逐位返回 floor(x/d)（d==1 也对：q=x-1、r=1 -> +1 = x）。
+   全域穷举（不是抽样）：opt/tools/fastdiv_domain_check_1224.cpp —— d∈[1,3276] × x∈[0,INT_MAX]
+   的**跳变点点集** 1.86e10 处，反例 0；另加 d<=2e5 跳变点 + 2e8 组随机 (x,d) 兜住更大的 d。
+   出货形态 = mode 2，**不带**越界兜底：d = num_Rbs*12 一旦为 0，交付支自己就是除零 UB，x 是 QAM
+   符号下标恒 >=0 ⇒ 定义域外两侧同为未定义行为，不存在"可观测的行为差"。
+   带兜底的 mode 1 也编过并量过：静态多 1920 条、STACK 160->288 ⇒ 不采用（数字见 §5.5.23）。
+   置 CUPHY_DL_RM_FAST_DIV=0 即逐字回到交付支写法（板上留 A/B 对照的逃生口子）。              */
+#ifndef CUPHY_DL_RM_FAST_DIV
+#define CUPHY_DL_RM_FAST_DIV 2   // 2=本候选的出货形态（无兜底，见上证明）
+                               // 1=带越界兜底（静态 +1920 条、STACK 160→288，已量过 ⇒ 不采用）
+                               // 0=逐字回到交付支写法（板上 A/B 对照用的逃生口子，-D 可覆盖）
+#endif
+
+__device__ __forceinline__ uint32_t dl_rm_recip31(int d) {
+    return (d >= 1) ? (0xFFFFFFFFu / static_cast<uint32_t>(d)) : 0u;
+}
+
+__device__ __forceinline__ int dl_rm_div_exact(int x, int d, uint32_t magic) {
+#if CUPHY_DL_RM_FAST_DIV == 2
+    // C 档：**不带**越界兜底。不是因为懒得写，而是这两条不变式在调用点上本来就成立，
+    // 且交付支自己已经在依赖它：d = num_Rbs*12，num_Rbs==0 时交付支本身就是**除零 UB**；
+    // x 是 QAM 符号下标恒 >=0（负数进去交付支算的已经是错的东西）。
+    // 全域证明覆盖 x∈[0,INT_MAX] × d∈[1,3276]（跳变点穷举 1.86e10，反例 0）⇒ 定义域内逐位相同；
+    // 定义域外两边同为未定义行为 ⇒ 没有"可观测的行为差"。
+    // 附带好处：兜底那条除法不再被编进每个站点 ⇒ 静态条数**真的会降**（B 档它还在，只是运行时不走，
+    // 静态门看不见收益，这正是 A/B/C 三档要分开量的原因）。
+    const uint32_t xu = static_cast<uint32_t>(x);
+    const uint32_t du = static_cast<uint32_t>(d);
+    const uint32_t q  = __umulhi(xu, magic);
+    return static_cast<int>(q + ((xu - q * du) >= du ? 1u : 0u));
+#elif CUPHY_DL_RM_FAST_DIV == 1
+    if (x >= 0 && d >= 1) {                        // B/A 档：带越界兜底，越界逐字走交付支的 x/d
+        const uint32_t xu = static_cast<uint32_t>(x);
+        const uint32_t du = static_cast<uint32_t>(d);
+        const uint32_t q  = __umulhi(xu, magic);
+        return static_cast<int>(q + ((xu - q * du) >= du ? 1u : 0u));
+    }
+    return x / d;
+#else
+    (void)magic;
+    return x / d;                                   // 0 档 = 交付支原文（留逃生口子，用于板上 A/B 对照）
+#endif
+}
+
 // No precoding for this specific UE. It is possible that other UEs in the cell have precoding enabled.
 template<bool csi_rs=false>
 __device__ __forceinline__ uint32_t output_index_no_precoding(int start_Rb, int qam_in_num_qams_per_layer_per_TB,
-                                                         int REs_per_OFDM_symbol, const PdschDmrsParams* dmrs_params, const PdschUeGrpParams* ue_grp_params,
+                                                         int REs_per_OFDM_symbol, uint32_t REs_div_magic, const PdschDmrsParams* dmrs_params, const PdschUeGrpParams* ue_grp_params,
                                                          uint64_t data_symbol_loc, int all_Rbs_symbols, uint16_t* d_xtf_re_map,
                                                          int layer_id, uint16_t modified_dmrs_symbol_loc) {
 
@@ -397,7 +450,7 @@ __device__ __forceinline__ uint32_t output_index_no_precoding(int start_Rb, int 
            With csi_rs, potential_symbol will be the min symbol to map to; it could be a later one too.
        */
 
-        int potential_symbol = qam_in_num_qams_per_layer_per_TB / REs_per_OFDM_symbol;
+        int potential_symbol = dl_rm_div_exact(qam_in_num_qams_per_layer_per_TB, REs_per_OFDM_symbol, REs_div_magic);
         uint32_t output_index = (start_Rb * CUPHY_N_TONES_PER_PRB);
         if (csi_rs) {
             /* potential_symbol is the min. symbol when we have skipped REs. Worst case, forward search from potential_symbol and on.
@@ -451,7 +504,7 @@ __device__ __forceinline__ uint32_t output_index_no_precoding(int start_Rb, int 
 
 template<bool csi_rs=false>
 __device__ __forceinline__ uint32_t partial_output_index(int start_Rb, int qam_in_num_qams_per_layer_per_TB,
-                                                    int REs_per_OFDM_symbol, const PdschDmrsParams* __restrict__ dmrs_params, const PdschUeGrpParams* __restrict__ ue_grp_params,
+                                                    int REs_per_OFDM_symbol, uint32_t REs_div_magic, const PdschDmrsParams* __restrict__ dmrs_params, const PdschUeGrpParams* __restrict__ ue_grp_params,
                                                     uint64_t data_symbol_loc, int all_Rbs_symbols, uint16_t* __restrict__ d_xtf_re_map, uint16_t modified_dmrs_symbol_loc) {
 
     if (modified_dmrs_symbol_loc == DMRS_CDM_GRPS_NO_DATA_NOT_1_FLAG) {
@@ -461,7 +514,7 @@ __device__ __forceinline__ uint32_t partial_output_index(int start_Rb, int qam_i
            With csi_rs, potential_symbol will be the min symbol to map to; it could be a later one too.
        */
 
-        int potential_symbol = qam_in_num_qams_per_layer_per_TB / REs_per_OFDM_symbol;
+        int potential_symbol = dl_rm_div_exact(qam_in_num_qams_per_layer_per_TB, REs_per_OFDM_symbol, REs_div_magic);
         uint32_t output_index = (start_Rb * CUPHY_N_TONES_PER_PRB);
         if (csi_rs) {
             /* potential_symbol is the min. symbol when we have skipped REs. Worst case, forward search from potential_symbol and on.
@@ -519,6 +572,7 @@ __device__ void QAM4_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ediv
 
      extern __shared__ uint32_t dl_rm_shmem[];
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -544,7 +598,7 @@ __device__ void QAM4_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ediv
                 if (qam_offset < EdivQm_bits) {
                    int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                    uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                             REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                             REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                              data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                              modified_dmrs_sym_loc);
                     __half2 tmp_val;
@@ -609,7 +663,7 @@ __device__ void QAM4_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ediv
                   int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + ((16*i + index *Tnl) >> shift_bits);
 
                   uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                       REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                       REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                        data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                        modified_dmrs_sym_loc);
 
@@ -632,6 +686,7 @@ __device__ void QAM4_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits,
      extern __shared__ uint32_t dl_rm_shmem[];
      int Tnl = 3;
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -656,7 +711,7 @@ __device__ void QAM4_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits,
                 if (qams_offset * Tnl  < EdivQm_bits) {
                    int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                    uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                             REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                             REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                              data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                              modified_dmrs_sym_loc);
 
@@ -712,7 +767,7 @@ __device__ void QAM4_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits,
 
                  int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + (i / 3) * 16  + index + i_mod_3*5;
                  uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                      REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                      REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                       data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                       modified_dmrs_sym_loc);
 
@@ -738,6 +793,7 @@ __device__ void QAM16_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Edi
 
      extern __shared__ uint32_t dl_rm_shmem[];
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -764,7 +820,7 @@ __device__ void QAM16_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Edi
                 if (qam_offset < EdivQm_bits) {
                     int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                     uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                               modified_dmrs_sym_loc);
 
@@ -810,7 +866,7 @@ __device__ void QAM16_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Edi
                   int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + ((8*i + index *Tnl) >> shift_bits);
 
                   uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                       REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                       REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                        data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                        modified_dmrs_sym_loc);
 
@@ -834,6 +890,7 @@ __device__ void QAM16_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits
      extern __shared__ uint32_t dl_rm_shmem[];
      int Tnl = 3;
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -862,7 +919,7 @@ __device__ void QAM16_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits
                 if (qams_offset * Tnl <  EdivQm_bits) {
                     int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                     uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                               modified_dmrs_sym_loc);
 
@@ -923,7 +980,7 @@ __device__ void QAM16_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits
                   if (i_mod_3 == 2) qam_in_num_qams_per_layer_per_TB += 1;
 
                   uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                       REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                       REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                        data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                        modified_dmrs_sym_loc);
 
@@ -947,6 +1004,7 @@ __device__ void QAM64_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Edi
 
      extern __shared__ uint32_t dl_rm_shmem[];
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -992,7 +1050,7 @@ __device__ void QAM64_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Edi
                 if (qams_offset * Tnl <  EdivQm_bits) {
                     int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                     uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                               modified_dmrs_sym_loc);
                     int x_index = map_index_6bits(qam_value);
@@ -1038,7 +1096,7 @@ __device__ void QAM64_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Edi
                 if (qams_offset * Tnl <  EdivQm_bits) {
 
                   uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                       REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                       REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                        data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                        modified_dmrs_sym_loc);
                     int x_index = map_index_6bits(qam_value);
@@ -1071,6 +1129,7 @@ __device__ void QAM64_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits
      extern __shared__ uint32_t dl_rm_shmem[];
      int Tnl = 3;
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -1119,7 +1178,7 @@ __device__ void QAM64_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits
                 if (qams_offset * Tnl <  EdivQm_bits) {
                     int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                     uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                               modified_dmrs_sym_loc);
 
@@ -1171,7 +1230,7 @@ __device__ void QAM64_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bits
                 int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + qams_offset;
                 if (qams_offset * Tnl <  EdivQm_bits) {
                     uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                         REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                         REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                          data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                          modified_dmrs_sym_loc);
                     int x_index = map_index_6bits(qam_value);
@@ -1542,6 +1601,7 @@ __device__ void QAM256_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ed
 
      extern __shared__ uint32_t dl_rm_shmem[];
      int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+     uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
      int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
      int start_Rb = dmrs_params->start_Rb;
@@ -1568,7 +1628,7 @@ __device__ void QAM256_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ed
                 if (qams_offset < EdivQm_bits) {
                     int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                     uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                               modified_dmrs_sym_loc);
 
@@ -1642,7 +1702,7 @@ __device__ void QAM256_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ed
 
                          int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + ((4*i + index *Tnl) >> shift_bits);
                          uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                               modified_dmrs_sym_loc);
 
@@ -1690,7 +1750,7 @@ __device__ void QAM256_work_all_Nl_but_3(uint32_t CB_start_qam_per_layer, int Ed
 
                          int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + ((4*i + index *Tnl) >> shift_bits);
                          uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                               modified_dmrs_sym_loc);
 
@@ -1716,6 +1776,7 @@ __device__ void QAM256_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bit
     extern __shared__ uint32_t dl_rm_shmem[];
     const int Tnl = 3;
     int REs_per_OFDM_symbol =  dmrs_params->num_Rbs * CUPHY_N_TONES_PER_PRB;
+    uint32_t REs_div_magic = dl_rm_recip31(REs_per_OFDM_symbol);
 
     int all_Rbs_symbols = dmrs_params->num_BWP_PRBs * CUPHY_N_TONES_PER_PRB;
     int start_Rb = dmrs_params->start_Rb;
@@ -1744,7 +1805,7 @@ __device__ void QAM256_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bit
                 if (qams_offset * Tnl <  EdivQm_bits) {
                     int layer_id = calculate_layer_id(dmrs_params->port_ids[tmp_layer_id], dmrs_params->n_scid, dmrs_params->nlAbove16);
                     uint32_t output_index = output_index_no_precoding<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                              REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                              REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                               data_symbol_loc, all_Rbs_symbols, d_xtf_re_map, layer_id,
                                                                               modified_dmrs_sym_loc);
                     int x_index = map_index_8bits(qam_value);
@@ -1805,7 +1866,7 @@ __device__ void QAM256_work_Nl_3(uint32_t CB_start_qam_per_layer, int EdivQm_bit
                  int qam_in_num_qams_per_layer_per_TB = CB_start_qam_per_layer + (i / 3) * 4  + index + i_mod_3;
 
                  uint32_t output_index = partial_output_index<csi_rs>(start_Rb, qam_in_num_qams_per_layer_per_TB,
-                                                                      REs_per_OFDM_symbol, dmrs_params, ue_grp_params,
+                                                                      REs_per_OFDM_symbol, REs_div_magic, dmrs_params, ue_grp_params,
                                                                       data_symbol_loc, all_Rbs_symbols, d_xtf_re_map,
                                                                        modified_dmrs_sym_loc);
 
