@@ -4,7 +4,15 @@
 #                    打 **K=50 boost 容量轮**，回答一个具体问题：
 #                    "下行 PDSCH 尾部（F13 归档 max 347.1~349.2µs）能不能再买回 ≥10µs？"
 #
-# ⚠ 前置硬条件（**写死在代码里，不靠人记得**）：`runs31/ncu_dl_c6f13/GATE_VERDICT` 必须 rc=0。
+# ⚠ 前置硬条件（**写死在代码里，不靠人记得**）：`runs31/ncu_dl_c6onf13/GATE_VERDICT` 必须 rc=0。
+#   19:24 实测已放行：inst 比 0.9489（≤0.97）/ 时长比 **0.9581**（≤0.98，245.280→235.008µs，两臂六枚不重叠）
+#   / lsu 63.07→66.30（<85）/ regs 54→54 / spill 0 / grid 同 (152,50,1)。
+#
+# 事前预测（**容量数出来之前写在这里**，不是事后解释）：归因门的 10.27µs 是 **lgc1980 口径**下这颗核的省量；
+#   换到本棒的 boost 口径（实测 SM 2475~2520MHz）按同一指令数缩放 ⇒ **预期 PDSCH max 只买回 ≈8µs**
+#   （245.28×1980/2520≈192.6µs 基线，×(1−0.9581)≈8.1µs）。⇒ **K3（≥10µs）很可能判"改善不足"**。
+#   这不是门槛要挪的理由：K3 是"换臂值不值"的自设守卫，**交付判定始终以脚本门为准**
+#   （G 位级 rc=0 + C `score_run --need 6` rc=0）。两件事都要原样报出去，不许择优。
 #   归因门（H1~H6）没过 = 指令/时长层面根本没有收益 ⇒ 烧 5 小时板时去跑容量轮就是白烧
 #   （候选 4 就是这么判死的：指令只省 0.84% 而时长慢 2.26%，§5.5.27）。
 #
@@ -32,7 +40,7 @@ P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
 GPU_ID=${GPU_ID:-4}
 LIBC6=${LIBC6:-$P/libs/C6onf13}
 LIBF13=${LIBF13:-$P/libs/F13}
-GATE=${GATE:-$P/runs31/ncu_dl_c6f13/GATE_VERDICT}
+GATE=${GATE:-$P/runs31/ncu_dl_c6onf13/GATE_VERDICT}   # 12-24 19:3x 实测真身：候选臂落在 ncu_dl_c6onf13（不是 ncu_dl_c6f13）
 UPSTREAM=${UPSTREAM:-}
 STAGES=${STAGES:-"g50 c50 ctrl cmp"}
 YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}
