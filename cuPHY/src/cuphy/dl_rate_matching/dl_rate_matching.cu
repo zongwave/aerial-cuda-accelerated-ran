@@ -1345,7 +1345,32 @@ __device__ void pdsch_mod_precode_256qam_4layer_4port(
     __syncthreads();
 }
 
+
+/* ---- cand7 (§5.5.32)：把 bit_interleave_256qam_rv0 的**地址空间**按调用点写死 ----
+   这颗函数有**两个调用点，地址空间不同**：
+     :1489 dl_rm_and_mod_precode_256qam_4layer_4port  -> extern __shared__ intlv_out（共享）
+     :2119 fused_dl_rm_and_modulation<precoding>       -> desc.d_rate_matching_input（**全局**，热的那颗核）
+   形参却是裸 `const uint32_t*` ⇒ 编译器无法证明地址空间，热核里编成**通用 LD.E**，
+   每次取数额外付 `LEA.HI` + `IMAD.WIDE.U32` 重建 64 位地址
+   （行归因 §5.5.22/§5.5.31：1377 行 10.32%、每 bit 4 条 = 2 条地址 + 1 条 LD.E + 1 条 SHF.R.W）。
+   本候选**只做这一件事**：全局态走 __ldg（LDG.E.CONSTANT，走只读通路），共享态逐字保持原样。
+   不改索引代数、不改线程映射、不改并行度——候选 4 死在 barrier(§5.5.27)，
+   §5.5.32 的微基准又判死了"按翻转点拆两段 + 位号递推"，所以这一次只碰地址空间。
+   读侧安全：d_rate_matching_input 在本核内**只读**（由上一枚核 ldpc_encode_in_bit 产出，
+   本文件对该缓冲零写点）⇒ __ldg 的"同核内写后读"禁忌不适用。
+   逃生口子：-DCUPHY_DL_RM_INTLV_LDG=0 ⇒ 全局态也走普通读，设备码逐字回到交付支。      */
+#ifndef CUPHY_DL_RM_INTLV_LDG
+#define CUPHY_DL_RM_INTLV_LDG 1     // 1=全局调用点走 __ldg（本候选）  0=逐字回到交付支写法（A/B 对照）
+#endif
+
+template<bool RO>
+__device__ __forceinline__ uint32_t dl_rm_intlv_fetch(const uint32_t* __restrict__ p, uint32_t w)
+{
+    return RO ? __ldg(p + w) : p[w];
+}
+
 // Scatter-read, contiguous-write. Inputs are placed in shared memory to avoid cache impact to other channels. 
+template<bool RO = false>
 __device__ void bit_interleave_256qam_rv0(
     const uint32_t* __restrict__ CB_ldpc_encoder_output,
     const int      Kd,
@@ -1374,7 +1399,7 @@ __device__ void bit_interleave_256qam_rv0(
             uint32_t read_bit_idx  = src_bit_idx + ((src_bit_idx >= Kd) ? F_val : 0);
             uint32_t word_idx      = read_bit_idx / 32;
             uint32_t bit_idx       = read_bit_idx % 32;
-            uint8_t  extracted_bit = static_cast<uint8_t>((CB_ldpc_encoder_output[word_idx] >> bit_idx) & 1u);
+            uint8_t  extracted_bit = static_cast<uint8_t>((dl_rm_intlv_fetch<RO>(CB_ldpc_encoder_output, word_idx) >> bit_idx) & 1u);
             b |= (extracted_bit << q);
             src_bit_idx += src_bit_stride;
         }
@@ -1392,7 +1417,7 @@ __device__ void bit_interleave_256qam_rv0(
             uint32_t read_bit_idx  = src_bit_idx + ((src_bit_idx >= Kd) ? F_val : 0);
             uint32_t word_idx      = read_bit_idx / 32;
             uint32_t bit_idx       = read_bit_idx % 32;
-            uint8_t  extracted_bit = static_cast<uint8_t>((CB_ldpc_encoder_output[word_idx] >> bit_idx) & 1u);
+            uint8_t  extracted_bit = static_cast<uint8_t>((dl_rm_intlv_fetch<RO>(CB_ldpc_encoder_output, word_idx) >> bit_idx) & 1u);
             b |= (extracted_bit << q);
             src_bit_idx += src_bit_stride;
         }
@@ -1400,6 +1425,19 @@ __device__ void bit_interleave_256qam_rv0(
         dst[sym_idx]     = b;
     }
     __syncthreads();
+}
+
+// 两个调用点各用一颗**定死地址空间**的壳（RO 是编译期常量 ⇒ 没有运行期分支）
+__device__ void bit_interleave_256qam_rv0_shared(const uint32_t* __restrict__ CB_ldpc_encoder_output, const int Kd, const uint32_t F_val,
+                                                 const int CB_Er, const uint32_t num_QAM, uint32_t* dl_rm_shmem)
+{
+    bit_interleave_256qam_rv0<false>(CB_ldpc_encoder_output, Kd, F_val, CB_Er, num_QAM, dl_rm_shmem);
+}
+
+__device__ void bit_interleave_256qam_rv0_global(const uint32_t* __restrict__ CB_ldpc_encoder_output, const int Kd, const uint32_t F_val,
+                                                 const int CB_Er, const uint32_t num_QAM, uint32_t* dl_rm_shmem)
+{
+    bit_interleave_256qam_rv0<(CUPHY_DL_RM_INTLV_LDG != 0)>(CB_ldpc_encoder_output, Kd, F_val, CB_Er, num_QAM, dl_rm_shmem);
 }
 
 __device__ void compute_pdsch_scrambling_seq(uint32_t  cinit_val,
@@ -1486,7 +1524,7 @@ __device__ void dl_rm_and_mod_precode_256qam_4layer_4port(dlRateMatchingDescr_t*
 
     __pipeline_wait_prior(0);
     __syncthreads();
-    bit_interleave_256qam_rv0(enc_out_shmem, Kd, F_val, CB_Er, EdivQm, intlv_out);
+    bit_interleave_256qam_rv0_shared(enc_out_shmem, Kd, F_val, CB_Er, EdivQm, intlv_out);
 
     // scrambling: shared mem in & out, in-place. Each thread scrambles 32 bits.
     __syncthreads();
@@ -2116,7 +2154,7 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
         const bool use_256qam_rv0_interleaver =
             (Qm_val == CUPHY_QAM_256) && (TB_params->rv == 0) && only_first_pass && (k0 == 0);
         if (use_256qam_rv0_interleaver) {
-            bit_interleave_256qam_rv0(CB_ldpc_encoder_output, Kd, F_val, CB_Er, EdivQm_bits, dl_rm_shmem);
+            bit_interleave_256qam_rv0_global(CB_ldpc_encoder_output, Kd, F_val, CB_Er, EdivQm_bits, dl_rm_shmem);
         } else {
             // Each thread block is working on a CB. Each thread on Er/(32 * blkDimX) distinct elements
             for (int i = threadIdx.x; i < rounded_CB_Er_elements; i += blockDim.x) {
