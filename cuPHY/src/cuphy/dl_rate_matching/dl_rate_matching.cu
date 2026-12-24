@@ -1402,6 +1402,37 @@ __device__ void bit_interleave_256qam_rv0(
     __syncthreads();
 }
 
+/* =============================================================================================
+   候选 4（12-24）：**generic 融合核里的 PDSCH 扰码改成增量式** —— 原语回搬自上游 26-3。
+   账本 / 三门 / 域界 = opt/OPTIMIZATIONS.md §5.5.18；位级举证 = opt/tools/gold32_incr_check_1224.cu。
+
+   为什么动这一处：`fused_dl_rm_and_modulation<false>` 是锁频 K=50 下行槽里最大的一笔
+   （257.1µs/slot = DL span 的 61%），§5.5.13 逐 SASS 数指令显示扰码段的 gold32() 占 22.6%。
+   现有写法是**每线程一个字、每字付一次多项式 jump**（mulModPoly31LUT）；连续字段的调用方可以在
+   段头付一次 jump，之后每字只做几条 shift/xor 推进两枚 LFSR。
+
+   参考侧不用新写：本支 1405 那枚 `compute_pdsch_scrambling_seq` 与 generic 核里的内联循环
+   **逐字相同**（它现在只被快路径调用），所以它就是位级对拍的锚 —— harness 直接 #include 本文件
+   拿这两枚真函数比，参考侧同样不是手抄的。
+
+   两个开关（都不改数值，只改"怎么算出同一批字"）：
+     -DCUPHY_INCR_SCRAMBLING=0/1   本候选支默认 1；置 0 = 逐字回到交付支写法（同一棵树做 A/B）
+     -DCUPHY_INCR_SEQ_THREADS=N    参与线程数；默认 32 = 上游原样。上游那个 32 是给它的 96 线程快
+       路径定的，本核有 288 线程可用 ⇒ N 越大 jump 次数越多、但每线程串行链越短
+       （N=288 时退化成"每线程一个字"= 交付支的代价）⇒ **N 要实测，不要猜**。
+       ⚠ 本支没动 CMakeLists，所以换 N 请沿用 opt/scripts/cand4_arm_build.sh（它把已配置好的
+         CMAKE_CUDA_FLAGS 原样带上再追加这枚 -D，避免 -DCMAKE_CUDA_FLAGS 写两遍被 cmake 后写覆盖）。
+
+   ⚠ 域界：增量式沿状态推进，越过 `GOLD_1_SEQ_LUT` 末尾 50 项零填充区会给出**真** Gold 字，
+     而 gold32() 在那里读到 0 ⇒ 只在可达域内逐位相同（本配置 w_reach ~ 4.4e4 << 120334，余量 ≥2.7x）。
+   ============================================================================================= */
+#ifndef CUPHY_INCR_SCRAMBLING
+#define CUPHY_INCR_SCRAMBLING 1
+#endif
+#ifndef CUPHY_INCR_SEQ_THREADS
+#define CUPHY_INCR_SEQ_THREADS 32
+#endif
+
 __device__ void compute_pdsch_scrambling_seq(uint32_t  cinit_val,
                                              uint32_t  gold32_CB_start_output,
                                              int       rounded_Er_elements,
@@ -1409,6 +1440,40 @@ __device__ void compute_pdsch_scrambling_seq(uint32_t  cinit_val,
     constexpr int ELEMENT_BITS = 5;
     for(int i = threadIdx.x; i <= rounded_Er_elements; i += blockDim.x) {
         CB_scrambling_vals[i] = gold32(cinit_val, gold32_CB_start_output + (i << ELEMENT_BITS));
+    }
+}
+
+// 每线程认领一段**连续**字：段头付一次 jump，之后每字一次廉价推进。
+// 字序对应关系：参考侧算 gold32(cinit, start + 32*i)，其 LUT 下标是 (start + 32*i)/32 = start/32 + i
+// （**与 start 是否 32 对齐无关**）⇒ 两侧都是 base_word + i，harness 的 start 域把余数 0..31 全扫过。
+__device__ void compute_pdsch_scrambling_seq_incremental(uint32_t  cinit_val,
+                                                         uint32_t  gold32_CB_start_output,
+                                                         int       rounded_Er_elements,
+                                                         uint32_t* CB_scrambling_vals) {
+    constexpr int ELEMENT_BITS           = 5;
+    constexpr int SCRAMBLING_SEQ_THREADS = CUPHY_INCR_SEQ_THREADS;
+    static_assert(SCRAMBLING_SEQ_THREADS >= 1, "CUPHY_INCR_SEQ_THREADS must be >= 1");
+    static_assert(NUM_FUSED_DL_RM_GENERIC_THREADS >= (uint32_t)SCRAMBLING_SEQ_THREADS,
+                  "compute_pdsch_scrambling_seq_incremental only lets threadIdx.x < "
+                  "CUPHY_INCR_SEQ_THREADS participate; if the launching block has fewer threads, "
+                  "CB_scrambling_vals' tail is left uninitialized");
+
+    const int num_words   = rounded_Er_elements + 1;   // 参考实现的循环是 i <= rounded_Er_elements
+    const int chunk_words = (num_words + SCRAMBLING_SEQ_THREADS - 1) / SCRAMBLING_SEQ_THREADS;
+    const int begin       = static_cast<int>(threadIdx.x) * chunk_words;
+
+    if (threadIdx.x < SCRAMBLING_SEQ_THREADS && begin < num_words) {
+        // 覆盖性：SCRAMBLING_SEQ_THREADS * chunk_words >= num_words
+        //         ⇒ 各段 [begin, end) 的并集 = [0, num_words)，不会留未初始化尾巴
+        const int      end        = ((begin + chunk_words) < num_words) ? (begin + chunk_words) : num_words;
+        const uint32_t base_word  = gold32_CB_start_output >> ELEMENT_BITS;
+        const uint32_t seed_state = gold32_seed2_state(cinit_val);
+        uint32_t       state1;
+        uint32_t       state2;
+        gold32_init_word_states(seed_state, base_word + static_cast<uint32_t>(begin), state1, state2);
+        for (int i = begin; i < end; ++i) {
+            CB_scrambling_vals[i] = gold32_advance_word(state1, state2);
+        }
     }
 }
 
@@ -2064,6 +2129,12 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
     }
 
     if (enable_scrambling) {
+#if CUPHY_INCR_SCRAMBLING
+        compute_pdsch_scrambling_seq_incremental(TB_params->cinit, gold32_CB_start_output,
+                                                 rounded_Er_elements, CB_scrambling_vals);
+#else
+        // 交付支原样（A/B 的另一臂）。刻意**不**改成调用上面那枚参考函数：
+        // 让 N=0 这一臂与交付件的差异只剩"少了一层 #if"，SASS 才是可比的。
         const uint32_t cinit_val = TB_params->cinit;
         // 每块一次：a 只由 cinit 决定 ⇒ 用 8x16 nibble 表替掉每线程 31 步串行 GF(2) 模乘。
         // 表 512B + 递推暂存 128B 静态 shared；位级依据见 descrambling.cuh / opt/tools/goldmul_tab_1223.cu。
@@ -2075,6 +2146,7 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
 	       // For the same reason, CB_scrambling_vals needs to have (rounded_Er_elements + 1) elements
 	       CB_scrambling_vals[i] = gold32_tab(gold32_CB_start_output + (i << ELEMENT_BITS), gold_tab);
         }
+#endif
     }
     __syncthreads();
 

@@ -463,6 +463,50 @@ __device__ inline uint32_t gold32_tab(uint32_t n, const gold_nibble_tab& tab)
                            ^ tab.t[7][(b >> 28) & 0xFu];
     uint32_t fstate2 = galois31MaskLFSRWord(prod2);   // fibonacciLFSR2_1bit 要非常量引用
     return output1 ^ fibonacciLFSR2_1bit(fstate2);
+/* -----------------------------------------------------------------------------
+   Incremental variant of gold32() for callers that emit a CONTIGUOUS span of 32-bit words.
+   —— 候选 4：原样回搬自上游 26-3（同一目录同一文件），账本见 opt/OPTIMIZATIONS.md §5.5.18。
+
+   gold32() pays a polynomial-product jump (mulModPoly31LUT) for every word, because it can start
+   at an arbitrary n. A caller walking consecutive words can instead pay that jump once at the head
+   of its span and then advance both LFSRs 32 steps per word, which is a handful of shifts/xors.
+
+     uint32_t seed_state = gold32_seed2_state(cinit);            // once per span, seed-only
+     gold32_init_word_states(seed_state, first_word, s1, s2);    // one jump
+     for (...) out[i] = gold32_advance_word(s1, s2);             // cheap per word
+   ----------------------------------------------------------------------------- */
+[[nodiscard]] __device__ inline uint32_t gold32_seed2_state(uint32_t seed2)
+{
+    return polyBMulHigh31(__brev(seed2) >> 1);
+}
+
+__device__ inline void gold32_init_word_states(uint32_t  seed2_state,
+                                               uint32_t  word_idx,
+                                               uint32_t& state1,
+                                               uint32_t& state2)
+{
+    state1         = GOLD_1_SEQ_LUT[word_idx] & 0x7FFFFFFF;
+    uint32_t prod2 = mulModPoly31LUT(seed2_state,
+                                     GOLD_2_32_P_LUT[word_idx],
+                                     POLY_2);
+    state2         = galois31MaskLFSRWord(prod2);
+}
+
+// Advances both LFSRs one word; the caller must consume the returned word, since the state update
+// is not repeatable. Discarding the result silently skips 32 bits of the sequence.
+//
+// Produces the same word as gold32(seed2, word_idx * 32) at word-aligned positions. They agree
+// because galois31MaskLFSRWord() has already converted the Galois product into the Fibonacci state
+// both consume, so the two helpers differ only in how many steps they emit, not in the sequence.
+//
+// ⚠ **域界（我们自己实测出来的，上游注释里没有）**：上游生成器把 GOLD_1_SEQ_LUT 的**末尾 50 项**
+//   留成了零填充（gen_crc_LUTs.cpp:genGoldSeqLFSR1 跳过前 NC/32 项却按 MAX_INPUT_TB_SIZE_IN_WORDS
+//   声明长度）⇒ w >= 120334 时 gold32() 读到 output1=0，而沿状态推进的增量式给出**真** Gold 字，
+//   两者在那里**必然不同**。CMCC 配置的可达字序 w_reach ~ 4.4e4，距 120334 余量 >=2.7x，够不到；
+//   举证与位级对拍 = opt/tools/gold32_incr_check_1224.cu（域内 ≈8.1 亿字反例 0）。
+[[nodiscard]] __device__ inline uint32_t gold32_advance_word(uint32_t& state1, uint32_t& state2)
+{
+    return fibonacciLFSR1_n32(state1) ^ fibonacciLFSR2_n32(state2);
 }
 
 // Compute 32 bits of the Gold sequence starting from bit n
