@@ -23,15 +23,24 @@ set -f                                   # ← 口径 2：禁 glob
 BT="${1:?构建树目录}"; FK="${2:?flags.make 相对路径}"; SRC="${3:?源文件}"; OUT="${4:?输出 cubin}"
 [ -f "$BT/$FK" ] || { echo "找不到 $BT/$FK（构建树没配置过？先 cmake configure）" >&2; exit 1; }
 [ -f "$SRC" ] || { echo "找不到源文件 $SRC" >&2; exit 1; }
-mkdir -p "$(dirname "$OUT")"
-cd "$BT"
+SRC=$(readlink -f "$SRC"); mkdir -p "$(dirname "$OUT")"; OUT=$(readlink -f -m "$OUT")
+# 口径 5（同样是编出来的，不是猜的）：flags.make 里的 `includes_CUDA.rsp` 是**相对目标产物目录**的路径，
+# make 也在该目录下执行编译命令 ⇒ 必须 cd 到 dirname(flags.make)，不能停在构建根；
+# 停在根上的症状 = INC 判定为"rsp 不存在"⇒ 静默丢掉整串 -I ⇒ `fatal error: cuphy.h: 没有那个文件或目录`。
+OBJDIR="$BT/${FK%/CMakeFiles/*}"      # flags.make 在 <objdir>/CMakeFiles/<target>.dir/ 下 ⇒ 剥到 <objdir>
+[ -d "$OBJDIR" ] || { echo "目标产物目录不存在：$OBJDIR" >&2; exit 1; }
+FK=$(readlink -f "$BT/$FK"); cd "$OBJDIR"
 RSP=$(grep -o 'CMakeFiles/[^ ]*includes_CUDA.rsp' "$FK" | head -1 || true)
 INC=()
-if [ -n "$RSP" ] && [ -f "$RSP" ]; then INC=(--options-file "$RSP"); fi
+if [ -n "$RSP" ] && [ -f "$RSP" ]; then INC=(--options-file "$RSP"); else echo "[WARN] 没找到 rsp（$RSP）⇒ 头文件路径会缺" >&2; fi
+# 口径 4（12-24 补，这条是**自己踩出来的**）：flags.make 里整行 flags 是**一行**，
+# readarray 只按行切 ⇒ 不 tr 就会把整串当**一个** argv 递给 nvcc：
+#   nvcc fatal : Unknown option '-isystem ... -O3 -DNDEBUG ...'
+# 上一版脚本带着这个 bug 却"跑成功"过，是因为产物其实是另一条手敲命令编的 ⇒ 脚本复现不了自己的证据。
 readarray -t CF < <(awk '/^CUDA_FLAGS = /{sub(/^CUDA_FLAGS = /,"");print}' "$FK" \
-                    | sed -e 's/-march=[^ ]*//g' -e 's/"//g')          # ← 口径 1
+                    | sed -e 's/-march=[^ ]*//g' -e 's/"//g' | tr -s ' ' '\n' | grep -v '^$')   # ← 口径 1 + 4
 readarray -t CD < <(awk '/^CUDA_DEFINES = /{sub(/^CUDA_DEFINES = /,"");print}' "$FK" \
-                    | sed -e 's/-DAERIAL_SDK_VERSION=\\?"[^ ]*\\?"//g')
+                    | sed -e 's/-DAERIAL_SDK_VERSION=\\?"[^ ]*\\?"//g' | tr -s ' ' '\n' | grep -v '^$')
 NVCC=$(awk '/^# compile CUDA with /{print $5}' "$FK"); [ -x "$NVCC" ] || NVCC=nvcc
 echo "# $NVCC"
 "$NVCC" "${CF[@]}" "${CD[@]}" "${INC[@]}" -lineinfo -cubin -o "$OUT" "$SRC"
