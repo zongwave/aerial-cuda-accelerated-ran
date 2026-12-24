@@ -19,7 +19,7 @@
   4) 哨兵值：整幅图像先填 0xA5，未写字节必须仍是 0xA5 ⇒ "写多/写少"当场暴露。
 
 用法：python3 opt/tools/crcasm_equiv_1224.py [--cu path] [--quick]
-退出码：0=全等 / 2=抽取失败 / 3=发现不等 / 4=编译器缺失
+退出码：0=全等 / 2=抽取失败 / 3=发现不等 / 4=编译器缺失 / 5=可达域内出现未证角落
 """
 import argparse
 import os
@@ -179,6 +179,19 @@ static void run_ref(void)
 #define IMGGLO 8192u
 
 static int g_skipped = 0, g_cases = 0, g_bad = 0;
+// 12-24 追加：**可达域**单独计数。理由写在 main() 上方注释里 ——
+// per_CB_CRC_byte_size=(num_CBs==1)?0:3，而 PDSCH 的 TB 上限 K=8448 使 num_CBs 恒为 1
+// （分段只在 TB > 最大 CB 时发生）⇒ 真实可达的只有 perCRC==0 那一半。
+// 老代码的"站点区自竞态"要 perCRC>0 或 cbShift+L>1056 才可能出现，而
+//   L + cbShiftBytes = ceil((K-F)/8) + ((32-(K-F)%32)%32)/8 = ceil((K-F)/32)*4 <= 1056
+// 恒成立 ⇒ 可达域里 dstHi<=1056=站点基址，**永远碰不到**源区。
+// 于是"skipped>0"不再等于"有未证角落"。但那半句只在 **L 与 cbShift 耦合**时才成立，而自由扫描
+// 故意把两者解耦（拿不可能的组合压边界）⇒ "perCRC==0 也跳过了"在自由扫描里是**预期内**的
+// （L=1100、cbShift=3 这种 x 取不出来的组合）。真正的硬断言在下面那段**耦合扫描**：
+// x = K-F 从 1 取到 8448，L 与 cbShift 按源码头上的公式**算出来**，那才是可达域；
+// 可达域内必须 0 跳过、0 反例，否则退出码 5。
+static int g_reach = 0, g_reach_skipped = 0;
+static int g_coupled = 0, g_c_cases = 0, g_c_bad = 0, g_c_skip = 0;
 
 static void one(uint32_t L, uint32_t cbShift, uint32_t off, uint32_t perCRC,
                 uint32_t pad, uint32_t gloAlign, uint32_t nlane)
@@ -188,8 +201,9 @@ static void one(uint32_t L, uint32_t cbShift, uint32_t off, uint32_t perCRC,
     const uint32_t srcHi = srcLo + L;                     // 读 [srcLo, srcHi)
     const uint32_t dstLo = cbShift;
     const uint32_t dstHi = cbShift + L + perCRC;          // 写 [dstLo, dstHi)
-    if(dstHi > 4u * MAX_WORDS) { g_skipped++; return; }
-    if(dstHi > srcLo && dstLo < srcHi) { g_skipped++; return; }
+    if(perCRC == 0u) g_reach++;
+    if(dstHi > 4u * MAX_WORDS) { g_skipped++; g_c_skip += g_coupled; if(perCRC == 0u) g_reach_skipped++; return; }
+    if(dstHi > srcLo && dstLo < srcHi) { g_skipped++; g_c_skip += g_coupled; if(perCRC == 0u) g_reach_skipped++; return; }
     if(srcHi + 8u > IMGSH) return;
 
     uint8_t* shA = (uint8_t*)malloc(IMGSH);
@@ -221,7 +235,7 @@ static void one(uint32_t L, uint32_t cbShift, uint32_t off, uint32_t perCRC,
     shmem_CB_input_bytes = shB + srcLo;
     for(g_thr.x = 0; g_thr.x < nlane; g_thr.x++) { run_new(); leftover_tail(); }
 
-    g_cases++;
+    g_cases++; g_c_cases += g_coupled;
     if(memcmp(shA, shB, IMGSH) || memcmp(glA, glB, IMGGLO)) {
         if(g_bad < 8) {
             printf("MISMATCH L=%u cbShift=%u off=%u perCRC=%u pad=%u gloAlign=%u nlane=%u CB_id=%u\n",
@@ -231,7 +245,7 @@ static void one(uint32_t L, uint32_t cbShift, uint32_t off, uint32_t perCRC,
             for(uint32_t i = 0; i < IMGGLO; i++) if(glA[i] != glB[i])
                 { printf("   global[%u]: ref=%02x new=%02x\n", i, glA[i], glB[i]); break; }
         }
-        g_bad++;
+        g_bad++; g_c_bad += g_coupled;
     }
     free(shA); free(shB); free(glA); free(glB);
 }
@@ -254,7 +268,31 @@ int main(void)
                 if(L <= 140u) one(L, cbShift, off, perCRC, pad, gloAlign, 96u);
               }
           }
-    printf("cases=%d  mismatch=%d  skipped(racy-alias)=%d\n", g_cases, g_bad, g_skipped);
+    printf("free-sweep : cases=%d  mismatch=%d  skipped(racy-alias)=%d\n", g_cases, g_bad, g_skipped);
+    printf("             perCRC==0 那一半 cases=%d skipped=%d（自由扫描里 L 与 cbShift 解耦，"
+           "跳过的全是取不出来的组合，仅列作信息）\n", g_reach, g_reach_skipped);
+
+    // ---- 耦合扫描 = **可达域** ----
+    // x = K - F（有效比特数）。PDSCH 的 TB 上限 8448 ⇒ num_CBs 恒为 1 ⇒ per_CRC = 0
+    //（crc.cu:872 是三元式；分段只在 TB > 最大 CB 时才发生）。
+    //   L       = ceil(x/8)                    （crc.cu:876，per_CRC=0）
+    //   cbShift = ((32 - x%32) % 32) >> 3      （crc.cu:897-898：cbShiftBits >> 3）
+    // 于是恒有 L + cbShift = ceil(x/32)*4 <= 264*4 = 1056 = 站点基址
+    //   ⇒ 可达域内 dstHi 永远够不到源区：老代码那条自竞态在 PDSCH 上**根本不可达**，
+    //     本候选就没有"未证角落"。这句话现在由程序钉着，不由人嘴说。
+    g_coupled = 1;
+    for(uint32_t x = 1u; x <= 8448u; x++) {
+        uint32_t L       = (x + 7u) >> 3;
+        uint32_t cbShift = ((32u - (x % 32u)) % 32u) >> 3;
+        for(uint32_t off = 0; off < 4u; off++)                 // off 取超集（可达值其实只有 0）
+          for(unsigned pk = 0; pk < sizeof(pads)/sizeof(pads[0]); pk++)
+            for(uint32_t gloAlign = 0; gloAlign < 4u; gloAlign++)
+                one(L, cbShift, off, 0u, pads[pk], gloAlign, 128u);  // blockDim=128=crc::GLOBAL_BLOCK_SIZE
+    }
+    printf("coupled    : x=1..8448(K-F) 真实 L/cbShift 配对, perCRC==0, blockDim=128 \n"
+           "             cases=%d  mismatch=%d  skipped=%d   <-- 可达域：两项必须都是 0\n",
+           g_c_cases, g_c_bad, g_c_skip);
+    if(g_c_skip) { printf("FAIL: 可达域内出现未证角落\n"); return g_c_bad ? 3 : 5; }
     return g_bad ? 3 : 0;
 }
 """
