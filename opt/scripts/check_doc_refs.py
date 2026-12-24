@@ -12,7 +12,9 @@
 口径（都是实测出来的假阳性来源，别一有 SKIP 就当 bug）：
   * 只认这些前缀：opt/ cuPHY/ cuPHY-CP/ testBenches/ cmake/ aerial_common/ pyaerial/
   * 含 `* { } < > $` 的（通配 / 占位 / 变量）一律 SKIP —— 它们本来就不是具体路径
-  * `opt/cmcc-l20` 是**分支名**，不是路径
+  * `opt/cmcc-l20*` 这类是**分支名**，不是路径 —— 不手写豁免表，
+    改成问 git：token 若是一枚真实 ref（`git rev-parse --verify`）就不当路径。
+    理由：手写表已经漏过两次（cand13 / f13merge 进文档时表没跟着加，门把分支名报成悬空路径）。
   * 构建期/运行期才存在的东西进 GEN（下面这张表，每条写清为什么不在版本库里）
 退出码：0 = 全部命中；1 = 有引用找不到（会打印出处 文件:行号）。
 """
@@ -33,6 +35,26 @@ GEN = {
     # measure.py 跑分时现生成在 bench 的 cwd（文档里正是提醒"别拿它当基线"）
     'testBenches/perf/vectors-50.yaml': '运行期由 measure.py 生成，会被最后一次 run 覆盖',
 }
+_REF_OK = {}
+
+
+def is_git_ref(tok):
+    """token 是否是一枚真实 git ref。离线、不联网；查不到就是不是。
+
+    为什么不用手写表：12-24 一天之内手写表漏了两枚（cand13、f13merge 写进文档时表没跟着加），
+    门把分支名报成"引用了不存在的路径"。分支名会一支一支长出来，表必然滞后 ⇒ 直接问 git。
+    """
+    if tok not in _REF_OK:
+        import subprocess
+        try:
+            rc = subprocess.call(['git', '-C', REPO, 'rev-parse', '--verify', '--quiet', tok],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            rc = 1
+        _REF_OK[tok] = (rc == 0)
+    return _REF_OK[tok]
+
+
 PLACEHOLDER_RE = re.compile(r'[<>{}$*~]')
 PATH_RE = re.compile(r'(?<![\w/.\-])([A-Za-z][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_.+*-]+)+)')
 SPANS = [re.compile(r'`([^`\n]*)`'),
@@ -75,6 +97,8 @@ def main():
         text = open(p, encoding='utf-8').read()
         for tok, line in refs_in(text):
             if not tok.startswith(PREFIX) or tok in NOT_A_PATH:
+                continue
+            if is_git_ref(tok):        # 分支名长得像路径（见 is_git_ref 的注释）
                 continue
             if PLACEHOLDER_RE.search(tok) or tok in GEN:
                 continue
