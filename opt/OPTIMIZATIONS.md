@@ -1637,3 +1637,41 @@ E_ref 的 `fused_dl_rm_and_modulation<false>` = **155**，C 臂换掉 109 处后
 候选 6 的"换倒数"目前仍是**该核专属**（下行第 1 贵、8.29% 动态指令、整型、可穷举证明）；
 普查**没有**给出第二处可白捡的整型除法 ⇒ 下行的剩余空间要从**别的串行指令**里找（`ncu_dl_attr` 在路上）。
 档案：`optwork/divcensus_1224/{libcuphy_all.txt,libldpc_all.txt,crc.txt}`（`.30` 本机生成，与 §5.5.21 同源的两枚交付件）。
+
+### 5.5.25 组合臂 F13 的"clone 即复现"已在 0 板窗下验完（merge → 重建 → 逐指令等式）
+
+#### 1) 为什么现在就要做这一条
+F13（= 候选 1 下行扰码 nibble 表 + 候选 3 软解调 `__maxnreg__(48)`）正在 `.31` 上跑 K=50 六轮，
+但它的 kernel **只活在 `opt/cmcc-l20-cand13`**（基座还是旧交付 tip `48c3bca`）
+⇒ 就算六轮全过也交不了：**"从交付支 clone 编译应当复现优化结果"是硬要求**，而交付支里没有这两处改动。
+
+#### 2) 合并（无冲突）
+`opt/cmcc-l20` tip `2ca6830` ⊕ `opt/cmcc-l20-cand13` ⇒ 新分支 **`opt/cmcc-l20-f13merge` = `c862e47`**（作者 zongwave，已 push）。
+三颗被改的 kernel 文件与 cand13 **逐字节相同**：`channel_eq.cu 91a2a89b` / `descrambling.cuh 3c9b0e84` / `dl_rate_matching.cu 851f3334`；
+构建时 `git status --porcelain` = 0；`--amend` 只改作者 ⇒ `c862e47^{tree}` = 构建时那棵 `71fe46a6…`（**同树**，证据不错位）。
+
+#### 3) 重建（`.30`，与 F13 出生时同一枚编译器）
+`CUDA=/usr/local/cuda-12.8 BUILD=$PWD/build-f13m JOBS=48 bash opt/scripts/build_repro.sh lib` ⇒ `BUILD_RC=0`
+（nvcc **V12.8.93**；PATH 上那枚是 13.0，**不是**本次用的，也不是 F13 用的）。
+产物 `libcuphy.so 3a72fef4` / `libcuphy_ldpc.so cc10aa17` —— md5 与板上不同是**预期**（`.so` 嵌构建目录绝对路径，§5.5.23 第 5 条）。
+
+#### 4) 判定：唯一可信的那把尺子
+`opt/tools/so_sass_equal_1224.py` 对板上正在跑分的那两枚（`libs/F13`：`81814e3a` / `fb83ddf9`）：
+
+| 库 | 核数 | 逐指令不同 | RC |
+|---|---|---|---|
+| `libcuphy.so` | 1082 | **0** | 0 |
+| `libcuphy_ldpc.so` | 361 | **0** | 0 |
+
+⇒ **device 代码逐指令全等** ⇒ 六轮跑分用的二进制可以从"交付支 + 这一枚 merge"重建出来。
+
+#### 5) 边界（不许把这条读成"K=50 已交付"）
+这**只**证明"二进制可复现"。K=50 的交付判据仍是板上：位级 golden `check_golden_run rc=0`（已过 `zG50f13_g1`）
+**且** 六轮同臂 `score_run.py --need 6` 每轮最差余量 ≥15µs（b1~b5 = +25.8/+26.8/+27.9/+26.8/+27.9µs，b6 在跑）。
+**合入交付支 tip 也等到六轮出数之后**——"候选态 kernel 不进交付支 tip"这条纪律不因证据好看而豁免。
+
+#### 6) 顺手补掉的一条"仓库壳测不到验收臂"
+跨壳脚本 `opt/scripts/cap_repoN_1223.sh` 原先把 `libs/E` 写死（`LD_LIBRARY_PATH` 与 provenance 两处）
+⇒ 照仓库跑的人采到的永远是 E 臂，档案却完全正常；与 12-24 修的 `ncu_ul_1223.sh` 同形状。
+现加 `LIBDIR`（**缺省仍 E** ⇒ 历史档案口径不动）+ 起轮前存在性硬门 + `libdir=` 落档（`c3a5a75`，板上已原子替换）。
+沙盒验法（0 板窗）：`LIBDIR=NOPE` ⇒ exit 2 并打印"不起"；`LIBDIR=F13` ⇒ stub 壳被调起且 `repo_provenance.txt` 落 `libdir=F13`、md5 取自 `libs/F13/`。
