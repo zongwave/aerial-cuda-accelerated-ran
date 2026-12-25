@@ -29,7 +29,10 @@ EXPECT_BENCH=${EXPECT_BENCH:-82f41c66}
 LIBDIR=${LIBDIR:-$P/libs/E}
 K=${K:-39}                                  # 实测上限档（TSV 里最高 PASS），别拿 50 来拍
 PERFDIR=${PERFDIR:-$P/acar/testBenches/perf} # vectors-39.yaml 在这份里（E2 那份只有 49/50）
-W=${W:-200}; R=${R:-1}
+# -w 必须与判分档同源：判分档走 measure/TDD/run.py，它**不传 -w** ⇒ bench 用内置默认 delayUs=10000
+# （cubb_gpu_test_bench.cpp:961 + case 'w' :1161；gpu_us_delay 注在 main stream 上，是 pattern 前的 GPU 延迟）。
+# 之前这里硬编码 200 ⇒ 诊断档的 pattern 间空转只有判分档的 1/50，帧间节奏不可比，别拿它解释帧0 台阶。
+W=${W:-10000}; R=${R:-1}
 TAG=${TAG:-zP${K}lk_n1}
 OUT=$P/runs31/$TAG
 YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}   # 与容量轮/goldlk 同一份 CMCC 配置
@@ -96,6 +99,11 @@ echo "freq_source=$YAML 的 freq 字段 = $FREQ MHz（模板继承值，非 CMCC
   >> "$OUT/CLOCK_LOCK_NOTE.txt"
 echo "诊断轮：**不进容量记账**（无 result.json/summary.txt ⇒ score_run 认不到）。带 nsys 的墙钟不可与容量轮比。K=$K clocks=$(q)MHz" \
   > "$OUT/DIAGNOSTIC_DO_NOT_SCORE.txt"
+# nsys 落在 /tmp/nvidia/nsight_systems ⇒ 那枚目录是 root 的（Dec 22 sudo 遗留）⇒ 直接 rc=1 退出
+# 修法：TMPDIR 指到工作区（也顺带满足"别往 /tmp 写"这条常令），失败轮 zP39lk_n1 就是栽在这
+export NSYS_TMPDIR=${NSYS_TMPDIR:-$P/runs31/nsystmp}
+mkdir -p "$NSYS_TMPDIR" || { log "建不了 $NSYS_TMPDIR"; exit 2; }
+export TMPDIR="$NSYS_TMPDIR" TMP="$NSYS_TMPDIR" TEMP="$NSYS_TMPDIR"
 START=$(date -u '+%F %T')
 # 采样器必须 `exec 8>&-`：否则它继承 fd 8，我退出后锁还被孙进程握着 ~20s（12-23 12:45 事故同源）
 ( exec 8>&-; while :; do echo "$(date -u +%FT%TZ),$(q)" >> "$OUT/clocks_during.txt"; sleep 5; done ) &

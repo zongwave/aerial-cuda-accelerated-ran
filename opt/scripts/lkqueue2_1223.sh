@@ -39,7 +39,7 @@ K=$(printf '%s' "$TAG" | sed -n 's/^zE\([0-9]\{2\}\).*/\1/p')
     wait_lock 90 || break
     echo "---- $TAG 起跑 $(date -u '+%F %T') try=$try clocks.sm=$(q)MHz ----"
     START=$(date -u +%FT%TZ)
-    KEEP_LOCK=1 GPU_ID=$GPU_ID bash $P/tools/lockrun_1223.sh cap "$YAML" "$K" "$TAG" "$P/libs/E" <<<"$PW"
+    KEEP_LOCK=1 GPU_ID=$GPU_ID bash $P/tools/lockrun_1223.sh cap "$YAML" "$K" "$TAG" "${LIBDIR:-$P/libs/E}" <<<"$PW"
     RC=$?
     echo "---- $TAG 收摊 $(date -u '+%F %T') rc=$RC ----"
     printf '%s\t%s\tstart=%s\trc=%s\ttry=%s\n' "$TAG" "$(date -u +%FT%TZ)" "$START" "$RC" "$try" \
