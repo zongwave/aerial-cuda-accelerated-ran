@@ -2720,4 +2720,23 @@ bash opt/scripts/replay_k50_audit_1225.sh --local <档案目录> \
    已各挂一条：`optwork/waittag_k49repro_1225.sh`（取档 → `score_run.py --need 2 --require-clock-audit`
    复算 Q5 → `pdsch_pos_1225.py` 算 49→50 段 A 斜率，标志行 `K49_RC=` / `K49_SLOPE_RC=`）、
    `optwork/waittag_c69xsh_1225.sh`（取档 → 仓内 `replay_k50_audit_1225.sh --xshell cloneRepo_c69_k50_r1`
+
+### 5.5.54 候选 6 第 2 步（扰码表加宽成 4×256）**静态门判死**，顺手纠正一条会话口径（12-25 23:2x UTC，`.30` 纯笔算，板窗 0 分钟）
+
+1. **结论**：`fused_dl_rm_and_modulation` 每线程**只算 1 个扰码字**（循环体 1×/warp，§5.5.13 逐 SASS 实测）
+   ⇒ 表加宽只省 ~8 条/线程，却要每块多建 896 项表（摊到 288 线程 ≈ +18~28 条/线程）并多占 3.5 KB 静态 shared
+   ⇒ **净 +10~+20 条/线程，为负收益**，不设计、不上板、不排队。全文与逐项账：
+   [`notes/cand6step2_closed_1225.md`](opt/notes/cand6step2_closed_1225.md)。
+2. **判死用的是仓内既有事实**，没有新测：`rounded_Er_elements = emax >> 5` 与 288 线程（代码）、
+   1×/warp（§5.5.13）、nibble 表现状 255→64 条 / 54 寄存器 / 1664 B（§5.5.15）。
+   同两条路早封闭：CLMAD（ptxas 不认）、候选 4（归因门 rc=1，§5.5.27）。
+3. **顺手纠正交接笔记里的一条口径**（仓内文档本来就写对了，是会话笔记写串）：
+   **候选 1 不是"判死"，它就是交付臂 F13 的组成部分**（F13 = 候选 1 + 候选 3）。
+   §5.5.14 说的"不适用"是 **`opt/cmcc-l20-rebase-26r3` 那条支**（上游 26-3 自己动了这段语义），与交付支无关。
+   同时机器复核过：`git merge-base --is-ancestor 7df4b57 3961ad2` 成立 +
+   `git diff --name-only 3961ad2..HEAD -- . ':!opt'` = 0 文件 ⇒ **源码 tip 里那张表就在交付件里**，不是漂移。
+4. **还没答的那个问题**（要板窗，先不排）：残留 18~22% 落在**建表**（thread0 的 31 步串行链 + 2 次 barrier）
+   还是落在**查表**（8 次 LDS）——§5.5.13 那张表是 **E 臂**换表之前的，F13 臂自己没有源码级 ncu 读数。
+   两种落点动作相反（挪成每 slot 一次 prep 核 vs 查 LSU/占用率）⇒ 想要答案得排一次 ≈15 分钟的
+   `ncu --page source`。**要不要排 = 用户裁定**；在此之前不再提任何"改表宽"的方案。
    补 C69 的 ④跨壳，标志行 `XSH_C69_RC=`）。两条都只读档案、`scp -p`、**零板窗**。
