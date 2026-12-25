@@ -35,3 +35,15 @@
 `commit` 和 `push` 之间被砍断 —— 本地 commit 留下了，push **一行都没跑**，日志文件压根不存在，
 而屏幕上什么都没说。⇒ **提交和推送分两条命令**；推送单独 `setsid nohup … > log 2>&1 &`，
 再另开一条 `git ls-remote` 验 tip（别看本地 `git log` 就以为上去了）。
+
+**㉛ 台账里的 markdown 链接，反引号那一半必须写全 `opt/` 前缀**：`check_doc_refs.py` 只查以仓库根前缀
+（`opt/`、`testBenches/` …）开头的 token，`[`notes/lessons_1225.md`](notes/lessons_1225.md)` 这种相对写法**整条跳过** ⇒
+台账里最常被点开的链接恰好不在门里（12-25 实测：往 `opt/OPTIMIZATIONS.md` 末尾塞一条
+notes/__bogus_1225__.md（故意不加反引号：加了就会被本目录的门当成真引用） 照样 PASS，而同样的 token 写成 opt/tools/__nope__.py（同上） 立刻 rc=1）。
+正确写法 = **反引号里写全 `opt/notes/lessons_1225.md`，href 保持相对 `lessons_1225.md`** ⇒ 门能查、GitHub 上也能点。
+本轮按这条改了 3 处，PASS(188) ⇒ PASS(191)。（为什么不干脆让门支持相对解析：实测会把
+`tools/run31.sh`、`measure/cli.py`、`runs31/.../summary.txt` 这 61 个**板端/仓外**路径全判悬空，
+噪声会把真悬空盖掉 ⇒ 不动门，改文档写法。）
+**㉜ `replay_k50_audit_1225.sh --local DIR` 会原地重写 `DIR/D_full.txt`**（第②步的输出落点就在档案目录里）
+⇒ **别在 git 工作树里的 evidence 目录上直接跑**：跑完工作树变脏、`manifest.md5` 对不上，
+看起来像"档案被人改过"。先 `cp -a` 到自己的 scratch 再跑（golden 是兄弟目录时两批一起拷）。
