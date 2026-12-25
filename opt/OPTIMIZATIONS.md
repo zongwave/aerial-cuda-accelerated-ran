@@ -34,10 +34,10 @@
 | 14 | ET 三宏固化为源码默认值 | `error_correction/ldpc2_algo103.cu` | （见该提交）| 本提交说明 | 堵住静默退化的配方缺口 |
 | 15 | 本文档 + bench 侧 fuse-delta 依赖 | `opt/` | — | — | 复现口径 |
 | 16 | **本文档口径刷新**：12-21 下午三条实测封线（合并 launch / 同-CTA 交决定价 / 配额位置）+ K=50 收口 + 定价方法学 | `opt/OPTIMIZATIONS.md` | — | §7.19~§7.21 | 复现口径（不改任何源码）|
-| 17 | **本文档口径刷新 #2**：⭐`cp.async` 跨 token 预取**已实测**（只值 0~9µs，66µs 的真身是 wave 边界）+ `MINC` 五档封线 + 定律 9 | `opt/OPTIMIZATIONS.md` | — | §7.22 + `airan/patches1227` | 复现口径（不改任何源码）|
-| 18 | **本文档口径刷新 #3**：⭐UL/DL **不相交 green-context 分区**实测封线（新增 5.5 + 定律 10）+ ⚠`green_context_sm_alloc` **语义勘误**（`[split_start, sm_count]`，连带 5.4 的"hi≤56 硬界"作废）| `opt/OPTIMIZATIONS.md` | — | §7.23 + `airan/patches1228` | 复现口径（不改任何源码）|
-| 19 | **本文档口径刷新 #4**：⭐K=50 败轮的「DVFS 掉频」解释被实测推翻（忙时 SM 恒 2520MHz / 92.3W / 37℃ / 节流位 {0x0}）+ 硬判据六条→七条 | `opt/OPTIMIZATIONS.md` | — | §7.24 + `airan/patches1229` | 复现口径（不改任何源码）|
-| 20 | **本文档口径刷新 #5**：⭐**流优先级实测**（新增 5.6 + 定律 11：看方向不看档差；qE 12/12 全过、qA/qB/qC 全灭）+ §5 首行收窄 + 硬判据七条→八条 | `opt/OPTIMIZATIONS.md` | — | §7.25 + `airan/patches1230` | 复现口径（不改任何源码）|
+| 17 | **本文档口径刷新 #2**：⭐`cp.async` 跨 token 预取**已实测**（只值 0~9µs，66µs 的真身是 wave 边界）+ `MINC` 五档封线 + 定律 9 | `opt/OPTIMIZATIONS.md` | — | §7.22 + `airan/evidence/patches1227` | 复现口径（不改任何源码）|
+| 18 | **本文档口径刷新 #3**：⭐UL/DL **不相交 green-context 分区**实测封线（新增 5.5 + 定律 10）+ ⚠`green_context_sm_alloc` **语义勘误**（`[split_start, sm_count]`，连带 5.4 的"hi≤56 硬界"作废）| `opt/OPTIMIZATIONS.md` | — | §7.23 + `airan/evidence/patches1228` | 复现口径（不改任何源码）|
+| 19 | **本文档口径刷新 #4**：⭐K=50 败轮的「DVFS 掉频」解释被实测推翻（忙时 SM 恒 2520MHz / 92.3W / 37℃ / 节流位 {0x0}）+ 硬判据六条→七条 | `opt/OPTIMIZATIONS.md` | — | §7.24 + `airan/evidence/patches1229` | 复现口径（不改任何源码）|
+| 20 | **本文档口径刷新 #5**：⭐**流优先级实测**（新增 5.6 + 定律 11：看方向不看档差；qE 12/12 全过、qA/qB/qC 全灭）+ §5 首行收窄 + 硬判据七条→八条 | `opt/OPTIMIZATIONS.md` | — | §7.25 + `airan/evidence/patches1230` | 复现口径（不改任何源码）|
 | 21 | ⭐ 交付构建里**丢掉的三枚 `-D`** 烤进源码默认值：`CRC_FOLD_PREPARE=1` / `CRC_PREP_MIN=1` / `OPT1221_T0PREFIX=1` | `crc/crc.cu` | `19ad8ca`→`3294ff7a`、`8ad1757`→`1e2b82fd` | §7.26 + `BUILD_REPRO.md` 前三格 | **不是提速，是堵复现缺口**：三枚都不带 ⇒ 从本仓库重建比交付 **UL +85.6 / PDSCH +23.5µs**（`PUSCH1` med 再慢 ≈12µs）；写成源码默认值后换构建系统也不会再丢 |
 | 22 | ⭐ **sp4：DL CB-CRC 分段化**（`CUPHY_DL_CRC_CB_SEG=4` 进默认，`-D…=0` 退回厂商逐字乘-约减链）+ 勘误 `crc_seg24.cuh` 文档串里那个 `x^48` 假恒等式 | `crc/crc.cu`（`crc_seg24.cuh` 只改注释） | `b65d14c`→`416282f7`（该文件至今未再变） | §7.26/§8.4 + `BUILD_REPRO.md` 对账表 | **K=50 候选相对交付库的那一枚增量**。同窗交替 K=50：`PDSCH` med 357.4→**344.1**（−13.3µs）/ max 369.7→**359.4**（−10.3µs，max 首次进 360）；同窗 `PUSCH1` med 1201.0 vs 交付 1222.4（**别记成 sp4 的功劳**，它只动 DL CB 核，与只动两个 UL 核的 T0 前缀互不相交）。位级两道门：离线穷尽（2^24 状态 + 端到端 16,960 例逐位）+ 板上 `[ref_check 50 cells] PASS` |
 | 23 | 第五 / 第六处"仓库 ≠ 交付"：**`cuphy.map` 缺 S2 fuse 旋钮导出**；**走 MPS 那条分支漏 `CUDA_VISIBLE_DEVICES`** | `cuphy/cuphy.map`、`measure/{TDD,FDD}/configure.py` | `fd28d2e`→`554998c7`、`6c5adf6`→`cedb2a96` / `8c3e35a3` | `BUILD_REPRO.md` 第 5、6 格 | 前者：重建的 bench 链接期 undefined reference，极易误判成"交付把调用点删了"（改前改后 SASS md5 相同 ⇒ 只动 `.dynsym`）；后者：多卡机上无论 `--gpu` 写几 bench 都跑成物理 GPU#0，**数字看着正常但测的是别人的卡**（一整轮 K=50 因此作废） |
@@ -46,7 +46,7 @@
 
 ## 2 构建配方（照做，否则会**静默**退化）
 
-* **先决条件（0 号提交）**：投递树必须先带上 11-16 的就地编译修复（`cupti_helper.cpp` 的 `<thread>`、`ldpc2_split_index_bp_x2_desc_dyn.cu` 的模板默认实参位置、`toolchains/native` 的 armv8.2-a，以及 `cuPHY-CP` 的 root-free 静态链），否则在本板 aarch64/gcc11/nvcc 12.8/root-free DOCA 环境下连基线都编不过。母本 `airan/patches/acar-repo-inplace.patch` 是手工拼接的 diff（行号有损，`git apply` 报 malformed），重放时以 `scratch1221/acar1216/` 的文件原文 + `manifest.txt` 为准。
+* **先决条件（0 号提交）**：投递树必须先带上 11-16 的就地编译修复（`cupti_helper.cpp` 的 `<thread>`、`ldpc2_split_index_bp_x2_desc_dyn.cu` 的模板默认实参位置、`toolchains/native` 的 armv8.2-a，以及 `cuPHY-CP` 的 root-free 静态链），否则在本板 aarch64/gcc11/nvcc 12.8/root-free DOCA 环境下连基线都编不过。母本 `airan/evidence/patches/acar-repo-inplace.patch` 是手工拼接的 diff（行号有损，`git apply` 报 malformed），重放时以 `scratch1221/acar1216/` 的文件原文 + `manifest.txt` 为准。
 * **ALGO103 TU 的 ET 宏**：`-DALGO1219K_ET_PROBE=2 -DALGO1219K_ET_LAG=1 -DALGO1219K_ET_MIN=3`。
   自 14 号提交起已写成 `#ifndef` 默认值，plain 编译即交付态；回滚到 8~13 号任一提交都必须手工注入。
   **自检（唯一可靠判据）**：
@@ -105,7 +105,7 @@ DL FEC 挪进 UL 空闲段（装不下）· `OPT1221_DLRED`（PDSCH −7µs 但�
 ### 5.1 装载段：`cp.async` 跨 token 预取**已实测 = 几乎不值钱**，值钱的是"少掉 wave 边界"（12-22 改写）
 
 ⚠ 本节 12-21 版写的是"跨 token `cp.async` 预取尚未实测 = 本分支唯一剩下的可及杠杆"。**这句作废**，现已实测，
-母本与全部轮日志在 `airan/patches1227/`（K=49，同一个 obj 内用 `A103_PF*` 选臂 = 定律 8）。
+母本与全部轮日志在 `airan/evidence/patches1227/`（K=49，同一个 obj 内用 `A103_PF*` 选臂 = 定律 8）。
 
 做了两件事（同一个 kernel，可分开选臂）：**① chunk 化** = 一个 CTA 连做 `chunk` 个 pair-index（"一波到底"），
 `chunk ≤ ceil(total/SM数)` clamp 住并行度；**② 跨 token `cp.async` 预取** = 把下一个 pair 的 staging 提前发进 BP 计算段。
@@ -148,12 +148,12 @@ C 臂均值 1217.9（≈ B0 的 1216.7 ⇒ bench 改造本身零成本）、M �
 max **+463.1 ~ +468.3µs**，同时 `PDSCH` max 抬到 410.6~412.7（破线 ≈36µs）；而这笔融合的收益上界
 （表 53 APP-HOT 探针）只有 **55~90µs** ⇒ 净亏 5~8 倍。15 档定价曲线**无一档**同时满足
 `PUSCH1 ≤1250` 与 `PDSCH ≤375`；逐位五档（48 小区关/1/2、49 小区关/1）全部 `[ref_check N cells] PASS`
-⇒ 时间差是纯并行度代价，不是"输出变简单了"。母本 `airan/patches1226/`（生成器 + 111 行 diff + armA..armI）。
+⇒ 时间差是纯并行度代价，不是"输出变简单了"。母本 `airan/evidence/patches1226/`（生成器 + 111 行 diff + armA..armI）。
 
 ### 5.4 green-context SM 配额：个数与**位置**两个维度都已扫尽（§7.15 表 47 + §7.20；第三个维度"不相交分区"见 5.5）
 
 ⚠ **12-22 语义勘误**：yaml 的值是 `[split_start, sm_count]`，第二项**不是窗上界**
-⇒ 真实供给按第二项（进位到 granularity=2）算，旧文档里所有"SM 数"列都要按此重算（对照表见 `airan/patches1228` 的表 64）。
+⇒ 真实供给按第二项（进位到 granularity=2）算，旧文档里所有"SM 数"列都要按此重算（对照表见 `airan/evidence/patches1228` 的表 64）。
 ⚠ **12-22 二更正（这一句此前写反了）**：**交付档 K=49 用的是 `PDSCH=[32,59]`**（实配 60 SM，
 = 报告 §7.15 表 45 那 10/10 的"针尖配额"，已入库为 `opt/configs/cmcc_tdd_k49.yaml`）；
 **`[36,56]`（实配 56 SM）是冲 K=50 的判据档**（`opt/configs/cmcc_tdd_k50.yaml`，本轮所有 K=50 轮与 golden 都跑在它上面）。
@@ -166,7 +166,7 @@ bench 的 `split_start + sm_count ≤ 92` **范围校验**（`ERR ... exceeds GP
 PRACH 绿区收窗**无收益**（`[0,24)`/`[0,32)` 全落在同一条摆动带内，`[0,48)` 一轮 1250.9 反成本批唯一败轮，
 而 PRACH 自己 max 从 88 抬到 116）⇒ PRACH 不是上行尾部的干扰源。**挪窗口最多换 2~4µs，够不到 K=50 缺的 ≈16µs。**
 
-### 5.5 UL/DL 不相交 green-context 分区 = 实测封线（12-22，§7.23 + `airan/patches1228`，定律 10）
+### 5.5 UL/DL 不相交 green-context 分区 = 实测封线（12-22，§7.23 + `airan/evidence/patches1228`，定律 10）
 
 这是"调度自由度"最后一条没测过的分支：让上行译码跑在自己的 SM 子集上，不再与 `PDSCH` 抢同一个 92-SM 池。
 **结论：不相交确实做到了，但它只能在 Pareto 前沿上移动，不能创造 SM 供给。**
@@ -180,7 +180,7 @@ PRACH 绿区收窗**无收益**（`[0,24)`/`[0,32)` 全落在同一条摆动带�
   `start + count >= 92` ⇒ 切掉 `start` 取**补集**（两段，非连续）；否则 ⇒ 中段子区间（再用一个临时 GC 二次切）。
 * 每个通道只有 **1 个** green context ⇒ 分区自由度实际只有"**一端 + 补集**"这一族，不是任意两段子集。
 * ⇒ **唯一可信的判读口**是 bench 自己打印的 `cuPHY Test Worker[N]: SM Id counts` 列表；
-  `airan/patches1228/tools/check_overlap.py` 把它变成"是否真不相交"的机器判据。
+  `airan/evidence/patches1228/tools/check_overlap.py` 把它变成"是否真不相交"的机器判据。
 
 **假 PASS 新变体（踩过的坑，必须写进判据）**：配置被 bench 拒绝 ⇒ 进程 2 秒退出 ⇒ `measure.py` 仍返回 `rc=0`
 ⇒ `result.json` 是上一轮残留 ⇒ 汇总脚本打成 `PASS | PUSCH1=-`。第一批四条臂里有三条是这种"根本没跑"。
@@ -1045,7 +1045,7 @@ qE **1225.5 / 1216.7 / 1220.9 / 1217.3**（pos0 不再独高）。
 按 §4 第 3 条「余量 <15µs 不得称稳定达标」⇒ **K=50 仍不交付，交付档仍是 K=49**。
 这批臂真正的价值是把「输在哪」**从「上行尾部」精确改判为「两条链同时贴线」**；要继续就得在 kernel 侧同时给两条链还钱。
 qF 大批量（n≥20）与新臂 **qH**（qF + `PRACH/PUCCH/PUCCH2 2→3`，清空 `PUSCH` 所在第 2 档的上行侧竞争者）在跑，
-日志 `optwork/prio1222/prio6.log`。母本：报告 **§7.25** + `airan/patches1230/`
+日志 `optwork/prio1222/prio6.log`。母本：报告 **§7.25** + `airan/evidence/patches1230/`
 （臂 yaml `…_qA/_qB/_qC/_qE/_qF/_qH` + `mk_prio*.py` + `prio_report.py` + 全部轮日志）。
 
 
@@ -1324,14 +1324,14 @@ ncu 实测 `fused_dl_rm_and_modulation<false>` 动态共享内存 = **2.252 KB/b
   忙时显存时钟恒 **9001MHz**；**败轮与九个过轮的逐轮频率直方图完全相同**
   ⇒ "那几个败轮是 DVFS 掉频"**被推翻** ⇒ 那 ±13µs 摆动带与 5.5 的 220µs 争用税同源，
   是**真实 SM 争用 + 排程抖动**，不是掉频；反过来也说明**锁频无收益可拿**（本来就跑在最高档）。
-  母本 `airan/patches1229/`（报告 **§7.24 表 65**）。
+  母本 `airan/evidence/patches1229/`（报告 **§7.24 表 65**）。
   **⇒ 当前交付档 = K=49**（10/10，`PUSCH1` max 1229.8~1239.9，余 10.1~20.2µs）。
   ⚠ 这条带是**训练机 `.12`** 的带（该机 12-22 已下线）：**换机之后不许拿它判回退**，机器键 = 目标卡 uuid，
   口径见 `opt/BUILD_REPRO.md`「带只能在同一台机器上比」。
 * `opt1222-MERGE` **不进本分支**：已按 5.2 实测定价判死（不再是"待重编"项）。
 * `S2_CAP` 属实验臂**不进交付**：关态本身就倒贴 ≈70µs（见 7 的定律 8）。
 * **chunk 化 / `cp.async` 预取臂（`A103_PF*`）不进交付**：上行 **−26~−66µs**（史上最大）但 `PDSCH` max
-  破 375 线 20~25µs，且关态倒贴 +5~+9µs（母本 `airan/patches1227/`，见 5.1）。
+  破 375 线 20~25µs，且关态倒贴 +5~+9µs（母本 `airan/evidence/patches1227/`，见 5.1）。
   **它推翻了"装载段只能靠预取"的定价**（定律 9）；当时留下的出口"让 UL decode 跑在自己的
   green-context 子集上"（分区执行）**12-22 也已实测封线**（见 5.5：上行确实 −220µs，但下行 ×2.6，
   守恒量折算需 ≥102~109 SM > 92）；靠 `chunk`/`MINC` 调 grid 这条路 5 档 × 3 轮已实测否掉。
@@ -1348,9 +1348,9 @@ ncu 实测 `fused_dl_rm_and_modulation<false>` 动态共享内存 = **2.252 KB/b
   同几何只关预取 ⇒ `cp.async` 本身 **0~9µs**；这 66µs(med)/26µs(max) 的真身 = **一个 wave 边界 ≈3~5µs**
   （两串 decode 各从 14/7 波压到 1 波）| §7.18 表 53（误标定）→ §7.22 + `patches1227` |
 | 省一次 kernel launch | ≈0（只省调度间隙；一波都没省时为**负**） | §7.19 定律 7 |
-| **独占 SM 供给**（不相交分区买"无争用"） | 上行 **−220µs**（`PUSCH1` max 1240.7 → 1024.0），但同一档下行 **×2.6**（`PDSCH` med 350 → 908）⇒ 交付线折算需 **≥102~109 SM > 92** ⇒ 买不到 | §7.23 + `airan/patches1228`，定律 10 |
-| **环境余量（频率 / 功耗 / 温度）** | **买不到**：忙时 SM 恒 2520MHz（4267/4267 样本）、92.3W = TDP 的 26%、37℃、节流位 {0x0} ⇒ K=50 那 ±13µs **不是掉频**，锁频只会更差 | §7.24 + `airan/patches1229` |
-| **流优先级方向**（同池调度次序，**不是** SM 供给）| DL **严格**高于 UL ⇒ 上行白拿 **med −19.8 / max −28.9µs**（qE **12 轮 12 全过**）且 DL 不动；UL **≥** DL ⇒ DL 立刻饿死（`PDSCH` max **729~1376**）⇒ **只重分配时间，不创造供给** | §7.25 + `airan/patches1230`，**定律 11** |
+| **独占 SM 供给**（不相交分区买"无争用"） | 上行 **−220µs**（`PUSCH1` max 1240.7 → 1024.0），但同一档下行 **×2.6**（`PDSCH` med 350 → 908）⇒ 交付线折算需 **≥102~109 SM > 92** ⇒ 买不到 | §7.23 + `airan/evidence/patches1228`，定律 10 |
+| **环境余量（频率 / 功耗 / 温度）** | **买不到**：忙时 SM 恒 2520MHz（4267/4267 样本）、92.3W = TDP 的 26%、37℃、节流位 {0x0} ⇒ K=50 那 ±13µs **不是掉频**，锁频只会更差 | §7.24 + `airan/evidence/patches1229` |
+| **流优先级方向**（同池调度次序，**不是** SM 供给）| DL **严格**高于 UL ⇒ 上行白拿 **med −19.8 / max −28.9µs**（qE **12 轮 12 全过**）且 DL 不动；UL **≥** DL ⇒ DL 立刻饿死（`PDSCH` max **729~1376**）⇒ **只重分配时间，不创造供给** | §7.25 + `airan/evidence/patches1230`，**定律 11** |
 | deRM 侧真带宽汇率（带宽受限核） | ≈2.5µs/MB | §7.6 |
 
 八条硬判据（都是踩出来的）：

@@ -230,7 +230,14 @@ for f in testBenches/perf/measure.py testBenches/perf/measure/TDD/DDDSU/parser/s
 在 `.31` 上**根本没被应用**，也**不需要**：nvsmi 那一半被 `57b68dd` 的 `--no_gpu_config` 正规取代（这条已做成机器判据：
 `airan/tools/patch_supersede_check_1225.py` 的 `LEGACY_WORKAROUND` 角色会在 fork 里查 `--no_gpu_config` 这个 marker），
 SSB 那一半只在"喂不含 SSB 的 TV"时才有意义，当前 CMCC 口径的 TV 含 SSB。
-⇒ 台账 `airan/patches_INDEX.md` 第 2.5 节据此把这两枚从"构建输入"改判为**历史证据**。
+⇒ 台账 `airan/evidence/patches_INDEX.md` 第 2.5 节据此把这两枚从"构建输入"改判为**历史证据**。
+
+> 档案根的位置（12-25）：文档仓那 13 个 `patches*` 目录已并入 **`airan/evidence/`** 一个文件夹，
+> 本文与 `OPTIMIZATIONS.md` 里的 `airan/patchesXXXX/…` 已统一改成 `airan/evidence/patchesXXXX/…`。
+> 只有一处**故意没改**：`opt/scripts/check_ship31.sh` 第 3 行注释里的 `airan/patches/check_chain`。
+> 理由 = 这个脚本与档案里的 `patches_mig31/check_ship31.sh` **逐字节相同**，那条一致性是台账拿
+> `same_with_fork` 当锚点在审的（改了注释 ⇒ 锚点从 8 掉到 7、点名行跟着作废）。
+> 为一行注释换掉一条审计事实不值。要动它，得连台账锚点一起改，别单点改。
 （对账工装与逐枚结论：`airan/tools/patch_supersede_check_1225.py`，50 枚 diff 按 patch-id / 行落点分六种角色，rc=0。）
 
 ## 一条命令的复现路径
@@ -1265,7 +1272,7 @@ zE50lk_r8  FAIL …  ⇒ 时钟自述与实测不符 ⇒ 这一枚不属于它�
 ## 跑分工装的正本在哪：板 `.31:~/wzong/workspace/airan/tools/` ↔ 仓 `opt/scripts|opt/tools/`（12-25 逐件 md5 对账）
 
 **为什么单独写这一节**：判分器（`score_run.py`）和跑分壳（`run31.sh`）早就在仓里了，但**起轮、锁频、
-出货件自检、诊断轮**那一层一直只有两处副本 —— 板端 `tools/` 和 gitlab 的 `airan/patches_mig31/` 归档。
+出货件自检、诊断轮**那一层一直只有两处副本 —— 板端 `tools/` 和 gitlab 的 `airan/evidence/patches_mig31/` 归档。
 于是"从 `opt/cmcc-l20` clone 下来就能复现"这句话在工装层是断的：拿到 repo 的人看得见门，看不见门前面的东西。
 `6c2aad1` 把 15 件补齐后，需要一份**逐件对过 md5** 的映射，否则下一个接手的人不知道哪一份算数。
 
@@ -1312,8 +1319,8 @@ join -j 1 <(sort -k2 /tmp/repo.md5) <(sort -k2 /tmp/board.md5) | awk '$2!=$3{pri
    - **62 件一次性起轮与取证脚本**（`kick{,2..5}_1224.sh`、`capq1222{,e,f,g}.sh`、`e6_start_1223.sh`、
      `k43probe_1223.sh`、`mk_prio*.py`、`pdsch_tail*_1223.py`、`probe1222.sh` 等）：绑死当天的 pid / tag / 目录，
      重放价值低于噪声。要重跑请读同族的仓内脚本（`lkqueue2`+`lockrun`+`capgate` 这一组能覆盖绝大部分），
-     别照抄快照。其中 `capq*` / `measure_nolock.py` / `prio_report.py` 等已在 gitlab `airan/patches_mig31/` 有档案副本，
-     见该仓 `airan/patches_INDEX.md`。
+     别照抄快照。其中 `capq*` / `measure_nolock.py` / `prio_report.py` 等已在 gitlab `airan/evidence/patches_mig31/` 有档案副本，
+     见该仓 `airan/evidence/patches_INDEX.md`。
 
 **一个会误导人的退出码**：`opt/tools/crcasm_equiv_1224.py` 在本分支上跑**必 rc=6**，这不是失败——
 tip 没做 OPT1224-C9 的改动，被测体就是参考实现本身，穷举必然"全等"，那种 PASS 不构成对候选的证明 ⇒ 工具当场拦下。

@@ -106,7 +106,7 @@ F13@K=50 判分六轮按 pattern 位置池化（n=24/位置，`--pdsch-pos`）�
 
 ## 7 数据出处与限制
 
-* K=50 六轮 + 跨壳：`airan/patches_mig31/k50E_1223/`（E 臂）与 `.31:runs31/zE50f13_b1..b6`、`cloneRepo_f13_k50_r1`；
+* K=50 六轮 + 跨壳：`airan/evidence/patches_mig31/k50E_1223/`（E 臂）与 `.31:runs31/zE50f13_b1..b6`、`cloneRepo_f13_k50_r1`；
   K=51 四轮：`.31:runs31/zK51{f13,c9}_r{1,2}`（已 `scp -p` 取到 `.30:optwork/offline_1225d/`）。
 * 本地离线复算与板上读数逐位一致（位置 2：mean 340.1 / max 349.2 / n=24 两边同）。
 * **K=49 交付档没有可用的容量档案**：唯一一枚 `patches_mig31/cloneE2_golden_k49` 是 `--enable_ref_check` 轮
