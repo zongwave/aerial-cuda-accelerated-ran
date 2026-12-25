@@ -9,7 +9,9 @@ ul_gap_1223.py 只算本链的 busyU，于是"间隙"= 本链没活干。但间�
   争用_us = 间隙里被"别链真核"覆盖的时长（区间并集）
   工装_us = 被工装核（delay_*/convert_*/get_*/graphs_empty/*Rssi）覆盖的时长（**不算占卡**，单独列）
   空闲_us = 间隙 − 争用 − 工装
-用法: dl_gap_who_1224.py <prof.sqlite> [DL|UL|PRACH] [--only=3] [--top=8]
+用法: dl_gap_who_1224.py <prof.sqlite> [DL|UL|PRACH] [--only=3] [--top=8] [--csv=out.csv]
+     --csv 出**逐帧逐槽**一行（span/own/gap/争用/工装/真空闲），给 opt/tools/s6_d1d2_1225.py
+     按预登记判据 D1/D2 折成判决用（判据在 notes/slot6_handover_prereg_1225.md，先于数据落盘）。
 """
 import sys, sqlite3, collections
 
@@ -19,6 +21,16 @@ DL = ("fused_dl_rm", "fused_post_rm", "crcDownlink", "ldpc_encode", "fused_dmrs"
 PR = ("prach_",)
 TOOL = ("delay_", "convert_kernel", "get_sm_id", "get_ptimer", "graphs_empty", "memcpyRssi", "memsetRssi")
 SPF = {"UL": 2, "DL": 7, "PRACH": 1}
+# DL 那 7 根槽在 10 槽 pattern（dddsuudddd）里的槽号，按时间顺序；seg 索引 -> 真实槽号靠这张表
+DL_ORDER = (0, 1, 2, 6, 7, 8, 9)
+
+
+def _tag(db):
+    """打印用的轮次名 = 上一级目录名；路径不带 / 时退回文件名（别在这上面崩一次诊断轮）。"""
+    parts = [x for x in db.rstrip("/").split("/") if x]
+    if len(parts) >= 2:
+        return parts[-2]
+    return parts[-1] if parts else db
 
 
 def cls(n):
@@ -62,6 +74,10 @@ def main():
     chan = next((a for a in argv[1:] if a in ("UL", "DL", "PRACH")), "DL")
     only = None
     top = 8
+    csvout = ""
+    for a in argv[1:]:
+        if a.startswith("--csv="):
+            csvout = a.split("=", 1)[1]
     for a in argv[1:]:
         if a.startswith("--only="):
             only = set(int(x) for x in a.split("=", 1)[1].split(","))
@@ -88,9 +104,10 @@ def main():
     other_all = uni([x for x in ev if cls(x[0]) != chan])
     tool_u = uni(tool)
     print("档案=%s 通道=%s 帧=%d  别链真核=%d 枚 / 工装核=%d 枚" % (
-        db.split("/")[-2], chan, len(frames), len(ev) - len(mine), len(tool)))
+        _tag(db), chan, len(frames), len(ev) - len(mine), len(tool)))
     print("\n帧.槽  间隙总_us  争用_us  工装_us  真空闲_us  空闲占间隙%   最大单缺口_us  落点")
     agg = collections.defaultdict(float)
+    csvrows = []
     for fi, fr in enumerate(frames):
         fev = [x for x in mine if fr[0][0] <= x[1] <= fr[-1][1]]
         fu = uni(fev)
@@ -115,9 +132,10 @@ def main():
             con = sum(cover((a, b), other_all) for a, b, _ in gaps)
             tls = sum(cover((a, b), tool_u) for a, b, _ in gaps)
             idle = max(0.0, tot - con - tls)
-            for k in ("gap", "con", "tls", "idle"):
-                pass
             agg["gap"] += tot; agg["con"] += con; agg["tls"] += tls; agg["idle"] += idle
+            csvrows.append(dict(frame=fi, seg=si, span=(t1 - t0) / 1e3, own=(t1 - t0 - tot) / 1e3,
+                                gap=tot / 1e3, cont=con / 1e3, tool=tls / 1e3, idle=idle / 1e3,
+                                big=max(x[2] for x in gaps) / 1e3, ngap=len(gaps)))
             big = max(gaps, key=lambda x: x[2])
             prv = [x for x in fev if x[2] <= big[0]]
             nxt = [x for x in fev if x[1] >= big[1]]
@@ -126,6 +144,19 @@ def main():
                 fi, si, tot / 1e3, con / 1e3, tls / 1e3, idle / 1e3,
                 100.0 * idle / tot, big[2] / 1e3, note))
     n = len(frames) if only is None else len(frames)
+    if csvout:
+        import csv as _csv
+        with open(csvout, "w", newline="") as fh:
+            w = _csv.writer(fh)
+            w.writerow(["frame", "seg", "slot", "span_us", "own_us", "gap_us", "contend_us",
+                        "tool_us", "idle_us", "big_gap_us", "n_gap"])
+            for r in csvrows:
+                slot = DL_ORDER[r["seg"]] if r["seg"] < len(DL_ORDER) else -1
+                w.writerow([r["frame"], r["seg"], slot, "%.1f" % r["span"], "%.1f" % r["own"],
+                            "%.1f" % r["gap"], "%.1f" % r["cont"], "%.1f" % r["tool"],
+                            "%.1f" % r["idle"], "%.1f" % r["big"], r["ngap"]])
+        print("\nCSV -> %s（%d 行；seg=帧内该链第几根槽，DL 固定 7 根，slot 列已按 dddsuudddd 翻成真实槽号）"
+              % (csvout, len(csvrows)))
     if agg["gap"]:
         print("\n== 合计（%s 槽，n=%d 帧）: 间隙 %.1fµs/槽 = 争用 %.1f + 工装 %.1f + **真空闲 %.1f** ⇒ %s" % (
             ("全部" if only is None else ",".join(str(x) for x in sorted(only))), n,
