@@ -1,0 +1,162 @@
+#!/bin/bash
+# =============================================================================
+# k51chain_1225.sh —— **K=51 上限探针**（F13 与候选 9 各 2 轮）+ 候选 9 位级先行
+#
+# 为什么是这一棒（用户目标已从"守住 K=50"改成"K=50 甚至更高"）：
+#   * K=50 在交付臂 F13 上证据已齐（golden rc=0 + 6/6 PASS + 跨壳一致）⇒ "更高"的下一档只有 K=51，
+#     而 `ls runs31/zK51_*` 全空 ⇒ **K=51 从来没跑过**，"上限=50"目前只是拟合外推。
+#   * 候选 9（CRC-CB 内联 CLMUL）刚过 NCU 硬门 rc=0：inst 0.8557 / dur **0.8756**（77.5→67.9µs@1980）
+#     / lsu 81.3→66.6 / 无溢出 / launch=6 ⇒ 按 §5.5「下行核省 1µs ≈ PDSCH 省 1µs」，
+#     boost 口径约买回 **7~8µs**。这在 K=50 上大概率过不了 K3 的 10µs 换臂门，
+#     但在 K=51 上是另一笔账 ⇒ 所以这棒**两臂都测 K=51**，而不是急着在 K=50 上换臂。
+#
+# 预登记判据（**出数后不许改字**，先落盘再看数）：
+#   P0 口径 = **boost**（与 K=49 交付档、K=50 全部证据同汇率）：每轮起跑前 `-rgc` 还原默认调频；
+#      yaml 仍是 K=50 那份冻结配置 `pp54_a103_pool92_x_q56s36K50_qH.yaml` **逐字节不动**
+#      （`green_context_sm_alloc` 只跟通道有关、与小区数无关 ⇒ 不为 K=51 改它，避免重开 §7.23 已封线路）。
+#   P1 每轮硬条件（沿用 score_run.py 的既有门槛，一条不复制不放宽）：
+#      四链逐 slot max 的最差余量 ≥15µs；样本 28/4/4/4；GPU 守卫 on_target>0 且 other=[]。
+#   P2 每臂 **N=2 轮**，判据 = `score_run.py --need 2` 的 rc（两轮都要达标且同指纹才算数）。
+#   P3 ⚠ **这是上限探针，不是交付档**：rc=0 只能说"K=51 这两轮本身达标"，
+#      **不等于 K=51 可交付**；交付要另凑 --need 6 + 更新报告 + 用户裁定。日志里每次判分都重复这句。
+#   P4 位级先于性能：候选 9 必须先过 `check_golden_run.py rc=0`（K=50 golden，与 F13 同档可比）
+#      才准用它跑任何 K=51 容量轮；不过 ⇒ k51_c9 整段跳过。
+#   P5 上限探针的"断在哪条链"必须写进日志（PUSCH1 斜率最陡 +49µs/小区，预言它先断）。
+#
+# 用法（.31；板窗只有一条 FIFO，加棒一律走 enqueue_1224.sh 接力）：
+#   UPSTREAM="<前序 pid>" MAXWAIT_H=8 \
+#   ENQ_CMD="bash tools/k51chain_1225.sh" \
+#   setsid nohup bash tools/enqueue_1224.sh >>runs31/enqueue_1224.log 2>&1 </dev/null &
+#   分阶段重跑：STAGES="k51_f13" / "g50_c9" / "k51_c9" / 追加 c50_c9（候选 9 的 K=50 六轮，默认不跑）
+# =============================================================================
+set -uo pipefail
+P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
+GPU_ID=${GPU_ID:-4}
+LIBF13=${LIBF13:-$P/libs/F13}
+LIBC9=${LIBC9:-$P/libs/C9onf13}
+YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}
+LOCKF=/tmp/gpu${GPU_ID}.flock
+OUTLOG=$P/runs31/k51chain_1225.log
+PW=$(cat $HOME/.sudo_pw)
+K=${K:-51}
+ROUNDS=${ROUNDS:-2}
+STAGES=${STAGES:-"k51_f13 g50_c9 k51_c9"}
+BENCHDIR=${BENCHDIR:-$P/bench_clone}
+DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-6} * 3600 ))
+# ⚠ 名单里**不许**出现本脚本自己的名字 k51chain_1225.sh（pgrep -af 匹配整条 cmdline，自匹配＝互等成环）
+PATT_BUSY='f13k50_1224\.sh|f13chain_1224\.sh|c9ncu_1224\.sh|c12ncu_1224\.sh|capqE_more_1223\.sh|cap_k51_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
+log() { echo "$(date -u +%FT%TZ) [K51] $*" | tee -a "$OUTLOG"; }
+q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
+others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
+
+[ -s "$YAML" ] || { echo "缺冻结配置 $YAML ⇒ 不起"; exit 2; }
+[ -f "$P/tools/run31.sh" ] || { echo "缺 $P/tools/run31.sh ⇒ 不起"; exit 2; }
+
+wait_window() {
+  while :; do
+    [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
+    others_busy && { sleep 30; continue; }
+    local ok=1 _
+    for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
+    [ "$ok" = 1 ] && return 0
+    log "锁还在别人手里（或余温未散）⇒ 再等 30s"; sleep 30
+  done
+}
+
+# boost 口径的前提：把别人（ncu 那几棒锁的 1980）解掉。留在 1980 上跑 = 串口径，整批白烧。
+unlock() {
+  wait_window || return 3
+  local now=$(q)
+  printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
+  sleep 3
+  log "已请求还原默认调频（-rgc）；clocks.sm=${now}MHz → $(q)MHz（boost 口径）"
+  return 0
+}
+
+# round <golden|cap> <K> <tag> <libdir>
+round() {
+  local mode=$1 k=$2 tag=$3 lib=$4
+  if [ -s "$P/runs31/$tag/summary.txt" ]; then
+    log "$tag 已有 summary.txt ⇒ **拒绝覆盖已到手档案**（要续跑请换 tag）"; return 7
+  fi
+  flock "$LOCKF" -c "BENCHDIR=$BENCHDIR GPU_ID=$GPU_ID bash $P/tools/run31.sh $mode $YAML $k $tag $lib" 2>&1 \
+    | tee -a "$OUTLOG"
+  return "${PIPESTATUS[0]}"
+}
+
+# arm_leg <臂名> <libdir> <tag前缀>：跑 ROUNDS 轮 K=$K 并逐轮判分
+arm_leg() {
+  local name=$1 lib=$2 pfx=$3
+  [ -f "$lib/libcuphy.so" ] || { log "$name：缺 $lib ⇒ 跳过"; return 2; }
+  local n=0 TAGS=() i rc=9
+  while [ "$n" -lt "$ROUNDS" ]; do
+    n=$((n+1)); TAG="${pfx}_r${n}"
+    unlock || { log "$name：等不到空窗 ⇒ 收摊"; break; }
+    log "$name：第 $n/$ROUNDS 轮 $TAG（K=$K）起跑"
+    round cap "$K" "$TAG" "$lib" | cat >/dev/null
+    TAGS=(); for i in $(seq 1 "$n"); do TAGS+=("$P/runs31/${pfx}_r${i}"); done
+    V=$(python3 "$P/tools/score_run.py" --need "$ROUNDS" "${TAGS[@]}" 2>&1); rc=$?
+    { echo "---- $(date -u +%FT%TZ) $name K=$K 已跑 $n 轮 verdict_rc=$rc（P3：上限探针，rc=0≠可交付）"
+      printf '%s\n' "$V"; } >> "$OUTLOG"
+    log "$name：已跑 $n 轮 ⇒ verdict_rc=$rc 〔P3：探针非交付档；rc 口径 0=两轮都达标 / 5=样本不足 / 8=没料 / 9=门用错 / 其余=没达标〕"
+    [ "$rc" = 0 ] && { log "**$name 在 K=$K 连续 $n 轮达标**（最差余量见上表；升档另需 --need 6 + 报告 + 用户裁定）"; break; }
+  done
+    # P5：断在哪条链 —— 逐轮摘出四链的 max 与余量，F13 vs 候选 9 直接可比
+  for _t in $(seq 1 "$n"); do
+    python3 - "$P/runs31/${pfx}_r${_t}" <<'PY' 2>&1 | tee -a "$OUTLOG"
+import re, sys, os
+d = sys.argv[1]
+p = os.path.join(d, "summary.txt")
+if not os.path.isfile(p):
+    print("[P5] %s: 无 summary.txt ⇒ 该轮没料，断点未知" % os.path.basename(d)); raise SystemExit(0)
+txt = open(p, errors="ignore").read()
+pat = re.compile(r"(PUSCH1|PUSCH2|PRACH|PDSCH)\s+n=(\d+)\s+med\s+([\d.]+)/max\s+([\d.]+)\(\+?(-?[\d.]+)\)")
+got = pat.findall(txt)
+worst = None
+parts = []
+for chain, nn, med, mx, marg in got:
+    m = float(marg)
+    parts.append("%s: n=%s max=%s 余量%+.1f" % (chain, nn, mx, m))
+    if worst is None or m < worst[1]:
+        worst = (chain, m)
+print("[P5] %s: " % os.path.basename(d) + (" | ".join(parts) if parts else "没匹配到四链行（summary 版式变了？原样贴一行）"))
+if not parts:
+    print("     RAW: " + txt.strip().splitlines()[0][:300])
+if worst:
+    print("[P5] %s: 断点候选 = %s（最差余量 %+.1fµs，门槛 +15µs）" % (os.path.basename(d), worst[0], worst[1]))
+PY
+  done
+  return "$rc"
+}
+
+log "开跑：STAGES=[$STAGES] K=$K 口径=boost ROUNDS=$ROUNDS yaml=$(basename "$YAML")"
+log "臂：F13=$(md5sum $LIBF13/libcuphy*.so 2>/dev/null | awk '{print substr($1,1,8)}' | paste -sd+) 候选9=$(md5sum $LIBC9/libcuphy*.so 2>/dev/null | awk '{print substr($1,1,8)}' | paste -sd+)"
+log "预登记判据 P0~P5 见脚本头部注释（出数后不改字）"
+
+if [[ " $STAGES " == *" k51_f13 "* ]]; then
+  arm_leg "F13" "$LIBF13" "zK51f13" || true
+fi
+
+if [[ " $STAGES " == *" g50_c9 "* ]]; then
+  unlock || log "g50_c9：等不到空窗"
+  round golden 50 "zG50c9_g1" "$LIBC9" | cat >/dev/null
+  python3 "$P/tools/check_golden_run.py" "$P/runs31/zG50c9_g1" 2>&1 | tail -12 | tee -a "$OUTLOG"
+  if [ "${PIPESTATUS[0]}" != 0 ]; then
+    log "**g50_c9 位级不过 ⇒ 候选 9 判死，K=51 的 c9 腿不跑**（P4：位级先于性能）"
+    STAGES=${STAGES// k51_c9 / }
+  else
+    log "g50_c9 位级 PASS ⇒ 候选 9 可用于 K=51 容量轮"
+  fi
+fi
+
+if [[ " $STAGES " == *" k51_c9 "* ]]; then
+  arm_leg "C9onf13" "$LIBC9" "zK51c9" || true
+fi
+
+if [[ " $STAGES " == *" c50_c9 "* ]]; then   # 候选 9 的 K=50 六轮：默认不跑，出数后按需追加
+  ROUNDS=${ROUNDS50:-6}; export ROUNDS
+  arm_leg "C9onf13@K50" "$LIBC9" "zE50c9" || true
+fi
+
+printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
+log "收摊：已 -rgc，clocks.sm=$(q)MHz"
