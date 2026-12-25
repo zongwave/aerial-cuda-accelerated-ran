@@ -34,7 +34,7 @@ CLASS_OPS = [
     # 双精度：L20 上单位吞吐最贵的一类，单列才不会被浮点类平均掉
     ("双精度", {"DADD", "DMUL", "DFMA", "DSETP"}),
     ("浮点", {"FADD", "FMUL", "FFMA", "FSEL", "FMNMX", "FCHK", "FSETP", "F2F", "FRND", "MUFU"}),
-    ("半精/打包", {"HADD2", "HMUL2", "HFMA2", "HSETP2", "HMNMX2", "F2FP"}),
+    ("半精/打包", {"HADD2", "HMUL2", "HFMA2", "HSETP2", "HMNMX2", "HSET2", "F2FP"}),
     # LDC/ULDC 走常量通路，和 LDG 不是一回事；实测占比 <0.1%，不单列，但记在这儿备查。
     ("访存", {"LDG", "STG", "LD", "ST", "LDS", "STS", "LDSM", "STSM", "LDGSTS", "LDGDEPBAR",
               "LDC", "ULDC", "ATOM", "ATOMS", "ATOMG", "RED", "MEMBAR", "CCTL", "QSPC",
@@ -48,7 +48,8 @@ CLASS_OPS = [
                            "UMNMX", "ULEA", "UPRMT", "USEL", "UFLO", "UBREV"}),
     ("同步/控制/跨lane", {"BAR", "DEPBAR", "ERRBAR", "BRA", "BRX", "BSSY", "BSYNC", "BREAK",
                           "BMOV", "CALL", "RET", "EXIT", "LEPC", "YIELD", "NANOSLEEP",
-                          "WARPSYNC", "JOIN", "SHFL", "VOTE", "VOTEU", "REDUX"}),
+                          "WARPSYNC", "JOIN", "SHFL", "VOTE", "VOTEU", "REDUX",
+                          "B2R", "BPT"}),
     ("占位(NOP)", {"NOP"}),
 ]
 CLASS_OF = {}
@@ -257,6 +258,9 @@ def main():
                     help="承认差分 0 颗是正常结果（默认这种情况退出码 4，逼你先排除“比错产物”）")
     ap.add_argument("--class-delta", action="store_true",
                     help="差分再往下钻一层：每颗变过的核打印类别与 opcode 的逐项增减")
+    ap.add_argument("--max-other", type=float, default=0.5,
+                    help="未归类 opcode 占比超过这个分数 ⇒ 退 4（默认 0.005=0.5%%）；"
+                         "理由：分类表漏一类，「构成」百分比就在有黑洞的分母上算，读起来一切正常")
     ap.add_argument("--no-norm", action="store_true",
                     help="不归一匿名 namespace 的路径哈希（同构建树对拍时才用；跨目录用了会把“构建目录变了”这格证据抹平）")
     ap.add_argument("--smoke", metavar="SO", default="",
@@ -338,6 +342,7 @@ def main():
             print("   只在 %s：%s" % (la, ", ".join(x[:40] for x in only_a[:5])))
             print("   只在 %s：%s" % (lb, ", ".join(x[:40] for x in only_b[:5])))
         return 0
+    rc_cov = 0
     for lab, d in arms:
         rows = sorted(d.items(), key=lambda kv: -kv[1]["total"])[:a.top]
         print("\n# %s：静态指令最多的 %d 颗（共 %d 颗入选）" % (lab, len(rows), len(d)))
@@ -354,18 +359,20 @@ def main():
             agg.update(e["cls"])
         print("⇒ 合计静态指令 %d；构成：%s"
               % (tot, " ".join("%s %d%%" % (k, 100 * v // max(tot, 1)) for k, v in agg.most_common())))
-        unk = collections.Counter()
-        for e in d.values():
-            for op, n in e["top"].items():
-                if shorten(op) == "其它":
-                    unk[op.split(".")[0]] += n
-        if unk:
-            print("⚠ 未归类(其它) %d 条 / %d 种 opcode —— 表没覆盖到，**不是**这些指令不存在：%s"
-                  % (sum(unk.values()), len(unk), ", ".join("%s×%d" % (k, v)
-                                                            for k, v in unk.most_common(12))))
+        n_unk, share, unk = other_share(d)
+        if n_unk:
+            print("⚠ 未归类(其它) %d 条 = 入选指令的 %.2f%% / %d 种 opcode —— 表没覆盖到，"
+                  "**不是**这些指令不存在：%s"
+                  % (n_unk, 100 * share, len(unk),
+                     ", ".join("%s×%d" % (k, v) for k, v in unk.most_common(12))))
+            if share > a.max_other:
+                print("   ⇒ 超过 --max-other=%.2f%% ⇒ 退 4：这张「构成」表不能用于下结论"
+                      "（百分比是在有黑洞的分母上算的）。把上面这些 opcode 归进 CLASS_OPS 再重跑，"
+                      "确知无关才用 --max-other 放宽（放宽要在结论里写清）。" % (100 * a.max_other,))
+                rc_cov = 4
         else:
             print("（其它 = 0 ⇒ 本臂每条指令都落到了明确的类，构成百分比可放心用）")
-    return 0
+    return rc_cov
 
 SAMPLE = """
 Fatbin elf code:
@@ -416,6 +423,22 @@ Resource usage:
  Function _Z9anotherOnePv:
   REG:8 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:356 TEXTURE:0 SURFACE:0 SAMPLER:0
 """
+
+def other_share(d):
+    """一个臂的 profile 表里「未归类(其它)」占多少：⇒ (条数, 占比, Counter[基名])。
+
+    抽成函数的原因：覆盖率不够会**静默**改变「构成」那一列的百分比，而主表读起来一切正常
+    （§5 ㉖ 的原话：凡是「某类指令全在 X 里/外」这种全称结论，先问解析器覆盖了多少代码）。
+    所以占比不只打印，还要能被主流程拿去当退出码（见 --max-other）。
+    """
+    unk = collections.Counter()
+    for e in d.values():
+        for op, n in e["top"].items():
+            if shorten(op) == "其它":
+                unk[op.split(".")[0]] += n
+    tot = sum(e["total"] for e in d.values())
+    return sum(unk.values()), (sum(unk.values()) / tot if tot else 0.0), unk
+
 
 def selftest():
     ok = bad = 0
@@ -480,6 +503,27 @@ def selftest():
     twice = parse_res(((_A + chr(10)) * 2).splitlines(), name_normalizer())
     ck(len(twice) == 2 and any(k.endswith("#2") for k in twice),
        "归一后撞名按出现次序加 #2（两份产物顺序不同会露成一对差值，不会被静默合并）")
+    # 覆盖率门：分类表漏一类 ⇒「构成」百分比是在**有黑洞的分母**上算的，而主表一行错都不报。
+    # 12-25 真跑就栽过一次：HSET2 73714 条（≈2%）落在"其它"里，差点被念成无关项。
+    _U = """
+Fatbin elf code:
+arch = sm_89
+    Function : _Z4unkKv
+        /*0000*/                   IMAD R2, R4, R3, R2 ;
+        /*0010*/                   ZZOP.EXOTIC R5, R6 ;
+"""
+    _dd = parse_sass(_U.splitlines())
+    ck(len(_dd) == 1 and _dd["_Z4unkKv"]["total"] == 2,
+       "未知 opcode 的 fixture 自己先数得出 2 颗（1 颗？）—— 防空表把断言混过去")
+    _nu, _sh, _ctr = other_share(_dd)
+    ck(_nu == 1 and abs(_sh - 0.5) < 1e-9 and "ZZOP" in _ctr,
+       "other_share 数出未归类的条数/占比/基名（实际 %d / %.3f / %s）" % (_nu, _sh, sorted(_ctr)))
+    _n0, _sh0, _ = other_share(parse_sass(SAMPLE.splitlines()))
+    ck(_n0 == 0 and _sh0 == 0.0, "SAMPLE 归类齐 ⇒ 占比 0（默认阈值 0.5% 不该拦住既有样本）")
+    ck(_sh > 0.005, "上面那 50% 未归类确实越过默认阈值 ⇒ 主流程退 4，不是只打一行 ⚠")
+    ck(shorten("HSET2") == "半精/打包" and shorten("B2R") == "同步/控制/跨lane"
+       and shorten("BPT") == "同步/控制/跨lane",
+       "HSET2/B2R/BPT 已归进明确的类（真跑时它们合计占了 2%）")
     print("自检 %d/%d%s" % (ok, ok + bad, "" if bad == 0 else "  ← 解析器有问题，别拿它的输出排序"))
     return 0 if bad == 0 else 1
 
