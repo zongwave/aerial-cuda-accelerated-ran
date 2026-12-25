@@ -205,6 +205,34 @@ doca/dpdk 的 `.pc` 不在（CMake 会**静默**落到 `$PREFIX/doca-stub`，报
   一并写进 `harness_provenance.txt` ⇒ 之后每一轮都能自己回答"你当时跑的到底是哪一份代码"。
   ⚠ 壳身份因此换代：之后的 E 臂轮次**不许**与 12-22 那 6 枚（`md5:10c6e315`）凑同一组 `--need`。
 
+### 12-25 下午的二次对账：CMCC 跑分壳三个文件 == fork tip 逐字节同（0 板窗）
+
+问"patches* 那批 diff 还要不要"时顺手把这一维钉成机器可查的三条 md5（同一 ref 两侧各算一遍）：
+
+```bash
+# 板侧（跑分壳真实所在的那棵树）
+md5sum ~/wzong/workspace/airan/acar/testBenches/perf/measure.py \
+       ~/wzong/workspace/airan/acar/testBenches/perf/measure/TDD/DDDSU/parser/standard.py \
+       ~/wzong/workspace/airan/acar/testBenches/perf/measure/TDD/configure.py
+# 仓侧
+for f in testBenches/perf/measure.py testBenches/perf/measure/TDD/DDDSU/parser/standard.py \
+         testBenches/perf/measure/TDD/configure.py; do git show opt/cmcc-l20:$f | md5sum; done
+```
+
+| 文件 | 两侧同一个 md5 | 说明 |
+|---|---|---|
+| `testBenches/perf/measure.py` | `a79bec98…` | 与上面 12-23 那节的读数一致（那节记的是 `measure.py=a79bec98`） |
+| `testBenches/perf/measure/TDD/DDDSU/parser/standard.py` | `00663708…` | **是上游原文**（第 77 行仍是 `ssb = 0`）⇒ 板上从来没打过"SSB 缺失"那枚补丁 |
+| `testBenches/perf/measure/TDD/configure.py` | `cedb2a96…` | 含 6c5adf6 那句 `CUDA_VISIBLE_DEVICES={args.gpu}` 与它的注释 |
+
+⇒ 两个结论：① **板上跑分壳 = 本仓库这份**，K=50 那些数字不是"另一套脚本"跑出来的；
+② 当年 `.12`（非 root + PDSCH-only TV）就地打的两枚绕行件 `measure-nvsmi-tolerant.patch`（nvsmi 容错 + SSB 守卫）
+在 `.31` 上**根本没被应用**，也**不需要**：nvsmi 那一半被 `57b68dd` 的 `--no_gpu_config` 正规取代（这条已做成机器判据：
+`airan/tools/patch_supersede_check_1225.py` 的 `LEGACY_WORKAROUND` 角色会在 fork 里查 `--no_gpu_config` 这个 marker），
+SSB 那一半只在"喂不含 SSB 的 TV"时才有意义，当前 CMCC 口径的 TV 含 SSB。
+⇒ 台账 `airan/patches_INDEX.md` 第 2.5 节据此把这两枚从"构建输入"改判为**历史证据**。
+（对账工装与逐枚结论：`airan/tools/patch_supersede_check_1225.py`，50 枚 diff 按 patch-id / 行落点分六种角色，rc=0。）
+
 ## 一条命令的复现路径
 
 > 入口提示：分支根 `README.md` 顶部的横幅就是下面这几条的摘录（GitHub 切到本分支时落地页只显示
