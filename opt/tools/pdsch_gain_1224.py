@@ -46,9 +46,23 @@ NEED = 6
 
 
 def default_score_run():
+    """找 score_run.py。三种布局都认（12-25 踩过第二种）：
+      1) 仓库布局：opt/tools/ 与 opt/scripts/ 平级 ⇒ ../scripts/score_run.py；
+      2) **板端平铺**：`.31:~/wzong/workspace/airan/tools/` 把工具与评分器放在**同一目录**；
+      3) 环境变量 `SCORE_RUN` 显式指定（跑分棒想钉哪枚评分器时用）。
+    找不到 ⇒ 返回 None。**调用方必须把 None 当"用法错"（rc=4）处理**：
+    上一版把 None 直接喂给 `os.path.exists()` ⇒ TypeError 崩在 score() 里，棒日志只剩一句
+    traceback，`rc=1` 看起来像"K3 判了改善不足"，其实是**工装没找到尺子**。
+    "工具崩了"与"候选没过门"必须是两个不同的退出码。"""
     here = os.path.dirname(os.path.abspath(__file__))
-    for cand in (os.path.join(here, "..", "scripts", "score_run.py"),):
-        if os.path.exists(cand):
+    cands = []
+    env = os.environ.get("SCORE_RUN")
+    if env:
+        cands.append(env)
+    cands += [os.path.join(here, "score_run.py"),                      # 板端平铺
+              os.path.join(here, "..", "scripts", "score_run.py")]     # 仓库布局
+    for cand in cands:
+        if cand and os.path.exists(cand):
             return os.path.abspath(cand)
     return None
 
@@ -65,8 +79,9 @@ def parse_log(text):
 
 
 def score(score_run, dirs):
-    if not os.path.exists(score_run):
-        sys.exit("找不到 score_run.py（用 --score-run 指定；判定不许在本工具里复制）")
+    if not score_run or not os.path.exists(score_run):
+        print("指定的 score_run 不存在：%r（rc=4=用法错，不是 K3 判定）" % (score_run,), file=sys.stderr)
+        return "", 4
     r = subprocess.run([sys.executable, score_run] + list(dirs),
                        capture_output=True, text=True)
     if r.returncode not in (0, 1, 5) and not r.stdout:
@@ -125,6 +140,11 @@ def main():
             texts[lab] = f.read()
 
     score_run = opts.get("score-run") or default_score_run()
+    if not score_run or not os.path.exists(score_run):
+        print("找不到 score_run.py（命令行给了 %s）：仓库布局 opt/scripts/、板端平铺 tools/ 同目录、"
+              "环境变量 SCORE_RUN 三种都没命中 ⇒ 判定不许在本工具里复制，"
+              "按**用法错**退出（rc=4，这不是 K3 判定，别记成'改善不足'）" % (score_run,), file=sys.stderr)
+        return 4
     data, missing = {}, []
     for name, dirs in groups.items():
         if not dirs:
