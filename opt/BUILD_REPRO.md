@@ -1408,6 +1408,11 @@ bash opt/scripts/repro_build_sass_1225.sh                    # clone → 编译 
 md5 只打印供人对账，等式只看 device 代码。
 ⇒ ⑤ 对 `3961ad2` 是**实测成立**；继承推定往后只用于"改的都是不进构建树的路径"（`opt/*.md`、`opt/scripts/*`）。
 
+**tip 之后的每一笔都按这条推定复核，不靠记忆**（12-25 14:1x UTC 实测）：tip 从 `3961ad2` 走到 `63cd691`
+（`74e2f7e` / `11d703a` / `63cd691` 三笔），`git diff --name-only 3961ad2 HEAD | grep -vE '^(opt/|README\.md$)'`
+**输出为空** ⇒ 没有任何编译输入被动过 ⇒ 上面那两枚逐指令等式对当前 tip **继续成立（按继承，不是重新实测）**。
+下次谁动了 `cuPHY/` 下面的东西，这条 grep 会先替他难受。
+
 **叠臂同样实测过**（同一条命令，`--branch opt/cmcc-l20-c69 --ref-dir <libs_arm/C69onf13 本地副本>`）：
 `opt/cmcc-l20-c69` = `89bb2cd` ⇒ `BUILD_RC=0`，`libcuphy.so` 共有核 **1082** 逐指令不同 **0**、
 `libcuphy_ldpc.so` 不同 **0** ⇒ `rc=0/0`（板上那枚是 `89e1ff7c`/`7206838a`，md5 同样因构建路径不同而不同）。
