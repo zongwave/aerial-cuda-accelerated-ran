@@ -38,6 +38,7 @@
 档案出处：`offline_1224/ncu/f13_sol_raw.csv`、`attr_crcDownlinkPdschCodeBlocksKernel.csv`、
 `attr_ldpc_encode_in_bit_kernel.csv`、`attr_windowedChEstPreNoDftSOfdm.csv`、
 `offline_1224/dl_p3/ncu_ul_f3.sol_raw.csv`、`offline_1225/c12csv/c12f13base.csv`。
+（以上都是 **.30 本机路径**，非仓内路径。12-25 本机收档后：`offline_1224/` 原地未动；`offline_1225/` 已搬进 `~/wzong/workspace/airan/ARCHIVE/offline_1225/`，内容 mtime 不变。）
 
 > **档案覆盖面的更正**（写给下一个接手的人）：这些 ncu 档案都是**按核定向采集**（每份 1~2 个核），
 > `c12csv/c12f13base.csv` 只含 crcDL/crcUL 两个核，**不是全帧导出**。上表已覆盖 PDSCH 链上

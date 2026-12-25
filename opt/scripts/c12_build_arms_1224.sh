@@ -13,7 +13,7 @@
 # 位级：分段宽不变性已由 opt/tools/tbseg_inv_1224.py 离线穷尽（354 个 tbSize × SEG{8,16,32,64}
 #   × DL-TB/UL-TB 两条核 ⇒ 全部逐位等于厂商逐字式，rc=0）。**位级在离线已过，板上只量时间。**
 #
-# 用法：ARMS="16 32" setsid nohup bash opt/scripts/c12_build_arms_1224.sh > ~/wzong/workspace/airan/optwork_seg_1224/build_arms.log 2>&1 </dev/null &
+# 用法：ARMS="16 32" setsid nohup bash opt/scripts/c12_build_arms_1224.sh > ~/wzong/workspace/airan/optwork/build_arms.log 2>&1 </dev/null &
 #   可覆盖：TIP（默认 opt/cmcc-l20） OUTLIBS（默认 ~/wzong/workspace/airan/libs_arm） CUDA JOBS
 # =============================================================================
 set -uo pipefail
