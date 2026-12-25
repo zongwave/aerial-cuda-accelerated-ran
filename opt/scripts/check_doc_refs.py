@@ -36,6 +36,45 @@ GEN = {
     'testBenches/perf/vectors-50.yaml': '运行期由 measure.py 生成，会被最后一次 run 覆盖',
 }
 _REF_OK = {}
+_REF_TOK = None
+
+
+def ref_tokens():
+    """本仓库**全部** ref 的可匹配名集合（含远端跟踪分支）。离线、不联网、一次子进程。
+
+    为什么不能只 `rev-parse --verify <tok>`（12-25 从全新 clone 里跑门时抓到的洞）：
+    那只命中**读者本地已有**的分支。`opt/OPTIMIZATIONS.md` 引用的正是臂支名
+    （cand13 / f13merge / c4onf13 / c7onf13）——交付工作树里这些分支都 checkout 过 ⇒ 门绿；
+    第三方只 clone 交付支时它们只存在于 `refs/remotes/origin/…` ⇒ 同一份仓库同一份文档，
+    在这台机器 PASS、在那台机器 rc=1。**"判定取决于读者本地有哪些分支"本身就是缺陷**，
+    而且恰好伤的是"第三方拿到仓库能不能独立判断"这一条 ⇒ 远端跟踪分支一起算。
+    （臂支必须 push 是纪律，所以这个豁免仍然可被第三方复现。）
+    """
+    global _REF_TOK
+    if _REF_TOK is None:
+        import subprocess
+        toks = set()
+        try:
+            out = subprocess.check_output(
+                ['git', '-C', REPO, 'for-each-ref', '--format=%(refname)'],
+                stderr=subprocess.DEVNULL).decode('utf-8', 'replace')
+        except (OSError, subprocess.CalledProcessError):
+            out = ''
+        for line in out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            toks.add(line)
+            for pre in ('refs/heads/', 'refs/tags/'):
+                if line.startswith(pre):
+                    toks.add(line[len(pre):])
+            if line.startswith('refs/remotes/'):
+                rest = line[len('refs/remotes/'):]
+                if '/' in rest:
+                    toks.add(rest)                        # origin/opt/cmcc-l20-cand13
+                    toks.add(rest.split('/', 1)[1])       # opt/cmcc-l20-cand13
+        _REF_TOK = toks
+    return _REF_TOK
 
 
 def is_git_ref(tok):
@@ -46,12 +85,16 @@ def is_git_ref(tok):
     """
     if tok not in _REF_OK:
         import subprocess
-        try:
-            rc = subprocess.call(['git', '-C', REPO, 'rev-parse', '--verify', '--quiet', tok],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            rc = 1
-        _REF_OK[tok] = (rc == 0)
+        if tok in ref_tokens():
+            ok = True
+        else:
+            try:
+                rc = subprocess.call(['git', '-C', REPO, 'rev-parse', '--verify', '--quiet', tok],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                ok = (rc == 0)
+            except OSError:
+                ok = False
+        _REF_OK[tok] = ok
     return _REF_OK[tok]
 
 
