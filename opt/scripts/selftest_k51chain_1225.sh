@@ -125,6 +125,23 @@ run_case "k51_f13" 0 0
 RC=$(cat "$ROOT/case.rc")
 [ "$RC" = 2 ]; chk "T4 缺 run31.sh ⇒ rc=2（用法错），不是被误判成'没达标'（实得 rc=$RC）" $?
 
+# ---------------- T6：P6 腿 k50_f13s ⇒ 必须跑在 K=50、tag 前缀对、且不重跑 golden ----------------
+fresh; run_case "k50_f13s" 0 1
+ROUNDS50_SEE=$(grep -c "cap K=50 tag=zK50f13s_r" "$ROOT/calls.txt")
+[ "$ROUNDS50_SEE" -ge 1 ]; chk "T6a k50_f13s 确实起了容量轮（实得 $ROUNDS50_SEE 轮）" $?
+if grep -q "cap K=51 tag=zK50f13s" "$ROOT/calls.txt"; then chk "T6b 外层 K=51 也不许把这条腿带到 K=51 上（实际跑了 K=51！）" 1
+else chk "T6b 外层 K=51 ⇒ 该腿仍钉在 K=50" 0; fi
+if grep -q "golden" "$ROOT/calls.txt"; then chk "T6c 本腿不重跑 golden（位级已由 zG50* 背书，再跑是白烧板窗）" 1
+else chk "T6c 本腿不起 golden 轮" 0; fi
+grep -q "score n_runs=2" "$ROOT/calls.txt"; chk "T6d 判分器被叫到且轮数累计对（ROUNDS=2 沙盒）" $?
+grep -q "run31.sh" "$ROOT/case.log"; chk "T6e 日志里写明了跑分壳 run31.sh 的 md5（交付欠账要能自证是哪只壳）" $?
+
+# ---------------- T7：c50_c9 的防呆回归 ⇒ 忘记设 K=50 也必须跑在 K=50 ----------------
+fresh; run_case "c50_c9" 0 1
+if grep -q "cap K=51 tag=zE50c9" "$ROOT/calls.txt"; then chk "T7c50 c50_c9 忘了设 K ⇒ 拿 K=51 填 K=50 的档（实际发生了！）" 1
+else chk "T7c50 c50_c9 恒跑 K=50（run_at 兜住，不受外层 K=51 影响）" 0; fi
+grep -q "本腿临时把 K 定为 50" "$CHAINLOG"; chk "T7b 日志明说了这条腿把 K 定为 50（不是静默改全局）" $?
+
 [ "${KEEP_SANDBOX:-0}" = 1 ] || python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$ROOT"
 echo "==== selftest 结果：FAIL=$FAIL ===="
 [ "$FAIL" = 0 ] || exit 1

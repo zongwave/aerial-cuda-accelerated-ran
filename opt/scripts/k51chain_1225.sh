@@ -28,6 +28,14 @@
 #   ENQ_CMD="bash tools/k51chain_1225.sh" \
 #   setsid nohup bash tools/enqueue_1224.sh >>runs31/enqueue_1224.log 2>&1 </dev/null &
 #   分阶段重跑：STAGES="k51_f13" / "g50_c9 k51_c9" / "g50_c69 k51_c69" / 追加 c50_c9（候选 9 的 K=50 六轮，默认不跑）
+#     / 追加 k50_f13s（交付臂 F13 在**当前壳**上的 K=50 六轮，见下面 P6）
+#   P6（12-25 追加，写在本棒任何 K=50 新壳数据存在之前）：**k50_f13s** 存在的理由是一条交付欠账——
+#      K=50 那 6/6 是在旧跑分壳（harness=23eb6347）上拿到的，而此后所有轮都走 `run31.sh`（35c1b051）。
+#      "从 repo clone 出来能复现优化结果"这句话要成立，K=50 也得有**当前壳**的一轮账。
+#      判据**一条不复制、不放宽**：仍是 P1（逐 slot max 最差余量 ≥15µs + 样本 28/4/4/4 + 守卫 other=[]）
+#      + P2 的判分器（`score_run.py --need $ROUNDS50`，默认 6，同指纹凑数）；
+#      臂 = `libs/F13`（= 现交付态，位级已由 `zG50*` 背书 ⇒ 本腿不重跑 golden，只补容量账）；
+#      口径 = boost；tag 前缀 `zK50f13s`（s = 新壳），**不与旧证据 `zE50f13_b*` 混档**，两批各自独立成立。
 # =============================================================================
 set -uo pipefail
 P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
@@ -175,9 +183,28 @@ if [[ " $STAGES " == *" k51_c69 "* ]]; then
   arm_leg "C69onf13" "$LIBC69" "zK51c69" || true
 fi
 
+# run_at <K> <函数> [参数...] —— 临时改 K 跑一条腿，跑完还原。
+#   为什么要有它：arm_leg/round 都用全局 $K，而 c50_* 这类"tag 写着 E50 实跑 51"的写法
+#   一旦忘了在命令行设 K=50，就会**拿 K=51 的数去填 K=50 的档**，整批作废还看不出来。
+run_at() {
+  local _ksave=$K _rc
+  K=$1; shift
+  log "本腿临时把 K 定为 $K（外层默认 K=$_ksave）"
+  "$@"; _rc=$?
+  K=$_ksave
+  return $_rc
+}
+
 if [[ " $STAGES " == *" c50_c9 "* ]]; then   # 候选 9 的 K=50 六轮：默认不跑，出数后按需追加
   ROUNDS=${ROUNDS50:-6}; export ROUNDS
-  arm_leg "C9onf13@K50" "$LIBC9" "zE50c9" || true
+  run_at 50 arm_leg "C9onf13@K50" "$LIBC9" "zE50c9" || true
+fi
+
+if [[ " $STAGES " == *" k50_f13s "* ]]; then   # P6：交付臂 F13 @K=50，**当前壳**六轮（交付欠账）
+  ROUNDS=${ROUNDS50:-6}; export ROUNDS
+  log "[P6] k50_f13s 起跑：臂 F13（$(md5sum $LIBF13/libcuphy*.so 2>/dev/null | awk '{print substr($1,1,8)}' | paste -sd+)）@K=50 boost，"
+  log "[P6] 需 $ROUNDS 轮，判分器 score_run.py --need $ROUNDS（P1 门槛一条不动）；跑分壳 run31.sh=$(md5sum $P/tools/run31.sh | awk '{print substr($1,1,8)}')；tag=zK50f13s_r* 与旧证据 zE50f13_b* 分档"
+  run_at 50 arm_leg "F13@K50(当前壳)" "$LIBF13" "zK50f13s" || true
 fi
 
 printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
