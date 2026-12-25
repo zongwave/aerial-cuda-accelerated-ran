@@ -1,5 +1,5 @@
 #!/bin/bash
-# lockrun_1223.sh —— 在 run31.sh **外面**把 GPU 锁到 CMCC yaml 自己要求的 freq，跑完还原。
+# lockrun_1223.sh —— 在 run31.sh **外面**把 GPU 锁到所用 yaml 的 freq 字段值，跑完还原。
 #
 # 为什么需要它（12-23 08:1x）：上游 measure.py 进门就该 `sudo nvidia-smi -lgc <freq>`，
 # 但 run31.sh 固定传 `--no_gpu_config`（当年 .12/.31 无 sudo 留下的偏离，档案里那行

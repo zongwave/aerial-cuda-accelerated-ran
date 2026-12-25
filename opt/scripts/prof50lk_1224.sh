@@ -23,7 +23,7 @@
 #      带 nsys 的墙钟**绝不与容量轮比**。
 #   2) **bench 与库一个字节都不换**：`bench_clone`(82f41c66) + `libs/E`，argv 与容量轮同形，
 #      只把 `-w`（预热）与 `-r` 缩到诊断量级。
-#   3) **必须锁频，且频率取 CMCC 测试配置本身**：`freq: 1980` 写在
+#   3) **必须锁频，且频率取所用 yaml 的 `freq` 字段**：`freq: 1980` 写在
 #      `cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml` 的 `gpu:` 段里（上游注释原文
 #      "Target GPU graphics clock MHz for run (passed to --freq)"）⇒ **不是我另配的数**，
 #      是测试规范要求的口径；不锁就是 boost 档的图，读不得。
@@ -66,7 +66,7 @@ nv_tclk() { if [ "${HAVE_LOCK:-0}" = 1 ]; then nv -i "$GPU_ID" "$@"; else nv_clo
 [ -f "$YAML" ] || { log "缺 CMCC 配置 $YAML ⇒ 不跑（频率口径没有出处就不采）"; exit 2; }
 FREQ=$(awk '/^[[:space:]]*freq:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$YAML")
 [ -n "$FREQ" ] || { log "$YAML 里没有 freq 字段 ⇒ 不猜数，退出"; exit 2; }
-log "锁频口径：freq=$FREQ MHz（取自 $YAML 的 freq 字段 = CMCC 测试配置自身要求）"
+log "锁频口径：freq=$FREQ MHz（取自 $YAML 的 freq 字段；该值是参考模板继承值，非 CMCC 规定）"
 others_busy() { pgrep -af "$PATT" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -v "$ME_PATT" | grep -q .; }
 
 # DRY=1 = **只打印计划**：不待窗、不拿锁、不改时钟、不碰 GPU（否则干跑本身就会动别人的口径）
@@ -105,7 +105,7 @@ trap 'nv_tclk -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"' EXIT
 mkdir -p "$OUT"
 nv_tclk -lgc "$FREQ"; sleep 2
 C=$(q); echo "锁频后 clocks.sm=${C}MHz（期望 $FREQ）" | tee "$OUT/CLOCK_LOCK_NOTE.txt"
-echo "freq_source=$YAML 的 freq 字段 = $FREQ MHz（CMCC 测试配置自身要求；上游 --freq 未被 apply，故由本脚本代锁）" \
+echo "freq_source=$YAML 的 freq 字段 = $FREQ MHz（模板继承值，非 CMCC 规定；上游 --freq 未被 apply，故由本脚本代锁）" \
   >> "$OUT/CLOCK_LOCK_NOTE.txt"
 echo "诊断轮：**不进容量记账**（无 result.json/summary.txt ⇒ score_run 认不到）。带 nsys 的墙钟不可与容量轮比。K=$K clocks=$(q)MHz" \
   > "$OUT/DIAGNOSTIC_DO_NOT_SCORE.txt"
