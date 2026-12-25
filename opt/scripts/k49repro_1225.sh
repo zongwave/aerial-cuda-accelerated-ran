@@ -57,13 +57,18 @@ VERD=$P/runs31/k49repro_1225/VERDICT
 PW=$(cat $HOME/.sudo_pw 2>/dev/null || echo "")
 DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-12} * 3600 ))
 SETTLE=${SETTLE:-10}
+# 待命者心跳 + 启动器降噪：见 waitmark_1224.sh 头部（12-24 三链互等 / 12-25 队列入口壳互等各一次）
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/waitmark_1224.sh"
 # ⚠ 名单里**不许**出现本脚本自己的名字 k49repro_1225.sh（pgrep -af 匹配整条 cmdline ⇒ 自匹配＝互等成环）
+# ⚠ 同理也**别**指望名单里的名字只属于真在跑卡的人：下一棒的队列入口壳 cmdline 里带着 ENQ_CMD 全文
+#    （12-25 就是被 `cap_repoN_1223.sh` 这个名字咬死的）⇒ others_busy 必须走 waitmark 的降噪版。
 PATT_BUSY='c69k50cap_1225\.sh|k52probe_1225\.sh|k53probe_1225\.sh|cap_repoN_1223\.sh|k51chain_1225\.sh|f13k50_1224\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
 MOCK=${MOCK:-0}
 DRY=${DRY:-0}
 log() { echo "$(date -u +%FT%TZ) [K49] $*" | tee -a "$OUTLOG"; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
-others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
+others_busy() { others_busy_marked "$PATT_BUSY"; }   # 降噪版：跳过我的祖先前缀 / 启动器壳 / 新鲜心跳的待命者
 rgc() { printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1; echo $?; }
 md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
 

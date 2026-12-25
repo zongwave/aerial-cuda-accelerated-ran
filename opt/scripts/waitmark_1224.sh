@@ -50,8 +50,13 @@ waitmark_self() {
 #   后果：排队中的棒次一路睡到 MAXWAIT_H（本轮实测：16 分钟起不来，上限 14h，板窗白等）。
 #   已核对 .31：2026-12-24 13:36 手工清掉三枚孤儿启动器（2676681 / 3237501 / 3308638），
 #   但清一次只活一世 ⇒ 这里补成结构性排除。
-# 口径（诚实说明）：下面两条只是**避让信号**的降噪，不是锁；真互斥仍旧只有 flock /tmp/gpuN.flock。
-LAUNCHER_PATT=${LAUNCHER_PATT:-'(setsid[[:space:]]+nohup|(^|[[:space:]]/)ssh([[:space:]]|$)|(^|[[:space:]])ssh[[:space:]]+-)'}
+#   ③（12-25 补）**队列入口壳 tools/enqueue_1224.sh**：它把下一棒的命令写在 `bash -c` 的 cmdline 里
+#      （`ENQ_CMD="... bash tools/cap_repoN_1223.sh"`）⇒ **它一动不动就带着别人家的脚本名**，任何在等空窗的
+#      棒次都会把它读成"有人在跑"；而它自己又在等那一棒的 pid 退出 ⇒ 双向死等。
+#      实测：棒 9（k49repro）22:44 拿到空窗后白睡 26 分钟，直到手工 kill 掉那枚 bash -c 才起。
+#      入口壳从头到尾不碰 GPU（真互斥在 flock 上），所以按启动器排除是安全的。
+# 口径（诚实说明：下面这几条只是**避让信号**的降噪，不是锁；真互斥仍旧只有 flock /tmp/gpuN.flock。
+LAUNCHER_PATT=${LAUNCHER_PATT:-'(setsid[[:space:]]+nohup|(^|[[:space:]]/)ssh([[:space:]]|$)|(^|[[:space:]])ssh[[:space:]]+-|enqueue_1224[.]sh)'}
 
 # 我自己的祖先前缀：链是 bash -c -> setsid -> bash 套出来的，父进程命令行里必然带脚本名
 _waitmark_ancestors() {

@@ -4,6 +4,9 @@
 #   新鲜标记 / 过期标记 / 坏标记 / 场上没人。
 #
 # ⚠ 两个必须记住的坑（都真踩过）：
+# 12-25 加 ⑥b：队列入口壳（tools/enqueue_1224.sh 的 bash -c 包装）也算启动器——它的 cmdline 里
+#   带着**下一棒**的脚本名，任何等空窗的棒次都会把它读成"有人在跑"，而它又在等那一棒退出 ⇒ 双向死等。
+#
 #   ① 假待命者的名字**运行时拼接**（FAKE_TOK="fake""w1224waiter"）：
 #      写连续字面量的话，脚本里的 pkill 会顺带命中"正在生成/调用这个脚本的那条命令行"，把自己杀掉。
 #   ② 上一世残留的假进程会让"新鲜标记"只盖住其中一枚 ⇒ 判成占卡 ⇒ 自检出**假 FAIL**。
@@ -49,6 +52,15 @@ t "⑤ 无关 pid 的标记不串味" 0
 # ⑥ 标记 TTL 边界：正好 TTL 秒内算新鲜
 printf '%s edge\n' "$(( $(date +%s) - WAITMARK_TTL + 5 ))" > "$WAITMARK_DIR/pid-$FAKE.mark"
 t "⑥ TTL 之内 5 秒 ⇒ 仍算新鲜" 1
+# ⑥b 队列入口壳：cmdline 里带着**别人家**的脚本名（ENQ_CMD 全文），自己一动不动在等上游 pid
+#     ⇒ 它不碰 GPU（真互斥在 flock 上）。这条在 12-25 之前会判"有人在跑"，与上游互等到 MAXWAIT_H。
+( exec -a "bash -c ENQ_CMD=bash_tools/${FAKE_TOK}.sh_nohup_bash_tools/enqueue_1224.sh" sleep 20 ) &
+WRAP=$!
+sleep 0.4
+others_busy_marked "$FAKE_TOK"; got=$?
+[ "$got" = 1 ] && echo "PASS ⑥b 队列入口壳（cmdline 带 enqueue_1224.sh）⇒ 不算占卡" \
+  || { echo "FAIL ⑥b：busy_rc=$got ⇒ 队列入口壳又被读成有人在跑（互等成环的老坑复发）"; rc=1; }
+kill $WRAP 2>/dev/null; sleep 0.3
 # ⑦ 场上真没人 ⇒ 空窗
 pkill -f "$FAKE_TOK" 2>/dev/null; sleep 0.6
 t "⑦ 场上没人 ⇒ 判空窗" 1
@@ -62,5 +74,5 @@ others_busy_marked "$FAKE_TOK"; got=$?
 kill $SELF 2>/dev/null
 pkill -f "$FAKE_TOK" 2>/dev/null
 echo "----"
-[ "$rc" = 0 ] && echo "selftest waitmark: 8/8 PASS" || echo "selftest waitmark: 有 FAIL"
+[ "$rc" = 0 ] && echo "selftest waitmark: 9/9 PASS" || echo "selftest waitmark: 有 FAIL"
 exit $rc

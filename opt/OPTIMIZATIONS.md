@@ -2685,3 +2685,39 @@ bash opt/scripts/replay_k50_audit_1225.sh --local <档案目录> \
 8. **交付口径不变**：交付档仍是 **K=49 + 交付臂 F13**。K=50 的证据链现在是
    "六轮同臂 PASS + 本臂位级 golden + 同日跨壳确认 + 构建侧继承 + 同库" ⇒ 缺的只是**用户裁定**，
    以及（若要换臂）C69 的那一轮跨壳。
+
+### 5.5.53 队列入口壳把上游棒次锁死：棒 9 白等 26 分钟的现场与结构性修法（12-25 22:44~23:12 UTC，`.31` GPU#4）
+
+1. **症状**（这类坑只有一种症状，先记住症状再记结论）：棒 9 的 22:44:44 打印完"计划 + 预登记判据"就**没有下文**，
+   板窗明明已经交棒，GPU#4 全程 0% / 93MiB 空闲，日志停在计划行之后 26 分钟。
+   ⇒ **"空窗到手却不跑"** 一律先查待命判据，别去查 bench。
+2. **根因**：`tools/k49repro_1225.sh` 的避让判据是 `pgrep -af "$PATT_BUSY"`，名单里有 `cap_repoN_1223.sh`；
+   而 23:07 现场 `pgrep` 唯一命中的一枚进程是**棒 10 的队列入口壳**（pid 3328746，
+   `bash -c ... ENQ_CMD="... bash tools/cap_repoN_1223.sh" setsid nohup bash tools/enqueue_1224.sh`）——
+   它**一动不动地挂着**，命令行里却带着别人家的脚本名；而真正的队列本体（setsid 之后的 3328748）
+   正在等棒 9 的 pid 退出 ⇒ **双向死等**，会一路睡到 `MAXWAIT_H=10`（08:44Z），当晚两棒全废。
+   同一条 `waitmark_1224.sh` 的注释在 12-24 已经写过"孤儿启动器命令行里带着脚本名"，但当时只排除了
+   `setsid nohup` / `ssh` 两种形状，**队列入口壳是第三种形状**，12-25 才撞上。
+3. **处置**（最小那一刀）：只 `kill 3328746` 那层 `bash -c`，保留 setsid 之后的队列本体 3328748
+   ——`UPSTREAM=3315700 / ENQ_CMD / NOTLATER` 都在它的**环境**里（已 `tr '\0' '\n' < /proc/<pid>/environ` 核过），
+   父进程被杀不影响它 ⇒ **队列顺序一字未动**，棒 10 照旧排在棒 9 后面。
+   23:10:43 棒 9 起跑（`-rgc rc=0`，2130MHz→2475MHz = boost 口径）。**净损失：板窗 26 分钟。**
+4. **结构性修法**（改的是仓内脚本，不是板上那份）：
+   ① `opt/scripts/waitmark_1224.sh` 的 `LAUNCHER_PATT` 增加一条 `enqueue_1224[.]sh`
+      —— 队列入口壳从头到尾不碰 GPU（真互斥在 `flock /tmp/gpu4.flock` 上），按启动器排除是安全的；
+   ② `opt/scripts/k49repro_1225.sh` 的 `others_busy()` 从裸 `pgrep | awk me` 换成
+      `others_busy_marked`（跳过我的祖先前缀 / 启动器壳 / 心跳新鲜的待命者）；
+   ③ `opt/scripts/selftest_waitmark_1224.sh` 加反例 ⑥b：一枚 cmdline 里带着
+      `...enqueue_1224.sh` 且带着别人家脚本名的假入口壳 ⇒ 必须判"不算占卡"。
+      现跑 **9/9 PASS**；把 `LAUNCHER_PATT` 退回改前取值再跑，⑥b **必然 FAIL**
+      ⇒ 这条反例真的在测新支，不是装饰。
+5. **必须带着说的限制**：① **板上正在运行的那份 `tools/k49repro_1225.sh` 没有改**——bash 是边读边执行，
+   改在跑的脚本会把那一棒撕坏 ⇒ 板端副本等棒 9 收摊后再从仓内同步；
+   ② 这个坑属于**所有**用 `PATT_BUSY` 做避让的腿，不是 k49 一条脚本的私事（本轮扫过：只有 k49 的名单里
+   同时含 `cap_repoN_1223.sh`，其余腿换腿时同险）；③ 避让信号降噪只会让棒次**更早**开始抢锁，
+   不会放宽互斥 ⇒ 不存在"因此撞了卡"的口子（本轮 GPU#4 全程空闲，也确实没撞）。
+6. **顺手补齐的工装欠账**：棒 9 / 棒 10 之前**没挂 watcher**（收摊了没人取档判读）⇒
+   已各挂一条：`optwork/waittag_k49repro_1225.sh`（取档 → `score_run.py --need 2 --require-clock-audit`
+   复算 Q5 → `pdsch_pos_1225.py` 算 49→50 段 A 斜率，标志行 `K49_RC=` / `K49_SLOPE_RC=`）、
+   `optwork/waittag_c69xsh_1225.sh`（取档 → 仓内 `replay_k50_audit_1225.sh --xshell cloneRepo_c69_k50_r1`
+   补 C69 的 ④跨壳，标志行 `XSH_C69_RC=`）。两条都只读档案、`scp -p`、**零板窗**。
