@@ -12,6 +12,8 @@
 # 用法：
 #   bash opt/scripts/replay_k50_audit_1225.sh                 # 默认 = 老那批 K=50（zE50f13_b1..b6），逐字不变
 #   bash opt/scripts/replay_k50_audit_1225.sh --local DIR     # 档案已在本地（DIR 下有各轮目录与 gpu4.csv）
+#   ... 再加 --no-clock-audit                                  # 档案来自 **git clone/checkout**（mtime 已塌）时用：
+#                                                              #   ② 不审且必须进"未审"清单，别报成档案坏了
 #   bash opt/scripts/replay_k50_audit_1225.sh \
 #        --rounds zK50f13s_r1,zK50f13s_r2,...  --golden zG50f13_g1 [--xshell TAG|none] [--ctrl TAG|none]
 # 12-25 加参数化的理由：**默认名单写死 = 新批次来了只能手敲四道门**，而手敲正是本脚本要消灭的东西。
@@ -44,6 +46,7 @@ XSHELL=${XSHELL:-cloneRepo_f13_k50_r1}
 CTRL=${CTRL:-none}
 BUILDCHECK=${BUILDCHECK:-on}   # on=审"tip 编出来的 == 锚点上逐指令核过的那份交付库"；探针批可 off（审的是别的命题）
 NEED=""
+NOCLK=${NOCLK:-0}   # 1 = 声明"这一批不审时钟实测"（档案来自 git checkout 时 mtime 必然塌，见 ② 的 NOTE）
 while [ $# -gt 0 ]; do
   case "$1" in
     --rounds) ROUNDS_CSV=$2; shift 2 ;;
@@ -52,7 +55,8 @@ while [ $# -gt 0 ]; do
     --ctrl)   CTRL=$2; shift 2 ;;
     --build-check) BUILDCHECK=$2; shift 2 ;;
     --need)   NEED=$2; shift 2 ;;
-    *) say "未知参数：$1（可用 --rounds/--golden/--xshell/--ctrl/--need/--local）"; exit 2 ;;
+    --no-clock-audit) NOCLK=1; shift ;;
+    *) say "未知参数：$1（可用 --rounds/--golden/--xshell/--ctrl/--build-check/--need/--no-clock-audit/--local）"; exit 2 ;;
   esac
 done
 IFS=',' read -r -a ROUNDS <<< "$ROUNDS_CSV"
@@ -108,6 +112,17 @@ python3 "$S/score_run.py" --need "$NEED" --clocks-csv "$CSV" "${ROUNDS[@]}" | ta
 [ ${PIPESTATUS[0]} -eq 0 ] || { say "① 没过"; fail=1; }
 
 step "② D 到底审没审（NOCOVER 只 NOTE，所以必须单独摘一遍）"
+if [ "$NOCLK" = 1 ]; then
+  # 为什么要有这个开关（12-25 实测）：**git checkout 不带 mtime** ⇒ 第三方 clone 下来的档案目录里所有
+  # 文件 mtime = checkout 那一刻，硬门 D 的窗口兜底必然取不到 ⇒ ② 报 0/N 并 rc=1，
+  # 看起来像"档案坏了"，实际是"这一维在这份拷贝上根本审不了"。与其让他撞墙后自己猜，
+  # 不如给一条**必须显式声明**的路：审不了就明说审不了，总判里必须带着"②未审"。
+  python3 "$S/score_run.py" --need "$NEED" --clocks-csv "$CSV" "${ROUNDS[@]}" >D_full.txt 2>&1
+  [ $? -eq 0 ] || { say "   ① 的判读没过（没带 --require-clock-audit 也没过 ⇒ 不是 mtime 问题）"; fail=1; }
+  say "   NOTE 本轮**按声明不审时钟实测**（--no-clock-audit）。这一维的持久证据是档案里**出档那次**跑出的"
+  say "        D_full.txt（每轮一行「时钟实测对得上自述」），而本次运行**会把它覆盖**"
+  say "        ⇒ 要么先把原 D_full.txt 留底，要么从板上 scp -p 重取原件再跑不带本开关的那条。"
+else
 python3 "$S/score_run.py" --need "$NEED" --clocks-csv "$CSV" --require-clock-audit "${ROUNDS[@]}" >D_full.txt 2>&1
 RC_D=$?
 grep -oE "时钟实测对得上自述（[^）]*）" D_full.txt | sed 's/^/   /'
@@ -118,6 +133,7 @@ if [ $RC_D -ne 0 ] || [ "$N_AUDIT" -lt ${#ROUNDS[@]} ]; then
   fail=1
 else
   say "   ⇒ ${#ROUNDS[@]}/${#ROUNDS[@]} 轮的 boost 口径都有独立采样背书"
+fi
 fi
 
 step "③ 位级 golden（G1~G5）"
@@ -167,6 +183,7 @@ SKIPS=()
 [ "$BUILDCHECK" = off ] && SKIPS+=("⑤构建继承")
 [ "$GOLDEN" = none ]    && SKIPS+=("③位级golden+⑥同库")
 [ -n "$LOCAL" ]         && SKIPS+=("⑦mtime对账(--local 无法与板上比对)")
+[ "$NOCLK" = 1 ]        && SKIPS+=("②时钟实测(--no-clock-audit 声明不审 ⇒ 多半是档案来自 git checkout)")
 if [ $fail -ne 0 ]; then
   say "总判：✗ 有步骤没过 —— 见上面带 ✗/没过 字样的那一步"
 elif [ ${#SKIPS[@]} -gt 0 ]; then
