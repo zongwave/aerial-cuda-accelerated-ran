@@ -1,0 +1,26 @@
+census: libcuphy_ldpc.so             kernels=361
+census: libcuphy_ldpc.so             kernels=361
+census: libcuphy_ldpc.so             kernels=361
+census: libcuphy_ldpc.so             kernels=361
+kernel                                                   libcuphy_l libcuphy_l libcuphy_l libcuphy_l
+_Z24fused_post_rm_scramblingILb0EEvP19dlRateMatchingDesc      47624      45728      47624      45728
+_Z24fused_post_rm_scramblingILb1EEvP19dlRateMatchingDesc      47688      46464      47688      46464
+_Z26fused_dl_rm_and_modulationILb0EEvP19dlRateMatchingDe      49000      47072      49008      47072
+_Z26fused_dl_rm_and_modulationILb1EEvP19dlRateMatchingDe      49080      47792      49624      47792
+crcDownlinkPdschCodeBlocksKernelE14crcEncodeDescr              1472       1472       1568       1568
+kernels_total=361 differing=5
+
+# 列序（sassmulti.py --norm，跨构建目录对拍；--norm 只归一匿名名里的路径哈希）：
+#   col1 = build-tipctrl        （tip 对照构建树）
+#   col2 = build-c6onf13        候选 6 单臂      ldpc md5 357f7bda
+#   col3 = build-c9crc          候选 9 单臂      ldpc md5 70f46d1e
+#   col4 = build-c69            叠加臂 C69       ldpc md5 7206838a（已上板 libs_arm/C69onf13）
+#
+# 读法：**每颗变过的核，col4 必须等于 col2 或 col3 之一**，否则"叠加"就丢了一枚优化。
+#   fused_post_rm_scrambling<0/1>     45728/46464 ← col4 == col2  ⇒ 候选 6 在
+#   fused_dl_rm_and_modulation<0/1>   47072/47792 ← col4 == col2  ⇒ 候选 6 在
+#   crcDownlinkPdschCodeBlocksKernel     1568     ← col4 == col3  ⇒ 候选 9 在
+#   kernels_total=361 differing=5 ⇒ 除这 5 颗别无附带改动（候选 9 那枚 +6.5% 静态是已知形态：少分支多寄存器）
+#
+# ⚠ 这只是**静态指令数**，不是性能门、更不是位级门：
+#     静态数不是门（老规矩）；位级仍以板上 golden 为准（叠加臂必须自己跑，不许拿两枚单臂拼接）。
