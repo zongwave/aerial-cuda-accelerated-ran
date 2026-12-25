@@ -1233,3 +1233,52 @@ zE50lk_r8  FAIL …  ⇒ 时钟自述与实测不符 ⇒ 这一枚不属于它�
 即"从 fork 的 `opt/cmcc-l20` clone→编译→复现"这条在 K=49 和 K=50 两档都有容量级档案可查。
 **注意**：仓库壳那组只有 **2 枚**，`--need 6` 在该组不成立——跨壳组的意义是"两组结果一致"，
 不是把两组并成一组凑 6；比的是两组的 `so/bench/K/cfg` 是否一致（此处一致）。
+
+## 跑分工装的正本在哪：板 `.31:~/wzong/workspace/airan/tools/` ↔ 仓 `opt/scripts|opt/tools/`（12-25 逐件 md5 对账）
+
+**为什么单独写这一节**：判分器（`score_run.py`）和跑分壳（`run31.sh`）早就在仓里了，但**起轮、锁频、
+出货件自检、诊断轮**那一层一直只有两处副本 —— 板端 `tools/` 和 gitlab 的 `airan/patches_mig31/` 归档。
+于是"从 `opt/cmcc-l20` clone 下来就能复现"这句话在工装层是断的：拿到 repo 的人看得见门，看不见门前面的东西。
+`6c2aad1` 把 15 件补齐后，需要一份**逐件对过 md5** 的映射，否则下一个接手的人不知道哪一份算数。
+
+**对账命令**（第三方可原样复算，只读，不占 GPU）：
+
+```bash
+ssh -o BatchMode=yes ft@10.9.11.31 'cd ~/wzong/workspace/airan/tools && md5sum *' | sort > /tmp/board.md5
+cd <repo> && for f in $(git ls-files opt/scripts opt/tools); do printf "%s  %s\n" "$(md5sum "$f"|cut -d" " -f1)" "$(basename $f)"; done | sort > /tmp/repo.md5
+join -j 1 <(sort -k2 /tmp/repo.md5) <(sort -k2 /tmp/board.md5) | awk '$2!=$3{print "DIFF", $1}'   # 空 = 两边完全一致
+```
+
+**12-25 08:3x UTC 实测**：板上 159 件 / 仓内 125 件 ⇒ 逐字节同 **73**、两边都有但版本不同 **8**、
+仅仓内有 **44**（离线等价证明、SASS 统计、各候选的 micro 件、各类 `selftest_*`）、仅板上有 **78**。
+
+**口径三条**：
+
+1. **判分与出货链以仓内为准**，板上副本必须与仓内 md5 一致：`score_run.py`、`run31.sh`、
+   `check_golden_run.py`、`lockrun_1223.sh`、`lkqueue2_1223.sh`、`capgate_1223.sh`、`report31.py`、
+   `check_ship31.sh` + `ship_manifest_k50E.txt`。每次换代都要 scp 下去再核 md5（`23eb6347`→`35c1b051` 那次就是这么做的），
+   并且要预登记"新壳的轮自成一档"，不许与旧壳轮凑 `--need 6`。
+2. **那 8 件"两边都有但不一致"= 仓内更新、板上是旧的**（`crcseg_hostcheck.py`、`ncu_gate_1224.py`、
+   `prof39lk_1223.sh`、`prof50lk_1224.sh`、`sassmulti.py`、`selftest_pdsch_gain_1224.sh`、
+   `selftest_score_run.py`、`ncu_both_1223.sh`）。
+   （行数 仓内/板上：`crcseg_hostcheck.py` 322/251、`ncu_gate_1224.py` 629/543、`sassmulti.py` 71/33、
+   `selftest_score_run.py` 405/316、`selftest_pdsch_gain_1224.sh` 82/52 是仓内为超集；
+   `prof39lk_1223.sh` 122/122、`prof50lk_1224.sh` 132/132、`ncu_both_1223.sh` 111/111 等长但是不同内容。）
+   其中两件的差异**不是无害措辞**：`prof39lk_1223.sh` / `prof50lk_1224.sh` 会往诊断档案的
+   `CLOCK_LOCK_NOTE.txt` 里写 `freq_source=…（CMCC 测试配置自身要求）`，而 1980 只是上游参考模板的继承值
+   （`10f6d03` 已把这套错误溯源从文档里删干净）⇒ 板上不同步，新出的诊断档案就会继续生产这句错话。
+   **本轮已把这两件连同 `ncu_both_1223.sh`（仓内多 `SKIP` 透传）scp 到 .31 并核 md5 一致**（当时场上只有
+   `k51chain`/`run31.sh` 在跑，这三件没有被任何进程持有，不碰在跑轮次）。
+3. **板上多出来的 78 件故意不入库**，分两类，各有理由：
+   - **16 件换代快照**（`run31.sh.bak_md5_23eb6347_1225`、`run31.sh.pre_prov_1223`、`score_run.py.pre_cfgeff_1223`、
+     `lkqueue2_1223.sh.pre_libdir_1223`、`prof39lk_1223.sh.pre_w_1223` 等）：它们是"壳换代/门换代"的**证据链**本身，
+     档案里那句 `harness_md5=…` 要靠它们解释当时改了什么。留在板上，别删；但它们是快照不是可执行正本，不入库。
+   - **62 件一次性起轮与取证脚本**（`kick{,2..5}_1224.sh`、`capq1222{,e,f,g}.sh`、`e6_start_1223.sh`、
+     `k43probe_1223.sh`、`mk_prio*.py`、`pdsch_tail*_1223.py`、`probe1222.sh` 等）：绑死当天的 pid / tag / 目录，
+     重放价值低于噪声。要重跑请读同族的仓内脚本（`lkqueue2`+`lockrun`+`capgate` 这一组能覆盖绝大部分），
+     别照抄快照。其中 `capq*` / `measure_nolock.py` / `prio_report.py` 等已在 gitlab `airan/patches_mig31/` 有档案副本，
+     见该仓 `airan/patches_INDEX.md`。
+
+**一个会误导人的退出码**：`opt/tools/crcasm_equiv_1224.py` 在本分支上跑**必 rc=6**，这不是失败——
+tip 没做 OPT1224-C9 的改动，被测体就是参考实现本身，穷举必然"全等"，那种 PASS 不构成对候选的证明 ⇒ 工具当场拦下。
+候选体在 `opt/cmcc-l20-c9crcasm`（叠加臂 `opt/cmcc-l20-c69`），要重跑这项位级证明先 checkout 那一支。
