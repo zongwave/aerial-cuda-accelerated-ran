@@ -108,6 +108,23 @@ def gather(ch, path):
     return {"per_pos": per_pos, "rounds": per_round}
 
 
+# ---- --dist：每位置的分布形状（分 平移型 与 拖尾型）----
+# 老输出只有 均值+max，于是「这根槽比平均贵 5%」有两种完全不同的解释，屏幕上分不出来：
+#   * 平移型（shift 大而 spread 不突出）= 整条分布搬走了 => 结构性多干活，只能减指令/减数据量；
+#   * 拖尾型（p50 差不多但 max-p50 明显大）= 均值没动、坏样本把 max 顶上去 => 争用/交接，刀法在调度与并发。
+# 这里不设判据不判生死（门槛归 score_run.py），只把形状摆出来。
+def dist_rows(vals, budget, floor, base=None):
+    v = sorted(vals)
+    med = st.median(v) if base is None else base   # base = 本臂**全体**样本的 p50（跨位置比才叫平移）
+    def q(pct):
+        k = (len(v) - 1) * pct
+        lo = int(k)
+        hi = min(lo + 1, len(v) - 1)
+        return v[lo] + (v[hi] - v[lo]) * (k - lo)
+    return {"n": len(v), "p50": q(0.5), "p90": q(0.9), "max": v[-1], "std": st.pstdev(v),
+            "spread": v[-1] - q(0.5), "over": sum(1 for x in v if x > budget - floor),
+            "shift": q(0.5) - med}
+
 def family_k(label):
     """标签里抠出 (臂家族, K)：`F13K51` -> ("F13", 51)。没有数字就当家族名、K=None。"""
     m = re.search(r"[Kk](\d{2,3})", label)
@@ -223,6 +240,40 @@ def selftest():
     out3 = buf3.getvalue()
     ck("单桶链（上行）自己声明「这一列不是逐槽分解」",
        "不是逐槽分解" in out3 and "UL_POS" in out3, out3.strip().splitlines()[-1:])
+    # ---- --dist：形状判读必须能分"整条平移"与"单帧尖峰"（可证伪：判据写死在合成样本上）----
+    tail = {"PDSCH": [200.0] * 28, "PUSCH1": [1.0] * 4, "PUSCH2": [1.0] * 4, "PRACH": [1.0] * 4}
+    for k in range(28):
+        if k % 7 == 2:
+            tail["PDSCH"][k] = 240.0          # 槽2 整体 +40（平移型：p50 动，散布不动）
+    tail["PDSCH"][3] = 300.0                  # 只有帧0 的槽6 冒出尖峰（拖尾型：p50 不动，max 被顶）
+    mk("DISTK50_r1", tail)
+    flat = {"PDSCH": [200.0] * 28, "PUSCH1": [1.0] * 4, "PUSCH2": [1.0] * 4, "PRACH": [1.0] * 4}
+    for k in range(28):
+        if k % 7 == 2:
+            flat["PDSCH"][k] = 240.0          # 纯平移、零散布 => 不许硬凑出一个"拖尾候选"
+    mk("FLATK50_r1", flat)
+
+    def run_dist(arm_dir):
+        bufx, ebufx = io.StringIO(), io.StringIO()
+        save = sys.argv
+        try:
+            sys.argv = ["pdsch_pos", "--ch", "PDSCH", "--dist",
+                        "--arm", "T=" + arm_dir]
+            with contextlib.redirect_stdout(bufx), contextlib.redirect_stderr(ebufx):
+                main()
+        finally:
+            sys.argv = save
+        return bufx.getvalue()
+
+    out4 = run_dist(os.path.join(base, "DISTK50_r1"))
+    ck("--dist 分得开平移与拖尾：整条搬走的槽2 被点名为偏离最大，单帧尖峰的槽6 判成拖尾候选",
+       "两端偏离最大 = 槽2" in out4 and "spread 最大 = 槽6" in out4 and "拖尾候选" in out4,
+       [l for l in out4.splitlines() if "判读" in l][-1:])
+    out5 = run_dist(os.path.join(base, "FLATK50_r1"))
+    ck("--dist 不硬凑：各位置散布全 0 时明说「没有拖尾型位置」",
+       "没有拖尾型位置" in out5 and "拖尾候选" not in out5,
+       [l for l in out5.splitlines() if "判读" in l][-1:])
+
     print("  -> 合成档案留在 %s" % base)
     print("自检 %d/%d%s" % (ok, ok + bad, "  ← 有 FAIL，别把数当结论" if bad else ""))
     return 1 if bad else 0
@@ -241,6 +292,8 @@ def main():
     ap.add_argument("--extrap", action="append", default=[], metavar="LABEL",
                     help="用 --slope 那一族的斜率，把水位取自 LABEL 这一臂，算它还能加几个小区"
                          "（**跨臂借斜率**，误差未定标，只当探针靶心）")
+    ap.add_argument("--dist", action="store_true",
+                    help="每位置再印分布形状（p50/p90/max/std/max-p50/超门槛样本数），用来分**平移型**（结构性多干活）与**拖尾型**（争用/交接顶坏 max）")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -311,6 +364,30 @@ def main():
                     seq.append("%s:槽%d=%.1f" % (r["tag"][-8:], p, r["pos"][p]))
                 print("%-10s %s" % (label[:10], "  ".join(seq)))
 
+        if args.dist:
+            print("-- 分布形状（--dist）：shift = 该位置 p50 - 本臂全体 p50；spread = max - p50；超门槛 = 样本 > %.1fus 的个数；shift 那一行里**最正**的槽才是结构最贵，最负的是最便宜 --" % (bud - args.floor))
+            for label, d in arms.items():
+                allv = [x for l in d["per_pos"].values() for x in l]
+                base = dist_rows(allv, bud, args.floor)["p50"]
+                rows = {p: dist_rows(d["per_pos"][p], bud, args.floor, base) for p in pos_list}
+                print("%-12s" % label[:12] + "".join("%11s" % ("槽%d" % p) for p in pos_list))
+                for key, fmt in (("n", "%11d"), ("p50", "%11.1f"), ("p90", "%11.1f"),
+                                 ("max", "%11.1f"), ("std", "%11.1f"), ("spread", "%11.1f"),
+                                 ("shift", "%+11.1f"), ("over", "%11d")):
+                    print(("%-12s" % key) + "".join(fmt % rows[p][key] for p in pos_list))
+                spreads = {p: rows[p]["spread"] for p in pos_list}
+                pmax = max(spreads, key=lambda k: spreads[k])
+                pshift = max(pos_list, key=lambda k: abs(rows[k]["shift"]))
+                others = sorted(spreads[p] for p in pos_list if p != pmax)
+                omed = st.median(others) if others else 0.0
+                if len(pos_list) < 3:
+                    print("   判读：%s 只有 %d 个位置桶（上行链固定记 slot%d）=> spread/over 仍可读（max 是不是被坏样本顶上去的），但**不判位置形状**" % (label, len(pos_list), UL_POS))
+                elif spreads[pmax] <= 0:
+                    print("   判读：%s 两端偏离最大 = 槽%d（shift %+.1f）；各位置 spread 全 0 => **没有拖尾型位置**（max 就是 p50 那条线上来的）" % (label, pshift, rows[pshift]["shift"]))
+                else:
+                    ratio = spreads[pmax] / omed if omed > 0 else 9999.0
+                    kind = ("**拖尾候选**" if ratio >= 2.0 else ("边界" if ratio >= 1.5 else "不算拖尾（散布同量级）"))
+                    print("   判读：%s 两端偏离最大 = 槽%d（shift %+.1f）；spread 最大 = 槽%d（%.1fus，其余位置中位 %.1f ⇒ %.2f 倍）=> %s" % (label, pshift, rows[pshift]["shift"], pmax, spreads[pmax], omed, ratio, kind))
     # ---- Q2：同族两 K 点的每通道斜率 + 撞线外推 ----
     if args.slope:
         fam = args.slope
