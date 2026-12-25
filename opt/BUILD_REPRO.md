@@ -796,6 +796,54 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
 与自研壳 `zE_r*` 各轮的"最差余量"中位数比，`|差| ≤ 3µs` 且过 15µs 线才算**跨壳一致**；
 差得多说明上面某枚开关其实不是空转（那就要回去查源码，而不是改判据）。
 
+## 自研跑分壳本体入库：档案里的 `harness_md5=23eb6347…` 就是仓库 `opt/scripts/run31.sh`（12-25）
+
+K=50 的容量轮（F13 交付六轮、候选 6 六轮、以及此前 E 臂各轮）**全部**出自板上
+`~/wzong/workspace/airan/tools/run31.sh`，而这枚文件以前**从没进过 git**。后果不是"数字不可信"，
+而是**复现路径缺一半**：第三方照本文重建只能走仓库自带壳 `opt/scripts/run_cmcc_bench.sh`，
+对档案里 `harness=md5:23eb6347@harness_md5@run31.sh` 的那批轮，他既读不到壳的源码，也无法机械判断
+"这枚壳替我做了什么、没做什么"（它注入过什么 env、守卫怎么认进程、产物按什么规则收）。
+现在原样补齐，**零行为改动**：
+
+| 项 | 值 |
+|---|---|
+| 仓库路径 | `opt/scripts/run31.sh`（113 行） |
+| 文件 md5 | `23eb63477b1ab9e03ffbf28b1c0d297e` |
+| git blob | `89caa773b366a2060aa1c7ff7bdff9970ab6156b` |
+| 用它跑出的档案 | `runs31/zE50f13_b1..6`（F13 交付六轮）、`runs31/zE50c6_b1..6`（候选 6）、`zG50*`（golden）等，**共 45 轮** |
+
+离线一行核验（0 秒，不需要板子）：
+
+```bash
+md5sum opt/scripts/run31.sh            # 23eb63477b1ab9e03ffbf28b1c0d297e
+git hash-object opt/scripts/run31.sh   # 89caa773b366a2060aa1c7ff7bdff9970ab6156b
+```
+
+用法与外部前提（细节都在脚本头部注释里）：
+
+```bash
+# 用法: run31.sh <golden|cap> <yaml 绝对路径> <K> <tag> [libdir(缺 $P/libs/B)]
+#   env: BENCHDIR=干净 harness 目录（缺省带 [PDBG] 打印那棵）/ GPU_ID=4 / NUMA_ID=4
+bash opt/scripts/run31.sh cap "$P/cmcc/cmcc_k50.yaml" 50 mytag "$P/libs/F13"
+```
+
+* **改壳必换 md5 —— 这是硬门 C-3 的机制，不是脚本坏了**：壳每轮把**自己的** md5 写进
+  `$OUT/harness_provenance.txt` 的 `harness_md5=`，`score_run.py` 的 `harness_identity()` 拿它做指纹分组
+  ⇒ 你改一个字，之后的轮**自动与旧轮分成两组**，永远凑不进同一枚 `--need 6`。
+  已归档的两版：`10c6e315`（不写 provenance 的旧版 ⇒ 那 7 轮永远 NA，见上节）→ 现版 `23eb6347`（45 轮）。
+* 壳里有三处**机器差异适配**，都不是改 CMCC 测试配置：`--gpu 7→4`、`--numa 5→4`（GPU#4 的本地 NUMA 节点）、
+  `--no_gpu_config`（无 sudo 的板子上上游严格路径会在 bench 起跑前 abort；走 fork `57b68dd` 的 committed 路径）。
+* 壳承担的三件验收活，仓库自带壳用另一套等价做法：① 起跑即写 `cfg_provenance.txt`（本轮实读 yaml 的
+  逐字节 md5 + 原样拷一份进轮目录）与 `harness_provenance.txt`（壳 md5 + harness 树 `git_head`/跟踪脏文件 +
+  `measure.py`/`measure/cli.py` 的 md5）；② `CUDA_VISIBLE_DEVICES` 双保险 + 每 5s 采
+  `nvidia-smi --query-compute-apps` 的 GPU 守卫（认 `cubb_gpu_test_bench -i <PERM>/vectors`，
+  没有进程在目标卡上、或有进程在**别的**卡上，都写 `GPU_GUARD_FAIL`）；③ 按 **mtime** 认本轮 json
+  （`sweep` 不在词首那个坑）并把 bench 原始 stdout `buffer-<K>.txt` 一起收进轮目录。
+* ⚠ 这枚壳**不写**生效亲和性档案 ⇒ 它的六轮在评分器里是 `aff=未记`（记 NOTE 不判 FAIL，但这是取证缺口）。
+  补法写在 `score_run.py:affinity_identity()` 的注释里：趁 bench 活着把
+  `sh -c … numactl --cpunodebind=N --membind=N` 前缀抄进 `$OUT/effective_affinity.txt`。
+  **这会改壳 ⇒ 换 md5 ⇒ 自成一组** ⇒ 只在当前这批六轮收口之后再部署，别把正在归档的分组劈开。
+
 ## 还没结的账（写在这里，别当成已完成）
 
 * ~~`[PDBG]` 关掉之后死锁~~ —— **已否证，是我误判**（12-22 更正，别照着错误的东西去改代码）：
