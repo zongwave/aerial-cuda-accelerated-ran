@@ -1385,6 +1385,40 @@ bash opt/scripts/replay_k50_audit_1225.sh --rounds zK50c69_r1,...  --golden zG50
 ⇒ rc=0，⑥同库 `89e1ff7c+7206838a`、⑦一致，总判如实写"△ 未审 ④跨壳 ⑤构建继承"；
 **B** 默认老批次 ⇒ 六维全审全过（6/6、时钟 6/6、golden、跨壳留一法带 [+25.8,+27.9]、构建继承、⑥`81814e3a+fb83ddf9`、⑦一致）。
 
+### 5.5.36 ⑤ 构建侧继承：12-25 从"按继承成立"升级成"在 tip 上真编一次"（0 板窗）
+
+`repro_anchor_check_1225.sh` 审的是**代码面**（影响构建树的路径自锚点 `4333d24` 起一个字没动）。
+它有三样东西看不见：**编译器版本变了 / 第三方依赖变了 / 有人改了 cmake 配方但那份 PATHS 清单没写全**。
+这三种 `git diff` 一个都抓不到，却都会改变产物。所以 12-25 在 `.30` 上真编了一遍：
+
+```bash
+bash opt/scripts/repro_build_sass_1225.sh                    # clone → 编译 → 与板上 libs/F13 逐指令比 SASS
+# 叠臂同理：--branch opt/cmcc-l20-c69 --ref-dir <libs_arm/C69onf13 的本地副本>
+```
+
+| 项 | 结果 |
+|---|---|
+| 源码 | `opt/cmcc-l20` tip `3961ad2`，`--depth 1` pristine clone（不是工作树 ⇒ 未提交改动混不进来） |
+| 编译 | `CUDA=/usr/local/cuda-12.8 JOBS=48 build_repro.sh lib` ⇒ `BUILD_RC=0` |
+| `libcuphy.so` | 共有核 **1082**、**逐指令不同 = 0** ⇒ `rc=0`（核数与锚点 §5.5.25 的 1082 对得上） |
+| `libcuphy_ldpc.so` | **逐指令不同 = 0** ⇒ `rc=0` |
+| md5 | 新编 `bd8216f9`/`3441a4f4` vs 板上 `81814e3a`/`fb83ddf9` ⇒ **不同，且这里就该不同** |
+
+**md5 不参与判定**：`.so` 里嵌构建目录绝对路径（RPATH + 上百条 `/home/...` 串），换目录必变（§「md5 在这里是假证据」）。
+md5 只打印供人对账，等式只看 device 代码。
+⇒ ⑤ 对 `3961ad2` 是**实测成立**；继承推定往后只用于"改的都是不进构建树的路径"（`opt/*.md`、`opt/scripts/*`）。
+
+**两个环境事实（下次别再当新发现）**：
+1. **GitHub 直连实测 21~28 KB/s**（`git` 协议与 `codeload` tarball 一样，125MB 源码 ⇒ 等不起），
+   所以脚本缺省 `SRC=file://$REPO`。这不削弱结论：**"GitHub 上那枚 commit 与我编译的树相同"由 commit SHA 保证**
+   （`git ls-remote fork opt/cmcc-l20` == 本地 HEAD == `3961ad2`，commit 里含树哈希），慢只是传输问题不是内容问题。
+   真要走 GitHub 通道：`SRC=git@github.com:zongwave/aerial-cuda-accelerated-ran.git`。
+2. **被打断的 `git clone` 失败退出时会递归删除目标目录**（12-25 真踩：一枚被 SIGTERM 打断的孤儿 clone
+   把我后来用同名路径重建的 pristine clone 连 `build-check` 一起删了，编译跑到一半才发现）。
+   ⇒ 脚本形状定死：**目录名带时间戳、只由本次创建、绝不复用、绝不 rmtree**；
+   `selftest_repro_build_sass_1225.sh`（4/4）里专门有一例咬"拒绝复用且不许删"。
+
+
 | 判什么 | 结果 | 关键读数 |
 |---|---|---|
 | F13@K=50 容量六轮 `zE50f13_b1..b6` | **PASS 6/6**（同一指纹分组 6/6） | 最差余量 +25.8/+26.8/+27.9/+26.8/+27.9/+27.9µs；瓶颈恒 PDSCH **347.1~349.2 / 375**；样本 28/4/4/4 全对；守卫 `on_target=31~37 other=[]` |
