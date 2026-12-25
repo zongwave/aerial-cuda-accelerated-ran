@@ -27,13 +27,14 @@
 #   UPSTREAM="<前序 pid>" MAXWAIT_H=8 \
 #   ENQ_CMD="bash tools/k51chain_1225.sh" \
 #   setsid nohup bash tools/enqueue_1224.sh >>runs31/enqueue_1224.log 2>&1 </dev/null &
-#   分阶段重跑：STAGES="k51_f13" / "g50_c9" / "k51_c9" / 追加 c50_c9（候选 9 的 K=50 六轮，默认不跑）
+#   分阶段重跑：STAGES="k51_f13" / "g50_c9 k51_c9" / "g50_c69 k51_c69" / 追加 c50_c9（候选 9 的 K=50 六轮，默认不跑）
 # =============================================================================
 set -uo pipefail
 P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
 GPU_ID=${GPU_ID:-4}
 LIBF13=${LIBF13:-$P/libs/F13}
 LIBC9=${LIBC9:-$P/libs/C9onf13}
+LIBC69=${LIBC69:-$P/libs_arm/C69onf13}   # 候选 6+9 叠加臂（.30 构建树 build-c69，两枚核串行 ⇒ 收益预期可加）
 YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}
 LOCKF=/tmp/gpu${GPU_ID}.flock
 OUTLOG=$P/runs31/k51chain_1225.log
@@ -43,6 +44,8 @@ ROUNDS=${ROUNDS:-2}
 STAGES=${STAGES:-"k51_f13 g50_c9 k51_c9"}
 BENCHDIR=${BENCHDIR:-$P/bench_clone}
 DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-6} * 3600 ))
+# 测试缝（只在沙盒用）：空窗三连验/解锁后的稳定等待。真机一律不设 ⇒ 10s/3s 原口径。
+SETTLE=${SETTLE:-10}
 # ⚠ 名单里**不许**出现本脚本自己的名字 k51chain_1225.sh（pgrep -af 匹配整条 cmdline，自匹配＝互等成环）
 PATT_BUSY='f13k50_1224\.sh|f13chain_1224\.sh|c9ncu_1224\.sh|c12ncu_1224\.sh|capqE_more_1223\.sh|cap_k51_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
 log() { echo "$(date -u +%FT%TZ) [K51] $*" | tee -a "$OUTLOG"; }
@@ -57,7 +60,7 @@ wait_window() {
     [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
     others_busy && { sleep 30; continue; }
     local ok=1 _
-    for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
+    for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep "$SETTLE"; done
     [ "$ok" = 1 ] && return 0
     log "锁还在别人手里（或余温未散）⇒ 再等 30s"; sleep 30
   done
@@ -68,7 +71,7 @@ unlock() {
   wait_window || return 3
   local now=$(q)
   printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
-  sleep 3
+  sleep "$SETTLE"
   log "已请求还原默认调频（-rgc）；clocks.sm=${now}MHz → $(q)MHz（boost 口径）"
   return 0
 }
@@ -137,20 +140,39 @@ if [[ " $STAGES " == *" k51_f13 "* ]]; then
   arm_leg "F13" "$LIBF13" "zK51f13" || true
 fi
 
-if [[ " $STAGES " == *" g50_c9 "* ]]; then
-  unlock || log "g50_c9：等不到空窗"
-  round golden 50 "zG50c9_g1" "$LIBC9" | cat >/dev/null
-  python3 "$P/tools/check_golden_run.py" "$P/runs31/zG50c9_g1" 2>&1 | tail -12 | tee -a "$OUTLOG"
+# drop_stage <stage> —— 位级判死后把对应的容量腿从名单里摘掉
+#   坑：老写法 ${STAGES// k51_c9 / } 要求两侧都有空格 ⇒ 名单**以它收尾**时替换落空，
+#   于是"位级判死但容量轮照跑"，直接把 P4（位级先于性能）打穿。这里按 token 边界删。
+drop_stage() { STAGES=$(printf ' %s ' $STAGES | sed "s/ $1 / /g"); log "STAGES 摘掉 $1 ⇒ 现为[$STAGES]"; }
+
+golden_gate() { # golden_gate <臂名> <libdir> <tag>  ⇒ rc=0 位级过 / 非 0 判死
+  local name=$1 lib=$2 tag=$3
+  [ -f "$lib/libcuphy.so" ] || { log "$name：缺 $lib ⇒ 跳过位级"; return 2; }
+  unlock || log "$name：位级轮等不到空窗"
+  round golden 50 "$tag" "$lib" | cat >/dev/null
+  python3 "$P/tools/check_golden_run.py" "$P/runs31/$tag" 2>&1 | tail -12 | tee -a "$OUTLOG"
   if [ "${PIPESTATUS[0]}" != 0 ]; then
-    log "**g50_c9 位级不过 ⇒ 候选 9 判死，K=51 的 c9 腿不跑**（P4：位级先于性能）"
-    STAGES=${STAGES// k51_c9 / }
-  else
-    log "g50_c9 位级 PASS ⇒ 候选 9 可用于 K=51 容量轮"
+    log "**$name 位级不过 ⇒ 判死，它的 K=$K 腿不跑**（P4：位级先于性能；叠加臂不许拿两枚单臂的位级结论拼接）"
+    return 1
   fi
+  log "$name：K=50 位级 PASS ⇒ 可用于 K=$K 容量轮"
+  return 0
+}
+
+if [[ " $STAGES " == *" g50_c9 "* ]]; then
+  golden_gate "候选9(C9onf13)" "$LIBC9" "zG50c9_g1" || drop_stage k51_c9
 fi
 
 if [[ " $STAGES " == *" k51_c9 "* ]]; then
   arm_leg "C9onf13" "$LIBC9" "zK51c9" || true
+fi
+
+if [[ " $STAGES " == *" g50_c69 "* ]]; then
+  golden_gate "叠加臂(C69onf13)" "$LIBC69" "zG50c69_g1" || drop_stage k51_c69
+fi
+
+if [[ " $STAGES " == *" k51_c69 "* ]]; then
+  arm_leg "C69onf13" "$LIBC69" "zK51c69" || true
 fi
 
 if [[ " $STAGES " == *" c50_c9 "* ]]; then   # 候选 9 的 K=50 六轮：默认不跑，出数后按需追加
