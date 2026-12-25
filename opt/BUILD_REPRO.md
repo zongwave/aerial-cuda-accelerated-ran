@@ -860,10 +860,19 @@ bash opt/scripts/run31.sh cap "$P/cmcc/cmcc_k50.yaml" 50 mytag "$P/libs/F13"
   `nvidia-smi --query-compute-apps` 的 GPU 守卫（认 `cubb_gpu_test_bench -i <PERM>/vectors`，
   没有进程在目标卡上、或有进程在**别的**卡上，都写 `GPU_GUARD_FAIL`）；③ 按 **mtime** 认本轮 json
   （`sweep` 不在词首那个坑）并把 bench 原始 stdout `buffer-<K>.txt` 一起收进轮目录。
-* ⚠ 这枚壳**不写**生效亲和性档案 ⇒ 它的六轮在评分器里是 `aff=未记`（记 NOTE 不判 FAIL，但这是取证缺口）。
-  补法写在 `score_run.py:affinity_identity()` 的注释里：趁 bench 活着把
-  `sh -c … numactl --cpunodebind=N --membind=N` 前缀抄进 `$OUT/effective_affinity.txt`。
-  **这会改壳 ⇒ 换 md5 ⇒ 自成一组** ⇒ 只在当前这批六轮收口之后再部署，别把正在归档的分组劈开。
+* ⚠ **已归档的那 45 轮不写生效亲和性档案 ⇒ `aff=未记`**（评分器记 NOTE 不判 FAIL，但这是取证缺口，
+  别把它读成"绑核已验证"）。缺口的原因很朴素：**没有任何一方写过那份档案**——`affinity_identity()`
+  只认轮目录里的 `effective_affinity.txt`，而 yaml 里的 `numa:` 不算证据（CLI 一给就覆盖 yaml）。
+  补法已入库（分支 `run31-aff-1225`，未合交付支）：`opt/scripts/aff_capture_1225.sh` 从 bench 的
+  **父进程** cmdline 里抄 measure 现拼的 `numactl --cpunodebind=N --membind=N`（numactl 会 exec 掉自己，
+  前缀只在父层），另带 `/proc` 内核侧读数；壳侧只加了 21 行钩子（`AFF-HOOK` 成对标记，自检按标记抠原字节跑）。
+  * 版本对应：交付支这份 `23eb6347…` = **无 aff 取证**（45 轮的口径，别去改它）；
+    分支那份 `35c1b051…` = **带 aff 取证**。改壳必换 md5 ⇒ 上线后**自成一组**，与旧轮天然分开。
+  * 上线顺序有讲究：**必须等正在归档的六轮收口**再把分支那份放到板上
+    `~/wzong/workspace/airan/tools/run31.sh`（同时 scp `tools/aff_capture_1225.sh`），
+    否则会把正在凑 `--need 6` 的那一组劈成两半。
+  * 工装不在 = **静默退回旧行为**（不建档案、不改判定）：取证是附加物，不是新的硬门，
+    这条由 `selftest_run31_aff_1225.sh` 的 c 例钉着（连同 a/b/d 共 9 例，0 板窗）。
 
 ## 还没结的账（写在这里，别当成已完成）
 
