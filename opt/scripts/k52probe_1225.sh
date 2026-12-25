@@ -31,6 +31,11 @@
 #   R6 复算在本地做：`scp -p` 取档 + `replay_k50_audit_1225.sh --rounds zK52c69_p1,zK52c69_p2 --golden none`
 #      （`--golden none` ⇒ 总判必然写"未审 ⑥位级同库"，**不许**把它念成"位级也过了"）。
 #
+#   R7 **前置门（P5 门）**：本脚本自己重算棒5 的数字，不读别人写的结论 ——
+#      `zK50c69_r1..r6` 六轮齐 + `score_run.py --need 6` rc=0 + 池化 `PDSCH` max ≤332 + 全局最差余量 ≥+35µs
+#      + `check_golden_run.py zG50c69_g1` rc=0。任一不满足 ⇒ **exit 2 不起**（棒5 的 P5 判"不追加"就不烧这 76 分钟）。
+#      ⇒ 因此可以现在就把它排在队尾（夜里不用等人醒来）；确要跳过门用 SKIP_P5_GATE=1 并写 GATE_REASON。
+#
 # 用法（.31；板窗一条 FIFO，加棒走 enqueue_1224.sh 接力，不插队）：
 #   UPSTREAM="<棒5 pid>" MAXWAIT_H=20 ENQ_CMD="bash tools/k52probe_1225.sh" \
 #     setsid nohup bash tools/enqueue_1224.sh >>runs31/enqueue_1224.log 2>&1 </dev/null &
@@ -80,8 +85,6 @@ log "计划：臂 $(basename "$LIB")=$CUR_A+$CUR_B  K=$K  轮=$ROUNDS  tag=${PFX
 log "      yaml=$(basename "$YAML")($(md5_ "$YAML")) 壳=run31.sh($(md5_ "$P/tools/run31.sh")) 判分=score_run.py($(md5_ "$P/tools/score_run.py"))"
 log "      预登记判据 R0~R6 见脚本头（此刻已落盘，出数后不许改字）"
 log "      R4 预言：PDSCH 348~372 / PUSCH1 1208~1274 / PUSCH2 1169~1271；binding 预测=上行"
-if [ "$DRY" = 1 ]; then log "DRY=1 ⇒ 演习到此为止：不取锁、不碰调频、不起 bench（0 板窗）"; exit 0; fi
-
 wait_window() {
   while :; do
     [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
@@ -138,6 +141,81 @@ if worst:
           % (os.path.basename(d), worst[0], side, worst[1]))
 PY
 }
+
+# ---- R7：P5 门（现场重算棒5 的数字；棒5 判"不追加"就不烧这 76 分钟板时） ----
+p5_gate() {
+  local pfx=${C69PFX:-zK50c69} i tag dir miss=0
+  local dirs=()
+  for i in $(seq 1 6); do
+    tag="${pfx}_r$i"; dir="$P/runs31/$tag"
+    [ -s "$dir/summary.txt" ] || miss=$((miss+1))
+    dirs+=("$dir")
+  done
+  if [ "$miss" != 0 ]; then log "R7 门：$pfx 六轮里缺 $miss 枚 summary.txt ⇒ 无档可判"; return 4; fi
+  python3 - "${dirs[@]}" <<'PY' 2>&1 | tee -a "$OUTLOG"
+import json, os, sys
+BUD = {"PDSCH": 375.0, "PUSCH1": 1250.0, "PUSCH2": 1250.0, "PRACH": 1196.0}
+N = {"PDSCH": 28, "PUSCH1": 4, "PUSCH2": 4, "PRACH": 4}
+dl_max, worst, bad = None, None, []
+for d in sys.argv[1:]:
+    try:
+        j = json.load(open(os.path.join(d, "result.json")))
+    except Exception as e:
+        bad.append("%s 读不动(%s)" % (os.path.basename(d), e)); continue
+    keys = [k for k in j if k not in ("testConfig", "constraints") and isinstance(j[k], dict)]
+    merged = {}
+    for k in keys:
+        for ch, v in j[k].items():
+            if ch in BUD and isinstance(v, list):
+                merged.setdefault(ch, []).extend([x for x in v if isinstance(x, (int, float))])
+    for ch in BUD:
+        a = [x for x in merged.get(ch, []) if x <= 1e5]
+        if len(a) != N[ch]:
+            bad.append("%s %s n=%d!=%d" % (os.path.basename(d), ch, len(a), N[ch])); continue
+        mg = BUD[ch] - max(a)
+        if ch == "PDSCH":
+            dl_max = max(a) if dl_max is None else max(dl_max, max(a))
+        if worst is None or mg < worst[1]:
+            worst = (os.path.basename(d) + "/" + ch, mg)
+if bad:
+    print("[R7] 档案口径问题：%s" % "; ".join(bad[:6])); raise SystemExit(5)
+print("[R7] C69@K=50 六轮：池化 PDSCH max=%s 全局最差余量=%s（门：max<=332 且余量>=+35）"
+      % (("%.1f" % dl_max) if dl_max is not None else "无",
+         ("%+.1f @%s" % (worst[1], worst[0])) if worst else "无"))   # ⚠ worst=(名字,余量)：顺序写反 = TypeError = 门静默变"不满足"
+raise SystemExit(0 if (dl_max is not None and dl_max <= 332.0 and worst and worst[1] >= 35.0) else 6)
+PY
+  local num=${PIPESTATUS[0]}   # ⚠ 不许用 $?：上面是 `python | tee` ⇒ $? 是 tee 的 0，数值门会**静默放行**
+  # 三种非 0 要分开念：6=数值不达标 5=档案口径不符 其它=**脚本自己崩了**（这枚真踩过，别再冒充"不达标"）
+  if [ "$num" = 6 ]; then log "R7 门：数值条件不满足（rc=6）"; return 1; fi
+  if [ "$num" = 5 ]; then log "R7 门：档案口径不符（rc=5，详见上面 [R7] 行）"; return 1; fi
+  [ "$num" != 0 ] && { log "R7 门：**读数异常 rc=$num** ⇒ 按不满足处理（这不是数值不达标，先修脚本再谈上板）"; return 1; }
+  python3 "$P/tools/score_run.py" --need 6 --clocks-csv "$P/runs31/clocks/gpu4.csv" "${dirs[@]}" \
+    >"$P/runs31/k52probe_1225/p5_score.txt" 2>&1
+  local s=$?
+  [ "$s" != 0 ] && { log "R7 门：score_run --need 6 rc=$s（详见 runs31/k52probe_1225/p5_score.txt）"; return 1; }
+  python3 "$P/tools/check_golden_run.py" --clocks-csv "$P/runs31/clocks/gpu4.csv" \
+    "$P/runs31/${GATE_GOLD:-zG50c69_g1}" >"$P/runs31/k52probe_1225/p5_golden.txt" 2>&1
+  local g=$?
+  [ "$g" != 0 ] && { log "R7 门：golden rc=$g（详见 runs31/k52probe_1225/p5_golden.txt）"; return 1; }
+  log "R7 门：C69@K=50 六轮 + golden 全部满足 P5 的\"追加\"条件 ⇒ 准起"
+  return 0
+}
+
+if [ "${SKIP_P5_GATE:-0}" = 1 ]; then
+  log "⚠ 显式 SKIP_P5_GATE=1 ⇒ **跳过 R7/P5 门**；理由：${GATE_REASON:-没写（这行日志本身就是缺陷证据）}"
+else
+  p5_gate; GRC=$?
+  if [ "$GRC" != 0 ]; then
+    if [ "$DRY" = 1 ]; then
+      log "DRY：R7 门当前 rc=$GRC（棒5 档案还没到手时这是正常的，不代表脚本坏）"
+    else
+      log "R7 门未过（rc=$GRC）⇒ **不起 K=52**：棒5 的 P5 判据不满足，就不烧这 76 分钟"
+      exit 2
+    fi
+  fi
+fi
+
+if [ "$DRY" = 1 ]; then log "DRY=1 ⇒ 演习到此为止：不取锁、不碰调频、不起 bench（0 板窗）"; exit 0; fi
 
 unlock || exit 3
 PASS=0
