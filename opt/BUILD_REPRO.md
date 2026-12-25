@@ -1408,6 +1408,12 @@ bash opt/scripts/repro_build_sass_1225.sh                    # clone → 编译 
 md5 只打印供人对账，等式只看 device 代码。
 ⇒ ⑤ 对 `3961ad2` 是**实测成立**；继承推定往后只用于"改的都是不进构建树的路径"（`opt/*.md`、`opt/scripts/*`）。
 
+**叠臂同样实测过**（同一条命令，`--branch opt/cmcc-l20-c69 --ref-dir <libs_arm/C69onf13 本地副本>`）：
+`opt/cmcc-l20-c69` = `89bb2cd` ⇒ `BUILD_RC=0`，`libcuphy.so` 共有核 **1082** 逐指令不同 **0**、
+`libcuphy_ldpc.so` 不同 **0** ⇒ `rc=0/0`（板上那枚是 `89e1ff7c`/`7206838a`，md5 同样因构建路径不同而不同）。
+**为什么现在就替叠臂做这件事**：交付臂要不要从 F13 换成 C69 是用户的裁定，而"换臂之后 clone 这个分支还编不编得出
+同一枚库"必须在裁定**当场**就能回答，不能等裁定完再花 40 分钟现编——现在两臂都有独立实测，换臂的构建侧风险是零。
+
 **两个环境事实（下次别再当新发现）**：
 1. **GitHub 直连实测 21~28 KB/s**（`git` 协议与 `codeload` tarball 一样，125MB 源码 ⇒ 等不起），
    所以脚本缺省 `SRC=file://$REPO`。这不削弱结论：**"GitHub 上那枚 commit 与我编译的树相同"由 commit SHA 保证**
