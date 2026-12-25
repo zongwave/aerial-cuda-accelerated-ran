@@ -70,7 +70,7 @@ for A in $ARMS; do
   wait_window || { log "$A：等不到空窗 ⇒ 不起"; break; }
   OUT=$P/runs31/ncu_dl_${A}
   log "$A：ncu 采集（臂指纹 cuphy=$(md5sum $LIB/libcuphy.so|cut -c1-8) ldpc=$(md5sum $LIB/libcuphy_ldpc.so|cut -c1-8)，KNAME=$KNAME，LC=$LC）"
-  flock "$LOCKF" -c "LIBDIR=$LIB KNAME=$KNAME LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=39 bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
+  flock "$LOCKF" -c "HOLDS_LOCK=1 LIBDIR=$LIB KNAME=$KNAME LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=39 bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
   mkdir -p "$OUT"
   python3 "$P/tools/ncu_gate_1224.py" --base "$BASE" --cand "$OUT" --kernel "$KNAME" \
       --max-inst-ratio "$MAXINST" --max-lsu 85 --max-dur-ratio 1.00 --require-no-spill --min-launch 5 \

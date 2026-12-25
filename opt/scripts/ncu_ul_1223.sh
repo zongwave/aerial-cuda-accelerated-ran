@@ -45,7 +45,17 @@ q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nouni
 FREQ=$(awk '/^[[:space:]]*freq:/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$YAML")
 trap '{ nv_clock -rgc; echo "$(date -u +%T) trap 还原 clocks.sm=$(q)MHz"; }' EXIT
 
-flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ 不起跑"; exit 4; }
+# ⚠ **HOLDS_LOCK=1**：调用方自己已经 `flock "$LOCKF" -c "…"` 把卡握住时**必须**传它（12-24 真坑）。
+#   flock(1) 的锁挂在**打开文件描述**上 ⇒ 外层持锁时，内层再对同一文件 `flock -n` 一定 EWOULDBLOCK
+#   （**同一个进程族也算冲突**）⇒ 这句守卫会把"我自己"判成"别的测试链在跑"而 exit 4。
+#   后果：c4ncu / c6ncu / ncu_dl_attr 三棒"目录里没有 sol_raw.csv"的真因就是它（**不是抢卡**），
+#   而门把"没料"念成"用法错"，一路追错方向（配套改动：门 rc=8 与 rc=9 已分开）。
+#   HOLDS_LOCK=1 = 调用方断言"锁在我手上"，跳过自锁守卫；**外层没 flock 就别传**（那样等于裸跑）。
+if [ "${HOLDS_LOCK:-0}" = 1 ]; then
+  echo "HOLDS_LOCK=1 ⇒ 外层已持 $LOCKF，跳过自锁守卫（外层没 flock 却传它 = 裸跑，责任在调用方）"
+else
+  flock -n "$LOCKF" -c true || { echo "GPU#$GPU_ID 被别的测试链占着 ⇒ 不起跑"; exit 4; }
+fi
 [ -x "$NCU" ] || { echo "找不到 ncu"; exit 2; }
 [ -f "$PERM/vectors-$VK.yaml" ] || { echo "缺 $PERM/vectors-$VK.yaml"; exit 2; }
 BM=$(md5sum "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" | cut -c1-8)
@@ -87,19 +97,44 @@ COMMON=(--clock-control none --replay-mode kernel --kernel-name "regex:$KNAME"
 # --kill 1：采够 --launch-count 就把 target 掐掉。没有它，ncu 采完之后 bench 还会
 # 按容量轮的节奏跑到底（约 37 分钟白等）；有了它才敢把 bench 侧 -w/-u 保持母本原值。
 cd "$PERM" || exit 9
-echo "== 先试免 sudo =="
-"$NCU" "${COMMON[@]}" "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" \
-  -i "$PERM/vectors-$VK.yaml" -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g \
-  --M 8,42,42 -L --R -n --U --D > "$OUT/ncu_run.log" 2>&1
-RC=$?
-if grep -q "ERR_NVGPUCTRPERM\|permission" "$OUT/ncu_run.log"; then
-  echo "== 计数器权限不足 ⇒ 带 sudo 重试 =="
+# ---- 权限真身写在驱动参数里，不要用"先试一枪"去把它试出来（12-24 实测）----
+# `RmProfilingAdminOnly: 1` + 非 root ⇒ 免 sudo 那一枪**必定**失败；更糟的是 ncu 不当场报错，
+# 它先把整轮 bench 陪跑完（K=50 一臂 ≈40 分钟）才在末尾吐 ERR_NVGPUCTRPERM。
+# 今天每一臂都白烧了这 40 分钟：c4 基线 16:32→17:22、候选 17:23→18:14（其中真正采集只有 ~9 分钟），
+# 而下行归因那棒是**四颗核各自一臂** ⇒ 不修就是再白烧近 3 小时。
+# ⇒ 读驱动参数直接决定走哪条路。参数读到 0（或本进程已是 root）时**保留**原"先试免 sudo"路径，
+#   换到不过滤计数器的机器上仍然能用。
+NCU_ROUTE_SRC="$(dirname "${BASH_SOURCE[0]}")/ncu_perm_route_1224.sh"
+[ -f "$NCU_ROUTE_SRC" ] || { echo "缺 $NCU_ROUTE_SRC ⇒ 不知道该怎么走权限，不起整臂"; exit 8; }
+source "$NCU_ROUTE_SRC"
+ADMIN_ONLY=$(awk '/RmProfilingAdminOnly/{print $2; exit}' /proc/driver/nvidia/params 2>/dev/null)
+run_ncu_nosu() {
+  "$NCU" "${COMMON[@]}" "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" \
+    -i "$PERM/vectors-$VK.yaml" -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g \
+    --M 8,42,42 -L --R -n --U --D
+}
+run_ncu_sudo() {
   printf '%s\n' "$PW" | sudo -S -p '' "$NCU" "${COMMON[@]}" env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
     CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16 \
     "$BD/cubb_gpu_test_bench/cubb_gpu_test_bench" -i "$PERM/vectors-$VK.yaml" \
-    -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D \
-    >> "$OUT/ncu_run.log" 2>&1
+    -r 1 -w "${WARM:-200}" -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D
+}
+if [ "$(ncu_perm_route)" = sudo ]; then
+  # sudo 不可用就**现在**停：否则要等一整臂跑完才知道口令错了（同样是"要么早失败，要么别失败"）
+  printf '%s\n' "$PW" | sudo -S -p '' true 2>/dev/null \
+    || { echo "sudo 不可用（口令/权限）而 RmProfilingAdminOnly=1 ⇒ 采不到计数器，不起整臂"; exit 8; }
+  echo "== RmProfilingAdminOnly=1 且非 root ⇒ 免 sudo 必败，直接带 sudo 采集（省 ≈40min/臂）=="
+  run_ncu_sudo > "$OUT/ncu_run.log" 2>&1
   RC=$?
+else
+  echo "== 先试免 sudo（RmProfilingAdminOnly=${ADMIN_ONLY:-读不到}，uid=$(id -u)）=="
+  run_ncu_nosu > "$OUT/ncu_run.log" 2>&1
+  RC=$?
+  if grep -q "ERR_NVGPUCTRPERM\|permission" "$OUT/ncu_run.log"; then
+    echo "== 计数器权限不足 ⇒ 带 sudo 重试 =="
+    run_ncu_sudo >> "$OUT/ncu_run.log" 2>&1
+    RC=$?
+  fi
 fi
 nv_clock -rgc
 echo "== 收摊 rc=$RC；出表 =="

@@ -15,7 +15,16 @@
 #   基线 = **E 交付臂**（不动任何库；禁止指向候选库，候选的归因走 c4ncu_1224.sh）。
 #
 # 用法：setsid nohup bash opt/scripts/ncu_dl_attr_1224.sh >>runs31/ncu_dl_attr_1224.log 2>&1 </dev/null &
-#       UPSTREAM="<pid>"  ARMS 用 KNAMES 覆盖；VECTORS_K 默认 39（与 c4ncu 同档，grid.y 才可比）
+#       UPSTREAM="<pid>"  ARMS 用 KNAMES 覆盖
+#
+# ⚠ 档位与 vectors 文件的对应关系（12-24 18:1x 踩过：这一棒整棒空手，四个目录只有说明文件）：
+#   缺省 `VECTORS_K=39` 指的是**另一份树**里的 `acar/testBenches/perf/vectors-39.yaml`
+#   （`prof39lk_1223.sh:31` 就是显式指过去的），而 `ncu_ul_1223.sh` 的 VECROOT 缺省是
+#   `E2/acar/testBenches/perf` —— **那份只有 49/50**。于是每次都在拿到板锁**之后**才
+#   在 `ncu_ul_1223.sh:60` 报"缺 vectors-39.yaml" exit 2：白拿四次锁、白改四次时钟、四次空采。
+#   ⇒ 现在缺省改成 **VECTORS_K=50**（与 §5.5.21 表 B 的普查口径、以及 c4/c6 归因门的
+#     grid.y=50 同档），并在**抢锁之前**先做文件存在性预检。
+#     要回到 39 档：`VECTORS_K=39 VECROOT=$P/acar/testBenches/perf` 两个一起给，缺一不可。
 # =============================================================================
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/waitmark_1224.sh"
@@ -23,7 +32,8 @@ WAIT_ID=ncudlattr
 P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
 GPU_ID=${GPU_ID:-4}
 LIBE=${LIBE:-$P/libs/E}
-VK=${VECTORS_K:-39}
+VK=${VECTORS_K:-50}
+VECROOT=${VECROOT:-$P/E2/acar/testBenches/perf}
 LC=${LC:-2}
 # "空格分隔的 KNAME"；用 || 分隔是因为 KNAME 自己就带空格的情况这里没有，但核名里有 :: 和 <>
 KNAMES=${KNAMES:-"crcDownlinkPdschCodeBlocksKernel ldpc_encode_in_bit_kernel crcDownlinkPdschTransportBlockKernel windowedChEstPreNoDftSOfdm"}
@@ -48,12 +58,16 @@ wait_window() {
   done
 }
 [ -f "$LIBE/libcuphy_ldpc.so" ] || { echo "缺 $LIBE ⇒ 不起（归因必须钉在交付臂上）"; exit 2; }
+# 抢锁**之前**的预检：vectors 不在就别去占板窗（12-24 那四次空采的直接修法）
+[ -f "$VECROOT/vectors-$VK.yaml" ] || {
+  echo "缺 $VECROOT/vectors-$VK.yaml ⇒ 不起。要么换 VECTORS_K（E2 那份只有 49/50），" \
+       "要么把 VECROOT 指到含该文件的那份树（如 \$P/acar/testBenches/perf 含 36/38/39/40/50）"; exit 2; }
 log "开跑：E 交付臂归因，K=$VK，LC=$LC，核名单=$KNAMES（**无门槛**，产物 DIAGNOSTIC_DO_NOT_SCORE）"
 for K in $KNAMES; do
   wait_window || { log "$K：等不到空窗 ⇒ 不起"; break; }
   OUT=$P/runs31/ncu_attr_${K}
   log "$K：ncu 采集 → $OUT"
-  flock "$LOCKF" -c "LIBDIR=$LIBE KNAME=$K LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=$VK bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
+  flock "$LOCKF" -c "HOLDS_LOCK=1 LIBDIR=$LIBE KNAME=$K LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=$VK VECROOT=$VECROOT bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
   RC=${PIPESTATUS[0]}
   # 归因档案不是评分档案，明写出来，别让下游把它当分数读
   echo "补记（12-24 ncu_dl_attr）：E 交付臂归因采集 rc=$RC；本目录不参与任何 PASS/FAIL 判定" \

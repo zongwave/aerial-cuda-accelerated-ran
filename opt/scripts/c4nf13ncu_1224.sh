@@ -81,7 +81,7 @@ for SPEC in "base:$BASE_LIB:$BASE_OUT" "cand:$CAND_LIB:$CAND_OUT"; do
   wait_window || { log "$TAG：等不到空窗 ⇒ 不起"; exit 3; }
   mkdir -p "$OUT"
   log "$TAG：ncu 采集 LIB=$LIB K=$VK LC=$LC ⇒ $OUT"
-  flock "$LOCKF" -c "LIBDIR=$LIB KNAME=$KNAME LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=$VK bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
+  flock "$LOCKF" -c "HOLDS_LOCK=1 LIBDIR=$LIB KNAME=$KNAME LC=$LC OUT_DIR=$OUT GPU_ID=$GPU_ID VECTORS_K=$VK bash $P/tools/ncu_ul_1223.sh" 2>&1 | tee -a "$OUTLOG"
   [ -f "$OUT/sol_raw.csv" ] || { log "$TAG：没采到 sol_raw.csv ⇒ 不可判定，整棒终止"; exit 3; }
 done
 

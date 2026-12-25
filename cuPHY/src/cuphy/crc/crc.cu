@@ -178,6 +178,49 @@ static __device__ __forceinline__ void crcCopyStagedBytes(uint8_t* __restrict__ 
 }
 
 
+
+// ---------------------------------------------------------------------------
+// OPT1224-C9: crcZeroStagedBytes() writes the same 0x00 to the same addresses as
+// a "for(i < len) dst[i] = 0" byte loop, but the aligned middle goes out as uint32
+// stores (one store per 4 bytes instead of four).  Nothing is read here, so this is
+// purely a store-granularity change -- no ordering caveat, no value change.
+// ---------------------------------------------------------------------------
+static __device__ __forceinline__ void crcZeroStagedBytes(uint8_t* __restrict__ dst, uint32_t len)
+{
+    if(0u == len)
+    {
+        return;
+    }
+
+    const uint32_t lane  = threadIdx.x;
+    const uint32_t nLane = blockDim.x;
+
+    uint32_t head = (4u - (static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dst)) & 3u)) & 3u;
+    if(head > len)
+    {
+        head = len;
+    }
+    const uint32_t nWord = (len - head) >> 2;
+    const uint32_t tail  = len - head - (nWord << 2);
+
+    for(uint32_t i = lane; i < head; i += nLane)
+    {
+        dst[i] = 0u;
+    }
+
+    uint32_t* dstW = reinterpret_cast<uint32_t*>(dst + head);
+    for(uint32_t w = lane; w < nWord; w += nLane)
+    {
+        dstW[w] = 0u;
+    }
+
+    for(uint32_t i = lane; i < tail; i += nLane)
+    {
+        dst[head + (nWord << 2) + i] = 0u;
+    }
+}
+
+
 // OPT1221: the per-UE base offsets (tbBase / cbBase / nCodeBlocksSum) depend only on
 // (desc, blockIdx.y), so the 1..blockIdx.y prefix recurrence is evaluated once per block by
 // thread 0 and broadcast through shared memory instead of being recomputed by every thread
@@ -917,26 +960,58 @@ __global__ void crcDownlinkPdschCodeBlocksKernel(const __grid_constant__ crcEnco
     }
 #endif
 
-    for(int i = threadIdx.x; i < CB_data_byte_size; i += blockDim.x)
-    {
-        uint8_t byte;
+    // -----------------------------------------------------------------------
+    // OPT1224-C9 (12-24).  The loop this replaces cost 24 SASS instructions per
+    // copied byte: sass_line_attr_1224.py puts crc.cu:920-935 at 18.3% of this
+    // kernel's dynamic warp instructions and at ~60% of its shared-memory
+    // wavefronts, because three *independent* write regions shared one per-byte
+    // loop and every byte paid for four index/limit compares plus two predicated
+    // side-effect stores.  The regions are issued separately now, word-wise where
+    // the address set allows it.  Address set and stored values are unchanged:
+    //   (A) dataBytes[cbShift, +copyLen)            <- staged input bytes, via
+    //       crcCopyStagedBytes() (<=3 head bytes, uint32 body reassembled with
+    //       __funnelshift_r, <=3 tail bytes) -- the same routine the TB flush
+    //       below already uses, so the misaligned move is the validated one
+    //       instead of a second hand-rolled byte loop;
+    //   (A') dataBytes[cbShift+copyLen, +subBytes)  <- TB CRC words, last CB only;
+    //   (B)  CB_output_bytes[CB_size+per_CRC, +extra_padding) = 0x00;
+    //   (C)  dataBytes[cbShift+CB_size, +per_CRC)   = 0x00  (CRC placeholder).
+    // Byte i used to be produced by thread (i % blockDim.x) and is now produced by
+    // whichever thread owns the containing word; every byte still has exactly one
+    // writer, no two regions overlap, and nothing reads dataBytes before the
+    // __syncthreads() below -- so the image in shared memory is identical.
+    // Deliberately NOT reproduced: the old loop could write region (C) on top of the
+    // staging area it was still reading once CB_data_byte_size + cbShiftBytes reached
+    // past crc::MAX_WORDS_PER_CODE_BLOCK bytes.  That was a barrier-free block-internal
+    // race (nondeterministic CRC whenever it could trigger), so no delivered
+    // configuration can depend on its outcome; the set of addresses written is the same.
+    // 老循环的迭代上界是 CB_data_byte_size，所以区域 (C)/(A') 实际覆盖的是
+    // min(per_CB_CRC_byte_size, CB_data_byte_size) 字节 —— 两处都要按这个上限截，
+    // 否则 CB_data_byte_size < 3 时 (C) 会多写、cbCopyBytes 会下溢。
+    const uint32_t crcZeroBytes =
+        (per_CB_CRC_byte_size < CB_data_byte_size) ? per_CB_CRC_byte_size : CB_data_byte_size;
+    const uint32_t crcSubBytes =
+        ((CB_id == (tbPrmsArray[TB_id].num_CBs - 1)) && (tbPrmsArray[TB_id].num_CBs > 1)) ? crcZeroBytes : 0u;
+    const uint32_t cbCopyBytes       = CB_data_byte_size - crcSubBytes;
+    const uint32_t cbStageShiftBytes = static_cast<uint32_t>(
+        shmem_CB_input_bytes - reinterpret_cast<const uint8_t*>(shmemBuf + crc::MAX_WORDS_PER_CODE_BLOCK));
 
-        if((CB_id == (tbPrmsArray[TB_id].num_CBs - 1)) && tbPrmsArray[TB_id].num_CBs > 1 && i >= CB_data_byte_size - per_CB_CRC_byte_size) // last CB, read TB CRC
-        {
-            byte = tbCRCBytes[TB_id * sizeof(uint32_t) + (i - (CB_data_byte_size - per_CB_CRC_byte_size))];
-        }
-        else
-            byte = shmem_CB_input_bytes[i];
-        dataBytes[i + cbShiftBytes] = byte;
-        //if(i < (((tbPrmsArray[TB_id]. F + 7)>> 3))) // number of filler bits may not be evenly divisible by 8; round up
-        if(i < extra_padding)  // number of filler bits may not be evenly divisible by 8; round up
-            CB_output_bytes[CB_data_byte_size + per_CB_CRC_byte_size + i] = 0x0;
-        if(i < (per_CB_CRC_byte_size))
-            dataBytes[i + cbShiftBytes + CB_data_byte_size] = 0x0;
-        /*if ((threadIdx.x == 0) && (blockIdx.x == 0)) {
-            printf("TB %d, CB_data_byte_size %d (copying input), per_CB_CRC_byte_size %d, filler bits in bytes [%d, %d)\n",
-                   TB_id, CB_data_byte_size, per_CB_CRC_byte_size, CB_data_byte_size + per_CB_CRC_byte_size, CB_data_byte_size + per_CB_CRC_byte_size+ min(extra_padding, CB_data_byte_size));
-          }*/
+    crcCopyStagedBytes(dataBytes + cbShiftBytes,
+                       reinterpret_cast<const uint32_t*>(shmemBuf + crc::MAX_WORDS_PER_CODE_BLOCK),
+                       cbStageShiftBytes, cbCopyBytes);
+
+    if((0u != crcSubBytes) && (tid < crcSubBytes))
+    {
+        dataBytes[cbShiftBytes + cbCopyBytes + tid] = tbCRCBytes[TB_id * sizeof(uint32_t) + tid];
+    }
+    // 长度必须是 min(extra_padding, CB_data_byte_size)：老循环的迭代上界是 CB_data_byte_size，
+    // 填不下的那截由下面**未被本候选改动**的 leftover_padding 段补（注意它写的是另一个基址
+    // 2*CB_data_byte_size + per_CB_CRC_byte_size —— crcasm_equiv_1224.py 就是在这里抓到差异的）。
+    crcZeroStagedBytes(CB_output_bytes + CB_data_byte_size + per_CB_CRC_byte_size,
+                       (extra_padding < CB_data_byte_size) ? extra_padding : CB_data_byte_size);
+    if(tid < crcZeroBytes)
+    {
+        dataBytes[cbShiftBytes + CB_data_byte_size + tid] = 0x0;
     }
 
     /* It is possible that CB_data_byte_size < extra_padding, so not all padding was added above
