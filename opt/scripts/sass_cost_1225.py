@@ -19,7 +19,7 @@
   python3 opt/scripts/sass_cost_1225.py --selftest        # 合成 SASS 自检（不是 GPU 实测）
 退出码：0= ok / 2=前置缺失 / 3=解析结果为空或两臂核名对不上（按口径问题处理）
 """
-import argparse, os, re, subprocess, sys, collections
+import argparse, collections, glob, os, re, subprocess, sys
 
 # ⚠ 为什么是"基名精确查表"而不是前缀正则（两枚坑都是 12-25 实测踩出来的）：
 #   ① 前缀正则**互相吞**：访存里的 LD 同时是 LDC / LDL / LDG / LDS 的公共前缀 ⇒
@@ -68,17 +68,37 @@ RE_FUNC_RES = re.compile(r"^\s*Function\s+(\S+?):\s*$")
 # 资源是**一整行**："REG:8 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:356 TEXTURE:0 ..."
 RE_RES_KEY = re.compile(r"\b(REG|STACK|SHARED|LOCAL)\s*:\s*(\d+)")
 
+# nvcc 给匿名 namespace 内部符号加的哈希取自**源文件路径**：换一棵构建树重编，
+# 只有 _GLOBAL__N__<这 8 位> 变，后面的 _cu_<8 位> 不变（口径抄自 opt/tools/sassmulti.py，
+# 那支工具 12-22 就为这事踩过一次：不归一会假报 differing=140，全是换了哈希的内部名）。
+# 本脚本 12-25 第一趟就吃了这个亏：F13/C69 报"同名核 0 颗有差异"，
+# 实际是 70 颗 rng/tensor_* 内部名换了哈希被当成"只在一边存在"，配上对之后 0 差异才是真的。
+RE_TU_HASH = re.compile(r"_GLOBAL__N__[0-9a-f]{8}_")
+
+def name_normalizer():
+    """每个产物一个闭包：归一路径哈希；归一后撞名按出现次序加 #2/#3（两份产物顺序不同会露成一对 '-'）"""
+    seen = {}
+    def norm(raw):
+        key = RE_TU_HASH.sub("_GLOBAL__N__PATHHASH_", raw)
+        c = seen.get(key, 0)
+        seen[key] = c + 1
+        return key if c == 0 else "%s#%d" % (key, c + 1)
+    return norm
+
 def shorten(op):
     """指令全名（含 .modifier）⇒ 类别；未知 ⇒ "其它"（调用方要把它打印出来）"""
     return CLASS_OF.get(op.split(".")[0], "其它")
 
-def parse_sass(lines):
-    """流式解析 cuobjdump -sass 的输出 ⇒ {func: {total, cls:Counter, top:Counter, spill}}"""
+def parse_sass(lines, norm=None):
+    """流式解析 cuobjdump -sass 的输出 ⇒ {func: {total, cls:Counter, top:Counter, spill}}
+
+    norm=None ⇒ **不归一**（同目录/同路径对拍时别归一，归一就把"构建目录变了"这格证据抹平了）
+    """
     out, cur = {}, None
     for ln in lines:
         m = RE_FUNC.match(ln)
         if m:
-            cur = m.group(1)
+            cur = norm(m.group(1)) if norm else m.group(1)
             out[cur] = {"total": 0, "cls": collections.Counter(), "top": collections.Counter()}
             continue
         if cur is None:
@@ -93,7 +113,7 @@ def parse_sass(lines):
         e["top"][op] += 1
     return out
 
-def parse_res(lines):
+def parse_res(lines, norm=None):
     """cuobjdump -res-usage ⇒ {func: {REG, STACK, SHARED, LOCAL}}
 
     ⚠ 别把"LOCAL=0"读成"没有 spill"（12-25 实测，F13 全库 1082 颗 LOCAL 全是 0，
@@ -111,7 +131,7 @@ def parse_res(lines):
     for ln in lines:
         m = RE_FUNC_RES.match(ln)
         if m:
-            cur = m.group(1)
+            cur = norm(m.group(1)) if norm else m.group(1)
             res[cur] = {}
             continue
         if cur is None:
@@ -127,49 +147,104 @@ def run(cmd):
         sys.exit("起不动 %s：%s（缺 CUDA 工具链？本机没有 cuobjdump 就别跑本脚本）" % (" ".join(cmd), e))
     return p
 
-def profile_res(path, tag):
+LIB_TAG = {"libcuphy.so": "core", "libcuphy_ldpc.so": "ldpc"}
+
+def libs_of(path, tag):
+    """--arm 给目录 ⇒ 把目录里**所有** .so 都算进来。
+
+    12-25 第一趟的假结论就出在这儿：交付臂是 **libcuphy.so + libcuphy_ldpc.so 一对**
+    （指纹也是两枚 md5），C69 真正改的 5 颗核（fused_post_rm_scrambling×2 /
+    fused_dl_rm_and_modulation×2 / crcDownlinkPdschCodeBlocksKernel，见
+    opt/notes/c69_sass_census_1225.txt @89bb2cd）**全在 ldpc 那枚里**。
+    只喂 libcuphy.so ⇒ "同名核 0 颗有差异"——文本自洽、看着像结论，实际比错了产物。
+    """
+    if os.path.isdir(path):
+        found = sorted(glob.glob(os.path.join(path, "*.so")))
+        if not found:
+            sys.exit("%s：%s 目录里没有 .so ⇒ 比的是空气（臂产物目录该有 libcuphy.so + libcuphy_ldpc.so）"
+                     % (tag, path))
+        return found
+    if not os.path.isfile(path):
+        sys.exit("缺臂库 %s ⇒ 不跑（别拿不存在的库出'两臂相同'这种假结论）" % path)
+    return [path]
+
+def lib_tag(basename):
+    return LIB_TAG.get(basename, re.sub(r"\.so$", "", re.sub(r"^lib", "", basename)))
+
+def profile_res(path, tag, norm=None):
     """资源表单独成函数：它 0.2 秒就能跑完，所以能进自检（--smoke）；
     -sass 那半要 100 秒，进不了快速自检 ⇒ 真路径的'口径类'错误至少这一半有人看着。"""
     p = run(["cuobjdump", "-res-usage", path])
-    res = parse_res(p.stdout)          # 直接迭代管道；p.stdout 是文件对象，**没有 .splitlines()**
+    res = parse_res(p.stdout, norm)          # 直接迭代管道；p.stdout 是文件对象，**没有 .splitlines()**
     p.wait()
     if p.returncode != 0:
         sys.exit("%s：cuobjdump -res-usage 退出码 %s ⇒ 宁可不出数" % (tag, p.returncode))
     return res
 
-def profile(path, tag, quiet=False):
-    if not os.path.isfile(path):
-        sys.exit("缺臂库 %s ⇒ 不跑（别拿不存在的库出'两臂相同'这种假结论）" % path)
-    res = profile_res(path, tag)
-    if not res:
-        sys.exit("%s：-res-usage 解析出 0 颗核 ⇒ 口径问题（不是'没有热核'）" % tag)
-    p2 = run(["cuobjdump", "-sass", path])
-    sass = parse_sass(p2.stdout)   # 直接迭代管道 = 真流式；splitlines() 会先把 500 万行读进内存
-    p2.wait()
-    if not sass:
-        sys.exit("%s：-sass 解析出 0 颗核 ⇒ 口径问题（cuobjdump rc=%s，stderr 尾：%s）"
-                 % (tag, p2.returncode, (p2.stderr.read() or "")[-200:]))
-    if p2.returncode not in (0, None):
-        sys.exit("%s：cuobjdump -sass 退出码 %s ⇒ 结果不完整，别用" % (tag, p2.returncode))
-    if not quiet:
-        sys.stderr.write("%s: %s 颗核，静态指令合计 %d\n" % (tag, len(sass), sum(v["total"] for v in sass.values())))
-    for f, e in sass.items():
-        r = res.get(f, {})
-        e["REG"] = r.get("REG")
-        e["LOCAL"] = r.get("LOCAL")
-        e["STACK"] = r.get("STACK")
-        e["spill"] = e["cls"].get("spill", 0)      # LDL+STL 条数 = spill 的直接证据
-    miss = [f for f in sass if f not in res]
-    if miss:
-        sys.stderr.write("%s: ⚠ %d 颗核在 -res-usage 里没有对应条目（两种模式的核名口径不一致）"
-                         "⇒ 这几颗的 REG/STACK 会是 None，别看它们\n" % (tag, len(miss)))
-    n_local = sum(1 for e in sass.values() if (e["LOCAL"] or 0) > 0)
-    n_stack = sum(1 for e in sass.values() if (e["STACK"] or 0) > 0)
-    n_ldl = sum(e["spill"] for e in sass.values())
-    if n_ldl and not n_local:
-        sys.stderr.write("%s: 提醒 —— LOCAL 全库 0 但有 %d 条 LDL/STL（STACK>0 的核 %d 颗）"
-                         "⇒ 本库 spill 看 STACK 与 LDL/STL，**别看 LOCAL**\n" % (tag, n_ldl, n_stack))
-    return sass
+def _dehash(name):
+    """只去匿名名的路径哈希 + 去掉 #N 撞名后缀（用于两模式核对齐）"""
+    return re.sub(r"#\d+$", "", RE_TU_HASH.sub("_GLOBAL__N__PATHHASH_", name))
+
+def profile(path, tag, quiet=False, norm=True):
+    """⇒ { "<lib标签>:<核名>": 统计 }；lib 标签进 key ⇒ 两枚 .so 里的同名核不会互相覆盖。
+
+    norm 默认 True：两臂多半来自**不同构建树**（不然不需要比），不归一就是上一段那枚假结论。
+    """
+    merged = {}
+    for lib in libs_of(path, tag):
+        lt = lib_tag(os.path.basename(lib))
+        sub = "%s/%s" % (tag, lt)
+        res = profile_res(lib, sub, name_normalizer() if norm else None)
+        if not res:
+            sys.exit("%s：-res-usage 解析出 0 颗核 ⇒ 口径问题（不是'没有热核'）" % sub)
+        p2 = run(["cuobjdump", "-sass", lib])
+        sass = parse_sass(p2.stdout, name_normalizer() if norm else None)   # 迭代管道=真流式
+        p2.wait()
+        if not sass:
+            sys.exit("%s：-sass 解析出 0 颗核 ⇒ 口径问题（cuobjdump rc=%s，stderr 尾：%s）"
+                     % (sub, p2.returncode, (p2.stderr.read() or "")[-200:]))
+        if p2.returncode not in (0, None):
+            sys.exit("%s：cuobjdump -sass 退出码 %s ⇒ 结果不完整，别用" % (sub, p2.returncode))
+        # -sass 与 -res-usage 是**两次独立解析**，#N 撞名后缀依赖两边 Function 顺序一致。
+        # 顺序不一致时先退回"只去哈希"再配一次；真配不上才报警——否则会把"顺序错位"念成
+        # "这些核没有 REG"（12-25 实测：忘了给 res 传归一化器，core 那枚就假报了 70 颗没资源）。
+        res_plain, dup_plain = {}, set()
+        for k, v in res.items():
+            p = _dehash(k)
+            if p in res_plain:
+                dup_plain.add(p)
+            res_plain[p] = v
+        def res_for(f):
+            if f in res:
+                return res[f]
+            p = _dehash(f)
+            if norm and p in res_plain and p not in dup_plain:
+                return res_plain[p]
+            return {}
+        for f, e in sass.items():
+            r = res_for(f)
+            e["REG"] = r.get("REG")
+            e["LOCAL"] = r.get("LOCAL")
+            e["STACK"] = r.get("STACK")
+            e["spill"] = e["cls"].get("spill", 0)      # LDL+STL 条数 = spill 的直接证据
+        miss = [f for f in sass if not res_for(f)]
+        n_local = sum(1 for e in sass.values() if (e["LOCAL"] or 0) > 0)
+        n_stack = sum(1 for e in sass.values() if (e["STACK"] or 0) > 0)
+        n_ldl = sum(e["spill"] for e in sass.values())
+        if not quiet:
+            sys.stderr.write("%s: %d 颗核 / 静态指令合计 %d / LDL+STL %d 条 / STACK>0 %d 颗 / LOCAL>0 %d 颗\n"
+                             % (sub, len(sass), sum(v["total"] for v in sass.values()), n_ldl, n_stack, n_local))
+        if miss:
+            sys.stderr.write("%s: ⚠ %d 颗核配不到 -res-usage 条目（例：%s）⇒ 这几颗的 REG/STACK 是 None，"
+                             "别看它们\n" % (sub, len(miss), miss[0][:60]))
+        if n_ldl and not n_local:
+            sys.stderr.write("%s: 提醒 —— LOCAL 全库 0 但有 %d 条 LDL/STL ⇒ 本库 spill 看 STACK 与 LDL/STL，"
+                             "**别看 LOCAL**\n" % (sub, n_ldl))
+        for f, e in sass.items():
+            merged["%s:%s" % (lt, f)] = e
+    if not merged:
+        sys.exit("%s：一枚核都没解析出来 ⇒ 不是'没有热核'，是根本没读到东西" % tag)
+    return merged
 
 def main():
     ap = argparse.ArgumentParser()
@@ -178,6 +253,12 @@ def main():
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--diff", action="store_true", help="比较前两臂：只列指令数/寄存器/spill 有差异的核")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--allow-empty", action="store_true",
+                    help="承认差分 0 颗是正常结果（默认这种情况退出码 4，逼你先排除“比错产物”）")
+    ap.add_argument("--class-delta", action="store_true",
+                    help="差分再往下钻一层：每颗变过的核打印类别与 opcode 的逐项增减")
+    ap.add_argument("--no-norm", action="store_true",
+                    help="不归一匿名 namespace 的路径哈希（同构建树对拍时才用；跨目录用了会把“构建目录变了”这格证据抹平）")
     ap.add_argument("--smoke", metavar="SO", default="",
                     help="拿真臂库只跑 -res-usage 那半（~0.2s）：验证真路径能跑通、REG/LOCAL 真的解析出来了")
     a = ap.parse_args()
@@ -193,15 +274,22 @@ def main():
         if "=" not in spec:
             sys.exit("--arm 要写成 标签=路径，收到 %r" % spec)
         lab, path = spec.split("=", 1)
-        arms.append((lab, profile(path, lab)))
+        arms.append((lab, profile(path, lab, norm=not a.no_norm)))
     for lab, d in arms:
         keep = {f: e for f, e in d.items() if (rx.search(f) if rx else True)}
         if not keep:
             sys.exit("%s：--grep %r 把 %d 颗核全滤光了 ⇒ 表达式写错了，不是'没有这种核'" % (lab, a.grep, len(d)))
         arms[arms.index((lab, d))] = (lab, keep)
+    # 两臂的 .so 集合必须同构：一枚有 ldpc、另一枚没有 ⇒ 比的压根不是同一对产物
     if a.diff:
         if len(arms) < 2:
             sys.exit("--diff 需要两枚 --arm")
+        tagsets = [sorted({k.split(":", 1)[0] for k in d}) for _, d in arms]
+        if any(t != tagsets[0] for t in tagsets):
+            sys.exit("--diff 两臂的 .so 集合不一致：%s ⇒ 比错了产物（臂产物=libcuphy.so + libcuphy_ldpc.so 一对，"
+                     "--arm 直接给目录最稳）" % (" vs ".join("%s=%s" % (arms[i][0], ",".join(tagsets[i]))
+                                                            for i in range(len(arms)))))
+
         (la, da), (lb, db) = arms[0], arms[1]
         only_a = sorted(set(da) - set(db)); only_b = sorted(set(db) - set(da))
         rows = []
@@ -221,6 +309,31 @@ def main():
                      x.get("spill"), y.get("spill")))
         print("⇒ 同名核 %d 颗里有差异 %d 颗；只在 %s %d 颗；只在 %s %d 颗"
               % (len(set(da) & set(db)), len(rows), la, len(only_a), lb, len(only_b)))
+        if not rows:
+            print("⚠ 差分 0 颗 ≠“两臂设备码一致”。先逐条排除下面三种比错：\n"
+                  "   ① 只喂了一枚 .so —— 真正变过的核常在 libcuphy_ldpc.so 里"
+                  "（--arm 给**目录**会自动收齐两枚）\n"
+                  "   ② 两臂来自不同构建树却没归一匿名名 ⇒ 变过的核全被算进“只在一边”"
+                  "（本次归一默认开，除非 --no-norm）\n"
+                  "   ③ --grep 太窄，恰好把变过的核滤掉了（本次入选 %d 颗）" % len(da))
+            if not a.allow_empty:
+                return 4
+        if a.class_delta and rows:
+            print("\n# 变过的核：类别与 opcode 的逐项增减 —— 回答“少了的那 ~1900 条到底是哪一类”")
+            for delta, f, x, y in rows:
+                print("\n## %s  Δ=%+d（%d→%d）REG %s→%s STACK %s→%s LDL+STL %s→%s"
+                      % (f, delta, x["total"], y["total"], x["REG"], y["REG"],
+                         x.get("STACK"), y.get("STACK"), x.get("spill"), y.get("spill")))
+                cls = sorted(set(x["cls"]) | set(y["cls"]),
+                             key=lambda c: -abs(y["cls"].get(c, 0) - x["cls"].get(c, 0)))
+                print("   类别：" + "  ".join(
+                    "%s %+d(%d→%d)" % (c, y["cls"].get(c, 0) - x["cls"].get(c, 0),
+                                       x["cls"].get(c, 0), y["cls"].get(c, 0)) for c in cls))
+                ops = sorted(set(x["top"]) | set(y["top"]),
+                             key=lambda o: -abs(y["top"].get(o, 0) - x["top"].get(o, 0)))[:12]
+                print("   opcode 变动 top12：" + "  ".join(
+                    "%s %+d(%d→%d)" % (o, y["top"].get(o, 0) - x["top"].get(o, 0),
+                                       x["top"].get(o, 0), y["top"].get(o, 0)) for o in ops))
         if only_a or only_b:
             print("   只在 %s：%s" % (la, ", ".join(x[:40] for x in only_a[:5])))
             print("   只在 %s：%s" % (lb, ", ".join(x[:40] for x in only_b[:5])))
@@ -353,6 +466,20 @@ def selftest():
     import io as _io
     ck(len(parse_res(_io.StringIO(SAMPLE_RES))) == 2, "parse_res 吃文件对象（profile 里传的就是管道）")
     ck(len(parse_sass(_io.StringIO(SAMPLE))) == 2, "parse_sass 吃文件对象（同上）")
+    # 匿名 namespace 的路径哈希：跨构建树不归一 ⇒ 真变过的核全被算进“只在一边”，差分假报 0 颗
+    # 用 -res-usage 的格式（名字在冒号**前**、行尾带冒号）——上一版这里误用 -sass 格式，
+    # 两次都解析成空表，"两个空集合相等"就把断言混过去了 ⇒ 断言必须先自证非空。
+    _A = " Function _ZN38_GLOBAL__N__ae15ddac_6_rng_cu_4722df60fooEv:"
+    _B = " Function _ZN38_GLOBAL__N__a0939da1_6_rng_cu_4722df60fooEv:"
+    _na = set(parse_res(_A.splitlines(), name_normalizer()))
+    _nb = set(parse_res(_B.splitlines(), name_normalizer()))
+    ck(len(_na) == 1 and len(_nb) == 1, "res-usage 那两行 fixture 自己要先解析得出 1 颗（防空表假通过）")
+    ck(_na == _nb, "只差 8 位路径哈希的两个名字归一后是**同一颗**核（否则差分假报 0 颗）")
+    _raw = set(parse_res(_A.splitlines())) | set(parse_res(_B.splitlines()))
+    ck(len(_raw) == 2, "norm=None 时两者仍是两个 key（同构建树对拍不归一，保留“构建目录变了”这格证据）")
+    twice = parse_res(((_A + chr(10)) * 2).splitlines(), name_normalizer())
+    ck(len(twice) == 2 and any(k.endswith("#2") for k in twice),
+       "归一后撞名按出现次序加 #2（两份产物顺序不同会露成一对差值，不会被静默合并）")
     print("自检 %d/%d%s" % (ok, ok + bad, "" if bad == 0 else "  ← 解析器有问题，别拿它的输出排序"))
     return 0 if bad == 0 else 1
 
