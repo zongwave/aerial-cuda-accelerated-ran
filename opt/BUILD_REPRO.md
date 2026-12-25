@@ -796,6 +796,27 @@ cubb_gpu_test_bench.cpp:1492 CUDA_DEVICE_MAX_CONNECTIONS is 16
 与自研壳 `zE_r*` 各轮的"最差余量"中位数比，`|差| ≤ 3µs` 且过 15µs 线才算**跨壳一致**；
 差得多说明上面某枚开关其实不是空转（那就要回去查源码，而不是改判据）。
 
+## 「clone tip 编译 == 交付库」这条等式的**锚点**在哪一枚 commit（12-25，两秒能自己核）
+
+这条等式**不是每个 commit 重测一次**，而是在一枚锚点上逐指令测过、之后**按继承**成立。
+把锚点写死、把继承条件做成脚本，是为了让"还在成立"这四个字随时可判，而不是靠某个人的记忆。
+
+* **锚点 = `4333d24`**（F1+F3 并入交付支那一次）。§5.5.25 记录 `so_sass_equal_1224.py` **RC=0**：
+  `libcuphy.so` 1082 核 / `libcuphy_ldpc.so` 361 核逐指令全等，对的是板上**正在跑分**的那份
+  `libs/F13` = `81814e3a` + `fb83ddf9`。
+* **继承条件** = 影响构建树的路径一个字没动。机械核法已入库（两秒，0 板窗）：
+  ```bash
+  bash opt/scripts/repro_anchor_check_1225.sh        # rc=0 ⇒ 还可以引用"clone 即复现"这句话
+  ```
+  比对路径写死在脚本里：`cuPHY cuPHY-CP testBenches aerial_common cmake opt/cmake`
+  **外加两份构建配方** `opt/scripts/build_repro.sh` / `opt/scripts/configure_repro.sh`
+  —— 源码一个字不动、只改配置配方，产物照样变（上面「坑不在编译参数里」一整节都是这个教训），
+  所以配方脚本必须算进比对集合，漏了它就是给自己开假绿灯。
+* **负例口径**（防止脚本永远是绿的）：`bash opt/scripts/repro_anchor_check_1225.sh d3a009d`
+  ⇒ rc=1 并列出 `4 files changed, 129 insertions(+), 2 deletions(-)`，正是 F1+F3 那两刀。
+* **规则**：谁往上述路径提交一个字，这条等式当场降级为"待重放"，必须重跑 §5.5.25 那次逐指令比对，
+  并把新锚点写回脚本缺省值 + 本节。只改 `opt/` 工装与文档不降级 —— 但那是**脚本判出来的**，不是人自证的。
+
 ## 自研跑分壳本体入库：档案里的 `harness_md5=23eb6347…` 就是仓库 `opt/scripts/run31.sh`（12-25）
 
 K=50 的容量轮（F13 交付六轮、候选 6 六轮、以及此前 E 臂各轮）**全部**出自板上
