@@ -1249,8 +1249,11 @@ cd <repo> && for f in $(git ls-files opt/scripts opt/tools); do printf "%s  %s\n
 join -j 1 <(sort -k2 /tmp/repo.md5) <(sort -k2 /tmp/board.md5) | awk '$2!=$3{print "DIFF", $1}'   # 空 = 两边完全一致
 ```
 
-**12-25 08:3x UTC 实测**：板上 159 件 / 仓内 125 件 ⇒ 逐字节同 **73**、两边都有但版本不同 **8**、
-仅仓内有 **44**（离线等价证明、SASS 统计、各候选的 micro 件、各类 `selftest_*`）、仅板上有 **78**。
+**12-25 08:5x UTC 实测（本轮同步之后）**：板上 163 件 / 仓内 125 件 ⇒ 逐字节同 **80**、
+两边都有但版本不同 **1**（`ncu_gate_1224.py`，见下面第 2 条）、仅仓内有 **44**
+（离线等价证明、SASS 统计、各候选的 micro 件、各类 `selftest_*`）、仅板上有 **82**
+（20 件换代快照 + 62 件一次性脚本，见第 3 条）。
+同步之前是：板 159 / 同 73 / 不一致 8 ⇒ 本轮把其中 7 件对齐了仓内（见第 2 条末），留 1 件**故意不对齐**。
 
 **口径三条**：
 
@@ -1258,19 +1261,24 @@ join -j 1 <(sort -k2 /tmp/repo.md5) <(sort -k2 /tmp/board.md5) | awk '$2!=$3{pri
    `check_golden_run.py`、`lockrun_1223.sh`、`lkqueue2_1223.sh`、`capgate_1223.sh`、`report31.py`、
    `check_ship31.sh` + `ship_manifest_k50E.txt`。每次换代都要 scp 下去再核 md5（`23eb6347`→`35c1b051` 那次就是这么做的），
    并且要预登记"新壳的轮自成一档"，不许与旧壳轮凑 `--need 6`。
-2. **那 8 件"两边都有但不一致"= 仓内更新、板上是旧的**（`crcseg_hostcheck.py`、`ncu_gate_1224.py`、
-   `prof39lk_1223.sh`、`prof50lk_1224.sh`、`sassmulti.py`、`selftest_pdsch_gain_1224.sh`、
-   `selftest_score_run.py`、`ncu_both_1223.sh`）。
-   （行数 仓内/板上：`crcseg_hostcheck.py` 322/251、`ncu_gate_1224.py` 629/543、`sassmulti.py` 71/33、
-   `selftest_score_run.py` 405/316、`selftest_pdsch_gain_1224.sh` 82/52 是仓内为超集；
-   `prof39lk_1223.sh` 122/122、`prof50lk_1224.sh` 132/132、`ncu_both_1223.sh` 111/111 等长但是不同内容。）
+2. **对账抓出 8 件"两边都有但不一致"，全是板上落后**（行数 仓内/板上：`crcseg_hostcheck.py` 322/251、
+   `ncu_gate_1224.py` 629/543、`sassmulti.py` 71/33、`selftest_score_run.py` 405/316、
+   `selftest_pdsch_gain_1224.sh` 82/52 是仓内为超集；`prof39lk_1223.sh` 122/122、
+   `prof50lk_1224.sh` 132/132、`ncu_both_1223.sh` 111/111 等长但内容不同）。
    其中两件的差异**不是无害措辞**：`prof39lk_1223.sh` / `prof50lk_1224.sh` 会往诊断档案的
    `CLOCK_LOCK_NOTE.txt` 里写 `freq_source=…（CMCC 测试配置自身要求）`，而 1980 只是上游参考模板的继承值
    （`10f6d03` 已把这套错误溯源从文档里删干净）⇒ 板上不同步，新出的诊断档案就会继续生产这句错话。
-   **本轮已把这两件连同 `ncu_both_1223.sh`（仓内多 `SKIP` 透传）scp 到 .31 并核 md5 一致**（当时场上只有
-   `k51chain`/`run31.sh` 在跑，这三件没有被任何进程持有，不碰在跑轮次）。
-3. **板上多出来的 78 件故意不入库**，分两类，各有理由：
-   - **16 件换代快照**（`run31.sh.bak_md5_23eb6347_1225`、`run31.sh.pre_prov_1223`、`score_run.py.pre_cfgeff_1223`、
+   **处置**：7 件已 scp 对齐（上述两件 + `ncu_both_1223.sh` 的 `SKIP` 透传 +
+   `crcseg_hostcheck.py`/`sassmulti.py`/`selftest_pdsch_gain_1224.sh`/`selftest_score_run.py`，
+   后四件同步前先落 `*.pre_forksync_1225` 快照），md5 已逐件核过与仓内一致。
+   当时场上只有 `k51chain`/`run31.sh` 在跑，这些件没有被任何进程持有 ⇒ 不碰在跑轮次。
+   **唯独 `ncu_gate_1224.py` 故意留在板上的旧版**（板 `075cbd3a` / 仓 `52a17266`）：板那份的 md5 已被
+   `runs31/ncu_dl_c4onf13`、`ncu_tb_c12s8`、`ncu_tb_c12s16` 三份 `GATE_VERDICT` 点名 ⇒ 它是那些判死结论的
+   **身份件**，和跑分壳同一性质，原地覆盖会让"当时用哪一版门判的"这条链断掉。
+   要换代请另存新文件名 + 在档案里预登记，别覆盖已被 verdict 引用的那一版；
+   下次跑 NCU 归因时若被旧门的 G3 卡住（候选本意就是改分块的情形），先按 `ed5234c` 的口径看是不是版本问题。
+3. **板上多出来的 82 件故意不入库**，分两类，各有理由：
+   - **20 件换代快照**（`run31.sh.bak_md5_23eb6347_1225`、`run31.sh.pre_prov_1223`、`score_run.py.pre_cfgeff_1223`、
      `lkqueue2_1223.sh.pre_libdir_1223`、`prof39lk_1223.sh.pre_w_1223` 等）：它们是"壳换代/门换代"的**证据链**本身，
      档案里那句 `harness_md5=…` 要靠它们解释当时改了什么。留在板上，别删；但它们是快照不是可执行正本，不入库。
    - **62 件一次性起轮与取证脚本**（`kick{,2..5}_1224.sh`、`capq1222{,e,f,g}.sh`、`e6_start_1223.sh`、
