@@ -1290,3 +1290,44 @@ join -j 1 <(sort -k2 /tmp/repo.md5) <(sort -k2 /tmp/board.md5) | awk '$2!=$3{pri
 **一个会误导人的退出码**：`opt/tools/crcasm_equiv_1224.py` 在本分支上跑**必 rc=6**，这不是失败——
 tip 没做 OPT1224-C9 的改动，被测体就是参考实现本身，穷举必然"全等"，那种 PASS 不构成对候选的证明 ⇒ 工具当场拦下。
 候选体在 `opt/cmcc-l20-c9crcasm`（叠加臂 `opt/cmcc-l20-c69`），要重跑这项位级证明先 checkout 那一支。
+
+## 独立重算核对（二）：K=50 交付证据在仓 tip 上过一遍**全强度**四道硬门（12-25 08:5x UTC，0 板窗）
+
+12-23 那次重算用的是**当时**的判分器（硬门 A/B 之后才上线，硬门 D 更没有）。这次是把 F13 交付臂的
+K=50 全部档案拿到 `.30`、用 tip `1cab925` 的判分器、**四道硬门全开**重判一遍。
+
+**取档案的坑（这条决定了结论强度）**：必须 **`scp -p`**（保留 mtime）。
+`clock_window_1223.window()` 的老档案兜底是"目录最旧 mtime ≈ 开跑时刻、`summary.txt` mtime ≈ 收摊时刻"，
+不带 `-p` 拷 ⇒ 所有 mtime 变成拷贝时刻 ⇒ `st==en` ⇒ 报 `取不到窗口`，硬门 D **静默退化成 NOCOVER**
+（只是 NOTE，不判 FAIL ⇒ 很容易在"6/6 PASS"里没发现自己其实没审时钟）。
+正确取法与判法：
+
+```bash
+mkdir -p ~/wzong/workspace/airan/optwork/offline_1225c && cd $_
+for d in zE50f13_b{1..6} zG50f13_g1 cloneRepo_f13_k50_r1; do
+  scp -p -r ft@10.9.11.31:~/wzong/workspace/airan/runs31/$d .; done
+scp -p ft@10.9.11.31:~/wzong/workspace/airan/runs31/clocks/gpu4.csv .     # 独立时钟采样流水
+R=~/wzong/workspace/upstream/aerial-cuda-accelerated-ran/opt/scripts
+python3 $R/score_run.py        --need 6 --clocks-csv gpu4.csv zE50f13_b{1..6}
+python3 $R/check_golden_run.py         --clocks-csv gpu4.csv zG50f13_g1
+python3 $R/score_run.py        --need 1 --clocks-csv gpu4.csv cloneRepo_f13_k50_r1
+python3 $R/cross_shell_check.py --root . --target cloneRepo_f13_k50_r1 [--strict-loo]
+```
+
+| 判什么 | 结果 | 关键读数 |
+|---|---|---|
+| F13@K=50 容量六轮 `zE50f13_b1..b6` | **PASS 6/6**（同一指纹分组 6/6） | 最差余量 +25.8/+26.8/+27.9/+26.8/+27.9/+27.9µs；瓶颈恒 PDSCH **347.1~349.2 / 375**；样本 28/4/4/4 全对；守卫 `on_target=31~37 other=[]` |
+| ↑ 的**时钟**这一维（硬门 D） | **实测对得上自述** | 逐轮实测 SM **均值 2515~2520MHz、峰值 2520**（112~117 采样，独立采样器 `clocks/gpu4.csv`）vs 档案自述 boost ⇒ 六轮的 boost 口径不再是"自己声明" |
+| F13@K=50 **位级** golden `zG50f13_g1` | **PASS** | `50 cells PASS`（子通道 PDSCH/PUSCH/PRACH 两轮全列）；守卫 `on_target=41 other=[]`；G1~G5 全过 |
+| 跨壳轮 `cloneRepo_f13_k50_r1`（仓库自带壳 `run_cmcc_bench.sh`，tip `a9341d1`） | **PASS 单轮** | 最差余量 **+27.9µs**，与壳自报差 0.0（余量一律复算）；时钟实测均值 2510MHz vs 自述 boost |
+| ↑ 与六轮是否**同一把尺** | **✓ 跨壳一致**（`cross_shell_check` v2026-12-24c，基线组 n=6 已机械剔除位级轮） | 八个通道 med/max 的 Δ 全部落在**同臂自身散布**内（PDSCH max Δ −0.5µs，散布 2.1µs）；**留一法带 [+26.8,+27.9] 也仍在带内** ⇒ 下一棒起把 `--strict-loo` 升成硬门，这枚已归档的跨壳轮照样站得住 |
+
+**这轮重算新增的两条限制（写清楚，别让"6/6"读成"每一维都有证据"）**：
+1. **生效亲和性无档案证据**（六轮全是 `aff=未记`，只在 AFF-HOOK 之前）⇒ 那六轮能主张"同一张卡、同一份配置、
+   同一颗二进制"，**不能**主张"当时 numa 绑定实际生效"。这正是棒4（`k50_f13s`，当前壳 `35c1b051` 六轮）要补的东西之一。
+2. **硬门 D 依赖采样流水存在**：`clocks/gpu4.csv` 是 `tools/clocklog31.sh` 常驻采样器写的，覆盖 12-23 04:56 起。
+   再往前的档案、或采样器停过的窗口，D 只能 NOCOVER（NOTE）；**别把"D 没报错"读成"D 过了"**，
+   判分器只在窗口真被覆盖时才打"实测对得上自述"。
+
+**与既有记录的对照**：数字与《调优报告》§9 及本文档 12-23 那次重算逐条吻合，**没有出现新的 PASS，也没有翻案**；
+新增的是强度 —— 同一批档案第一次在**四道硬门全开 + 独立时钟流水**下重新判过，且跨壳那枚通过了更严的留一法带。
