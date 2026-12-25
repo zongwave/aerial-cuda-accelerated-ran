@@ -874,6 +874,27 @@ bash opt/scripts/run31.sh cap "$P/cmcc/cmcc_k50.yaml" 50 mytag "$P/libs/F13"
   * 工装不在 = **静默退回旧行为**（不建档案、不改判定）：取证是附加物，不是新的硬门，
     这条由 `selftest_run31_aff_1225.sh` 的 c 例钉着（连同 a/b/d 共 9 例，0 板窗）。
 
+### 壳换代：`23eb6347` → `35c1b051`（AFF-HOOK 上线，12-25 02:02 UTC 部署到 `.31:tools/run31.sh`）
+
+* **变了什么**：壳多了 21 行 `AFF-HOOK` —— 每轮从 bench 本体的 `/proc/<pid>/…` 往上取 measure 现拼的
+  `numactl --cpunodebind=N --membind=N`（`numactl` exec 掉自己 ⇒ 前缀只在**父层** cmdline 留痕），
+  落到轮目录 `$OUT/effective_affinity.txt`，于是 `score_run.py` 能写 `aff=numa4/4` 而不是 `aff=未记`。
+  **零跑分行为改动**：只多读 `/proc`，不碰 bench 命令行、不碰 yaml、不碰锁频、不碰 GPU。
+  认 bench 靠 `/proc/<pid>/exe` 而不是 cmdline（`sh -c` 那层含同样字样，认 cmdline 会把父层数成一次采样）。
+* **身份后果（这才是要单独立一节的原因）**：`harness_md5` 换代 ⇒ **此后每一轮自成一组**，
+  与档案里 `harness=md5:23eb6347` 的那批轮**永远凑不进同一枚 `--need 6`**。
+  已经凑齐的组（F13 六轮、C6 六轮）不受影响，仍按原指纹记账。
+* **部署与回退**：板上 `~/wzong/workspace/airan/tools/run31.sh` md5 = `35c1b051696c947bdd95ff5812230eaa`
+  （= 仓库 tip `opt/scripts/run31.sh`，cherry-pick 自臂支 `run31-aff-1225@8d51235`）；
+  旧版原样留在同目录 `run31.sh.bak_md5_23eb6347_1225`。
+  工装 `opt/scripts/aff_capture_1225.sh`（md5 `7f026746325c8e5b119125ec54b7b1d6`）同步到 `tools/`；
+  **钩子找不到工装就静默退回旧行为**（少一份证据，绝不编一份）；`rc=3`（这轮真没绑核）也是有效结论，
+  按**尝试**计数最多 3 次，`rc=4`（进程刚走）不烧预算。
+* **自检**：`bash opt/scripts/selftest_run31_aff_1225.sh` **9/9**、`bash opt/scripts/selftest_aff_1225.sh` **22/22**
+  （假 `/proc` + gcc 现编的真 ELF 假 bench；每次调用必须显式带 `PROC_ROOT=`，漏一次就读到宿主机真进程）。
+* **还没闭合的一条（别当成已完成）**：换代之后的第一组六轮**还没跑** ⇒ "新壳也能复现 K=50"目前**没有**直接证据，
+  手上只有"旧壳六轮 6/6 PASS + 仓库壳跨壳一致"。要拿新壳再凑一组才算把这条闭合（≈38min/轮，排同一条 FIFO）。
+
 ## 还没结的账（写在这里，别当成已完成）
 
 * ~~`[PDBG]` 关掉之后死锁~~ —— **已否证，是我误判**（12-22 更正，别照着错误的东西去改代码）：
