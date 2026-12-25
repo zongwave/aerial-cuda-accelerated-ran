@@ -94,6 +94,16 @@ C69PFX=zK50c69A GPU_ID=$GPU_ID WANT_UUID=$HAVE_UUID WANT_SO=deadbeef+deadbeef DR
 rc=$?
 { [ "$rc" = 2 ] && ! grep -q "R7 门" "$LOGE"; } && ck ok "E 先被臂门挡下（rc=2，没进 R7）" || ck bad "E rc=$rc，见 $LOGE"
 
+echo "== 案 F：把脚本顶上的 pipefail 去掉 ⇒ R7 必须**照样**拦（rc 的取法不许依赖 shell 选项）"
+FMUT=$WORK/k52probe_no_pipefail.sh
+sed 's/^set -uo pipefail$/set -uo /' "$SRC" > "$FMUT"
+if grep -q "^set -uo pipefail$" "$FMUT"; then ck bad "F 变异没生效（set 行没被改掉）"; else
+  mk6 zK50c69F 340 1180 1140 345
+  LOGF=$WORK/F.log
+  C69PFX=zK50c69F GPU_ID=$GPU_ID WANT_UUID=$HAVE_UUID WANT_SO=$WANT_SO DRY=1 AIRAN_ON_31=$P bash "$FMUT" >"$LOGF" 2>&1
+  grep -q "数值条件不满足（rc=6）" "$LOGF" && ck ok "F 没有 pipefail 也照样拦" || ck bad "F 静默放行 = R7 还在依赖 pipefail，见 $LOGF"
+fi
+
 echo "自检 $ok/$((ok+bad))$([ "$bad" != 0 ] && echo '  ← 有 FAIL，别把 K=52 交出去')"
 echo "  合成档案留在 $WORK（不删，便于复查）"
 [ "$bad" = 0 ]

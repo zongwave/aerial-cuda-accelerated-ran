@@ -152,7 +152,9 @@ p5_gate() {
     dirs+=("$dir")
   done
   if [ "$miss" != 0 ]; then log "R7 门：$pfx 六轮里缺 $miss 枚 summary.txt ⇒ 无档可判"; return 4; fi
-  python3 - "${dirs[@]}" <<'PY' 2>&1 | tee -a "$OUTLOG"
+  # ⚠ 同 k53probe：先落文件拿 rc，再 tee —— 别让门 depends on `pipefail`（详见 OPTIMIZATIONS §5.5.38）
+  local rf="$P/runs31/k52probe_1225/readout_$$.txt"
+  python3 - "${dirs[@]}" <<'PY' >"$rf" 2>&1
 import json, os, sys
 BUD = {"PDSCH": 375.0, "PUSCH1": 1250.0, "PUSCH2": 1250.0, "PRACH": 1196.0}
 N = {"PDSCH": 28, "PUSCH1": 4, "PUSCH2": 4, "PRACH": 4}
@@ -184,7 +186,8 @@ print("[R7] C69@K=50 六轮：池化 PDSCH max=%s 全局最差余量=%s（门：
          ("%+.1f @%s" % (worst[1], worst[0])) if worst else "无"))   # ⚠ worst=(名字,余量)：顺序写反 = TypeError = 门静默变"不满足"
 raise SystemExit(0 if (dl_max is not None and dl_max <= 332.0 and worst and worst[1] >= 35.0) else 6)
 PY
-  local num=${PIPESTATUS[0]}   # ⚠ 不许用 $?：上面是 `python | tee` ⇒ $? 是 tee 的 0，数值门会**静默放行**
+  local num=$?
+  tee -a "$OUTLOG" < "$rf"
   # 三种非 0 要分开念：6=数值不达标 5=档案口径不符 其它=**脚本自己崩了**（这枚真踩过，别再冒充"不达标"）
   if [ "$num" = 6 ]; then log "R7 门：数值条件不满足（rc=6）"; return 1; fi
   if [ "$num" = 5 ]; then log "R7 门：档案口径不符（rc=5，详见上面 [R7] 行）"; return 1; fi
