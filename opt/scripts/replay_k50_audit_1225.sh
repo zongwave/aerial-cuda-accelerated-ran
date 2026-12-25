@@ -10,9 +10,18 @@
 # 判据一条都不在这里复制：全部转调仓内 score_run.py / check_golden_run.py / cross_shell_check.py。
 #
 # 用法：
-#   bash opt/scripts/replay_k50_audit_1225.sh                 # 从 .31 取档案（scp -p）再判
-#   bash opt/scripts/replay_k50_audit_1225.sh --local DIR     # 档案已在本地（DIR 下有 zE50f13_b* 与 gpu4.csv）
-# 退出码：0 = 四步全过；非 0 = 任一步没过（含"时钟没审到"——本脚本按交付口径把 D 的 NOCOVER 当失败）
+#   bash opt/scripts/replay_k50_audit_1225.sh                 # 默认 = 老那批 K=50（zE50f13_b1..b6），逐字不变
+#   bash opt/scripts/replay_k50_audit_1225.sh --local DIR     # 档案已在本地（DIR 下有各轮目录与 gpu4.csv）
+#   bash opt/scripts/replay_k50_audit_1225.sh \
+#        --rounds zK50f13s_r1,zK50f13s_r2,...  --golden zG50f13_g1 [--xshell TAG|none] [--ctrl TAG|none]
+# 12-25 加参数化的理由：**默认名单写死 = 新批次来了只能手敲四道门**，而手敲正是本脚本要消灭的东西。
+# 棒4（F13@K50 当前壳 zK50f13s_r*）与棒5（叠加臂 zK50c69_r*）都要走同一条复算，判据一条不加一条不减。
+#
+# 顺手补上两条原来**根本没审**的硬门（都是"位级先于性能"这条纪律的机器化）：
+#   ⑥ golden 与六轮必须是**同一枚 .so**：比 `so_attr` 里 libcuphy*.so 的 md5 集合。
+#      不做这条，"golden 过了"可能是在替另一枚库背书——叠臂换的就是这两枚 .so。
+#   ⑦ 取档案到底有没有带 -p：比对本地与板上 `summary.txt` 的 mtime，不一致直接 rc=9。
+#      原先只在脚本头写了一句"必须 -p"的口头纪律，靠人记得 —— 而它失手的形状恰恰是**继续印 PASS**。
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 S=$REPO/opt/scripts
@@ -21,37 +30,85 @@ RUNS31=${RUNS31:-~/wzong/workspace/airan/runs31}
 LOCAL=""
 [ "${1:-}" = "--local" ] && { LOCAL=${2:-}; shift 2; }
 
-ROUNDS=(zE50f13_b1 zE50f13_b2 zE50f13_b3 zE50f13_b4 zE50f13_b5 zE50f13_b6)
-GOLDEN=zG50f13_g1
-XSHELL=cloneRepo_f13_k50_r1
-fail=0
+# say/step/fail **必须**在参数解析之前定义：未知参数、--need 笔误这些**报错路径**本身就调 say，
+# 定义在后面 ⇒ 报错信息还没印出来先炸 "say: 未找到命令"，把真正的诊断盖掉（12-25 实测踩到）。
 say() { printf '%s\n' "$*"; }
 step() { say ""; say "======== $* ========"; }
+fail=0
+
+# 默认 = 12-24 那批 K=50 交付证据（不带参数时行为与逐字节等价于旧版）
+ROUNDS_CSV_DEFAULT="zE50f13_b1,zE50f13_b2,zE50f13_b3,zE50f13_b4,zE50f13_b5,zE50f13_b6"
+ROUNDS_CSV=${ROUNDS_CSV:-$ROUNDS_CSV_DEFAULT}
+GOLDEN=${GOLDEN:-zG50f13_g1}
+XSHELL=${XSHELL:-cloneRepo_f13_k50_r1}
+CTRL=${CTRL:-none}
+BUILDCHECK=${BUILDCHECK:-on}   # on=审"tip 编出来的 == 锚点上逐指令核过的那份交付库"；探针批可 off（审的是别的命题）
+NEED=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rounds) ROUNDS_CSV=$2; shift 2 ;;
+    --golden) GOLDEN=$2; shift 2 ;;
+    --xshell) XSHELL=$2; shift 2 ;;
+    --ctrl)   CTRL=$2; shift 2 ;;
+    --build-check) BUILDCHECK=$2; shift 2 ;;
+    --need)   NEED=$2; shift 2 ;;
+    *) say "未知参数：$1（可用 --rounds/--golden/--xshell/--ctrl/--need/--local）"; exit 2 ;;
+  esac
+done
+IFS=',' read -r -a ROUNDS <<< "$ROUNDS_CSV"
+[ "${#ROUNDS[@]}" -ge 1 ] || { say "--rounds 是空的"; exit 2; }
+[ -n "$NEED" ] || NEED=${#ROUNDS[@]}
+[ "$NEED" -le "${#ROUNDS[@]}" ] || { say "--need($NEED) 比档案轮数(${#ROUNDS[@]}) 还大 ⇒ 必是笔误"; exit 2; }
+say "口径：轮次=[${ROUNDS_CSV}]  need=$NEED  轮数=${#ROUNDS[@]}  golden=$GOLDEN  跨壳=$XSHELL  对照=$CTRL  构建侧=${BUILDCHECK}"
 
 if [ -n "$LOCAL" ]; then
   D=$LOCAL
   [ -d "$D" ] || { say "本地目录不存在：$D"; exit 2; }
   CSV=${CSV:-$D/gpu4.csv}
 else
-  D=$REPO/optwork/audit_$(date -u +%m%d_%H%M)
+  # 落盘根**不许**在 git 工作树里：档案副本一旦混进 `git status`，下一步就是手滑提交进 fork。
+  OUTROOT=${OPTWORK:-$HOME/wzong/workspace/airan/optwork}
+  [ -d "$(dirname "$OUTROOT")" ] || OUTROOT=/var/tmp
+  D=$OUTROOT/audit_$(date -u +%m%d_%H%M)
   mkdir -p "$D" || exit 2
   step "取档案（**必须 -p**，理由见脚本头）"
   # shellcheck disable=SC2029
-  for t in "${ROUNDS[@]}" "$GOLDEN" "$XSHELL"; do
+  WANT=("${ROUNDS[@]}")
+  [ "$GOLDEN" = none ] || WANT+=("$GOLDEN")   # none = 本批位级不审（占位符不是目录名，不能喂给 scp）
+  [ "$XSHELL" = none ] || WANT+=("$XSHELL")
+  for t in "${WANT[@]}"; do
     scp -p -q -r "$BOARD:$RUNS31/$t" "$D/" || { say "取不到 $t"; exit 2; }
   done
   CSV=$D/gpu4.csv
   scp -p -q "$BOARD:$RUNS31/clocks/gpu4.csv" "$CSV" || { say "取不到时钟流水 ⇒ 硬门 D 无从谈起"; exit 2; }
+  [ "$CTRL" = none ] || { scp -p -q -r "$BOARD:$RUNS31/$CTRL" "$D/" || say "NOTE 对照轮 $CTRL 没取到（对照不参与 --need，缺了只影响漂移判断）"; }
+  step "⑦ 取档案到底有没有带 -p（本地 mtime vs 板上 mtime）"
+  # 为什么单独审：硬门 D 对老档案退化成"用 mtime 反推时钟窗口"，而 NOCOVER 只是 NOTE 不判 FAIL ⇒
+  # 丢了 -p 的人看到的是满屏 PASS，只有逐行读才发现时钟那一维没审。这里直接对账两边 mtime。
+  MTIME_BAD=0
+  REMOTE_LIST=$(for t in "${ROUNDS[@]}" "$GOLDEN"; do [ "$t" = none ] || printf '%s\n' "$t"; done)
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    R=$(ssh -o BatchMode=yes "$BOARD" "stat -c %Y $RUNS31/$t/summary.txt 2>/dev/null" 2>/dev/null | tr -d '[:space:]')
+    L=$(stat -c %Y "$D/$t/summary.txt" 2>/dev/null || echo "")
+    if [ -z "$R" ] || [ -z "$L" ]; then say "   NOTE $t：有一边取不到 mtime（板上被清理？本地没落盘？）"; continue; fi
+    if [ $(( R > L ? R - L : L - R )) -gt 2 ]; then
+      say "   FAIL $t：本地 mtime=$L 板上 mtime=$R ⇒ **这次拷贝没带 -p**，硬门 D 的时钟窗口会是假的"
+      MTIME_BAD=1
+    fi
+  done <<< "$REMOTE_LIST"
+  [ "$MTIME_BAD" = 0 ] && say "   ⇒ 全部一致（±2s）：mtime 保住了，硬门 D 的窗口兜底可信" \
+                        || { say "   ⇒ 重取：scp -p；本次判定不作为交付依据"; exit 9; }
 fi
 cd "$D" || exit 2
 say "档案目录 $D    时钟流水 $CSV（$(($(wc -l < "$CSV") - 1)) 行采样）"
 
-step "① 容量六轮（硬门 A 样本数 / B 守卫自证 / C 指纹 / D 时钟实测，--need 6）"
-python3 "$S/score_run.py" --need 6 --clocks-csv "$CSV" "${ROUNDS[@]}" | tail -4
+step "① 容量轮（硬门 A 样本数 / B 守卫自证 / C 指纹 / D 时钟实测，--need $NEED）"
+python3 "$S/score_run.py" --need "$NEED" --clocks-csv "$CSV" "${ROUNDS[@]}" | tail -4
 [ ${PIPESTATUS[0]} -eq 0 ] || { say "① 没过"; fail=1; }
 
 step "② D 到底审没审（NOCOVER 只 NOTE，所以必须单独摘一遍）"
-python3 "$S/score_run.py" --need 6 --clocks-csv "$CSV" --require-clock-audit "${ROUNDS[@]}" >D_full.txt 2>&1
+python3 "$S/score_run.py" --need "$NEED" --clocks-csv "$CSV" --require-clock-audit "${ROUNDS[@]}" >D_full.txt 2>&1
 RC_D=$?
 grep -oE "时钟实测对得上自述（[^）]*）" D_full.txt | sed 's/^/   /'
 N_AUDIT=$(grep -c "时钟实测对得上自述" D_full.txt)
@@ -68,14 +125,54 @@ python3 "$S/check_golden_run.py" --clocks-csv "$CSV" "$GOLDEN" | tail -3
 [ ${PIPESTATUS[0]} -eq 0 ] || { say "③ 没过"; fail=1; }
 
 step "④ 跨壳：仓库自带壳那一轮与六轮是否同一把尺（含留一法带）"
-python3 "$S/cross_shell_check.py" --root . --target "$XSHELL" --strict-loo | tail -6
-[ ${PIPESTATUS[0]} -eq 0 ] || { say "④ 没过"; fail=1; }
+if [ "$XSHELL" = none ]; then
+  say "   本批没有跨壳档案（--xshell none）⇒ **这一维没审**：不许据此说「不同跑分壳也复现了」"
+else
+  python3 "$S/cross_shell_check.py" --root . --target "$XSHELL" --strict-loo | tail -6
+  [ ${PIPESTATUS[0]} -eq 0 ] || { say "④ 没过"; fail=1; }
+fi
 
 step "⑤ 构建侧继承：tip 编译 == 锚点上逐指令核过的那份交付库？"
-bash "$S/repro_anchor_check_1225.sh" | tail -3
-[ ${PIPESTATUS[0]} -eq 0 ] || { say "⑤ 等式已降级为待重放（构建树路径被动过）"; fail=1; }
+if [ "$BUILDCHECK" = off ]; then
+  say "   本批按 --build-check off 跳过 ⇒ **这一维没审**：不许拿本输出说「clone 出来能复现交付库」"
+else
+  bash "$S/repro_anchor_check_1225.sh" | tail -3
+  [ ${PIPESTATUS[0]} -eq 0 ] || { say "⑤ 等式已降级为待重放（构建树路径被动过）"; fail=1; }
+fi
+
+step "⑥ 位级与容量是不是同一枚 .so（golden 的 so_attr vs 各轮 so_attr）"
+if [ "$GOLDEN" = none ]; then
+  say "   没给 golden（--golden none）⇒ 位级那一维没审，本脚本**不能**被引用为「位级通过」的证据"
+else
+  SO_G=$(grep -h "^\([0-9a-f]\{8\}\) .*libcuphy" "$GOLDEN/so_attr" 2>/dev/null | awk '{print $1}' | sort | paste -sd+)
+  say "   golden $GOLDEN : ${SO_G:-读不到 so_attr}"
+  SO_BAD=0
+  for t in "${ROUNDS[@]}"; do
+    SOT=$(grep -h "^\([0-9a-f]\{8\}\) .*libcuphy" "$t/so_attr" 2>/dev/null | awk '{print $1}' | sort | paste -sd+)
+    if [ "$SOT" != "$SO_G" ]; then say "   FAIL $t : ${SOT:-读不到} ≠ golden 的 ${SO_G:-读不到}"; SO_BAD=1
+    else say "   OK   $t : $SOT"; fi
+  done
+  [ "$SO_BAD" = 0 ] || { say "   ⇒ golden 替不了这枚库：位级必须重跑，容量轮作废（位级先于性能）"; fail=1; }
+fi
+if [ "$CTRL" != none ] && [ -s "$CTRL/summary.txt" ]; then
+  step "对照轮（窗口漂移原料，**不参与 --need**）：$CTRL"
+  python3 "$S/score_run.py" --need 1 --clocks-csv "$CSV" "$CTRL" | tail -2
+fi
 
 say ""
-[ $fail -eq 0 ] && say "总判：✓ 五步全过（四道硬门 + 时钟实审 + 跨壳留一法 + 构建继承）" \
-                || say "总判：✗ 有步骤没过 —— 见上面带 ✗/没过 字样的那一步"
+# 总判**必须**把"没审的维度"摊开写：否则跳过 ④⑤ 之后仍印一行"全过（…跨壳留一法 + 构建继承…）"，
+# 本脚本就成了它自己反对的那种工具——屏幕上写着 PASS，某一维其实压根没碰。
+SKIPS=()
+[ "$XSHELL" = none ]    && SKIPS+=("④跨壳")
+[ "$BUILDCHECK" = off ] && SKIPS+=("⑤构建继承")
+[ "$GOLDEN" = none ]    && SKIPS+=("③位级golden+⑥同库")
+[ -n "$LOCAL" ]         && SKIPS+=("⑦mtime对账(--local 无法与板上比对)")
+if [ $fail -ne 0 ]; then
+  say "总判：✗ 有步骤没过 —— 见上面带 ✗/没过 字样的那一步"
+elif [ ${#SKIPS[@]} -gt 0 ]; then
+  say "总判：△ 已审的维度全过，但**未审：** ${SKIPS[*]}"
+  say "      ⇒ 引用本输出时不许声称这些维度已通过（缺维度 ≠ 通过）"
+else
+  say "总判：✓ 全过（四道硬门 + 时钟实审 + 位级同库 + 跨壳留一法 + 构建继承 + mtime 对账）"
+fi
 exit $fail
