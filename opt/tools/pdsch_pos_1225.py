@@ -113,7 +113,10 @@ def family_k(label):
     m = re.search(r"[Kk](\d{2,3})", label)
     if not m:
         return label, None
-    return label[:m.start()] or label, int(m.group(1))
+    # 分隔符不算家族名的一部分：`F13@K50` / `F13_K50` / `F13-K50` 与 `F13K50` 必须是**同一族**。
+    # 早先直接 label[:m.start()] ⇒ 家族成了 "F13@"，`--slope F13` 于是报"同族只有 K=无"，
+    # 明明手里有 K50/K51 两臂却算不出斜率（不猜是对的，但因为一个 @ 而拒算是自伤）。
+    return (label[:m.start()].rstrip("@_-/.+") or label), int(m.group(1))
 
 
 def selftest():
@@ -185,6 +188,41 @@ def selftest():
     ck("外推表：PUSCH2 还能加 +1→K52（max 基与 mean 基同判）",
        out.count("+1→K52") >= 2)
     ck("外推总结行点名先撞线通道", "先撞线的是 PDSCH" in out or "先撞线：PDSCH" in out)
+    # 家族名里的分隔符：`F13@K50` 早先被切成家族 "F13@" ⇒ --slope F13 明明手上有 K50/K51 两点
+    # 却报"同族只有 K=无"。不猜是对的，但因为一个 @ 而拒算是自伤。
+    ck("family_k 认分隔符：F13@K50 / F13_K51 / F13-K52 / F13K50 同属 F13",
+       family_k("F13@K50") == ("F13", 50) and family_k("F13_K51") == ("F13", 51)
+       and family_k("F13-K52") == ("F13", 52) and family_k("F13K50") == ("F13", 50),
+       (family_k("F13@K50"), family_k("F13_K51")))
+    ck("family_k 不把 C69onf13 这种带尾巴的名字切错",
+       family_k("C69onf13@K50") == ("C69onf13", 50), family_k("C69onf13@K50"))
+    argv2 = ["pdsch_pos", "--ch", "ALL", "--slope", "F13",
+             "--arm", "F13@K50=" + os.path.join(base, "F13K50_r1"),
+             "--arm", "F13@K51=" + os.path.join(base, "F13K51_r1")]
+    buf2, ebuf2 = io.StringIO(), io.StringIO()
+    argv_save = sys.argv
+    try:
+        sys.argv = argv2
+        with contextlib.redirect_stdout(buf2), contextlib.redirect_stderr(ebuf2):
+            main()
+    finally:
+        sys.argv = argv_save
+    out2 = buf2.getvalue()
+    ck("--slope F13 对带 @ 的标签也算得出斜率（曾因分隔符退化成「同族只有 K=无」）",
+       "+160.0" in out2 and "同族只有" not in out2, out2.strip().splitlines()[:1])
+    # 上行链只有一个位置桶 ⇒ 必须自己声明"这不是逐槽分解"，否则 +0.0% 会被读成"上行没有位置效应"
+    argv3 = ["pdsch_pos", "--ch", "PUSCH1", "--arm", "F13@K50=" + os.path.join(base, "F13K50_r1")]
+    buf3, ebuf3 = io.StringIO(), io.StringIO()
+    argv_save = sys.argv
+    try:
+        sys.argv = argv3
+        with contextlib.redirect_stdout(buf3), contextlib.redirect_stderr(ebuf3):
+            main()
+    finally:
+        sys.argv = argv_save
+    out3 = buf3.getvalue()
+    ck("单桶链（上行）自己声明「这一列不是逐槽分解」",
+       "不是逐槽分解" in out3 and "UL_POS" in out3, out3.strip().splitlines()[-1:])
     print("  -> 合成档案留在 %s" % base)
     print("自检 %d/%d%s" % (ok, ok + bad, "  ← 有 FAIL，别把数当结论" if bad else ""))
     return 1 if bad else 0
@@ -255,6 +293,10 @@ def main():
             print("%-10s" % label[:10] + "".join(
                 "%+10.1f%%" % (100.0 * (st.mean(d["per_pos"][p]) / gm - 1.0)) for p in pos_list)
                 + "%22s" % "-")
+        if len(pos_list) == 1:
+            print("   （本链只有 1 个位置桶：slots() 对所有非 PDSCH 通道固定记 UL_POS=%d ⇒ "
+                  "这一列**不是逐槽分解**，那个 +0.0%% 也不等于「上行没有位置效应」；"
+                  "要看上行逐槽差异，得先在跑分壳里把槽号落进档案）" % UL_POS)
         if len(pos_list) > 1:
             print("-- 逐位置 max（跨轮跨帧取最差）--")
             for label, d in arms.items():

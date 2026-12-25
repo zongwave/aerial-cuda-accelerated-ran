@@ -2456,7 +2456,7 @@ bash opt/scripts/replay_k50_audit_1225.sh --local <档案目录> \
    才拿得到（`K=${K:?}` 在参数分支之前），不带 K 会先死在必需变量上，此时管道后面的 `$?` 是 `tail` 的。
 5. **棒8 已挂**（不抢卡）：同日的仓库壳 K=50 一轮 `cloneRepo_f13s_k50_r1`，`enqueue_1224.sh`
    （板上 pid `2929049`）等棒7 收摊后起，死线 12-26 06:00Z，过点 `rc=8` 空手而归也不跑半截轮；
-   `.30` 侧 `optwork/waittag_xshell_sameday_1225.sh`（pid `4048589`）负责 `scp -p` 取档 +
+   `.30` 侧 `optwork/waittag_xshell_sameday_1225.sh`（pid `4048589`；正本已入仓 `opt/scripts/`，两份同一枚 md5 `c532549d`）负责 `scp -p` 取档 +
    `cross_shell_check.py --strict-loo`。**判据在出数前先拿 12-24 那轮冒烟跑通**（rc=0），
    免得夜里等来一句「脚本自己崩了」。出数并通过后，§5.5.42 第 2 条那句「跨壳那轮早一天」才允许改成
    「同日已确认」；不通过则照实保留那句话。
