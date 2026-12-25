@@ -60,6 +60,7 @@ DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-20} * 3600 ))
 SETTLE=${SETTLE:-10}
 # ⚠ 名单里**不许**出现本脚本自己的名字（pgrep -af 匹配整条 cmdline ⇒ 自匹配＝互等成环）
 PATT_BUSY='f13k50_1224\.sh|f13chain_1224\.sh|c69k50cap_1225\.sh|k51chain_1225\.sh|cap_k51_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
+MOCK=${MOCK:-0}   # MOCK=1：走完轮次循环但不取锁/不碰调频/不起 bench（只给自检用）
 DRY=${DRY:-0}
 log() { echo "$(date -u +%FT%TZ) [K52] $*" | tee -a "$OUTLOG"; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
@@ -96,6 +97,7 @@ wait_window() {
   done
 }
 unlock() {
+  if [ "$MOCK" = 1 ]; then log "MOCK=1 ⇒ 不取锁、不碰调频（只给自检走全流程用）"; return 0; fi
   wait_window || return 3
   local now=$(q) r=$(rgc); sleep "$SETTLE"; local after=$(q)
   if [ "$r" = 0 ]; then log "还原默认调频（-rgc）rc=0；clocks.sm=${now}MHz → ${after}MHz（boost 口径）"
@@ -105,6 +107,7 @@ unlock() {
 round() {
   local tag=$1
   if [ -s "$P/runs31/$tag/summary.txt" ]; then log "$tag 已有 summary.txt ⇒ **拒绝覆盖已到手档案**（换 tag 续跑）"; return 7; fi
+  if [ "$MOCK" = 1 ]; then log "MOCK=1 ⇒ 本轮不起 bench（读数直接用已到手档案）"; return 0; fi
   flock "$LOCKF" -c "BENCHDIR=$BENCHDIR GPU_ID=$GPU_ID bash $P/tools/run31.sh cap $YAML $K $tag $LIB" 2>&1 | tee -a "$OUTLOG"
   return "${PIPESTATUS[0]}"
 }

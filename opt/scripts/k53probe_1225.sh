@@ -61,6 +61,7 @@ DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-20} * 3600 ))
 SETTLE=${SETTLE:-10}
 # ⚠ 名单里**不许**出现本脚本自己的名字（pgrep -af 匹配整条 cmdline ⇒ 自匹配＝互等成环）
 PATT_BUSY='f13k50_1224\.sh|f13chain_1224\.sh|c69k50cap_1225\.sh|k51chain_1225\.sh|k52probe_1225\.sh|cap_k51_1223\.sh|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu '
+MOCK=${MOCK:-0}   # MOCK=1：走完轮次循环但不取锁/不碰调频/不起 bench（只给 selftest 用；真跑不许带）
 DRY=${DRY:-0}
 log() { echo "$(date -u +%FT%TZ) [K53] $*" | tee -a "$OUTLOG"; }
 q()  { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
@@ -181,6 +182,7 @@ wait_window() {
   done
 }
 unlock() {
+  if [ "$MOCK" = 1 ]; then log "MOCK=1 ⇒ 不取锁、不碰调频（只给自检走全流程用）"; return 0; fi
   wait_window || return 3
   local now=$(q) r=$(rgc); sleep "$SETTLE"; local after=$(q)
   if [ "$r" = 0 ]; then log "还原默认调频（-rgc）rc=0；clocks.sm=${now}MHz → ${after}MHz（boost 口径）"
@@ -190,6 +192,7 @@ unlock() {
 round() {
   local tag=$1
   if [ -s "$P/runs31/$tag/summary.txt" ]; then log "$tag 已有 summary.txt ⇒ **拒绝覆盖已到手档案**（换 tag 续跑）"; return 7; fi
+  if [ "$MOCK" = 1 ]; then log "MOCK=1 ⇒ 本轮不起 bench（读数直接用已到手档案）"; return 0; fi
   flock "$LOCKF" -c "BENCHDIR=$BENCHDIR GPU_ID=$GPU_ID bash $P/tools/run31.sh cap $YAML $K $tag $LIB" 2>&1 | tee -a "$OUTLOG"
   return "${PIPESTATUS[0]}"
 }
@@ -200,7 +203,7 @@ for i in $(seq 1 "$ROUNDS"); do
   tag="${PFX}_p$i"
   log "第 $i/$ROUNDS 轮 $tag 起跑（K=$K）"
   round "$tag"; rc=$?
-  GATE_MARGIN=15.0 readout "$P/runs31/$tag"; local rrcc=$?
+  GATE_MARGIN=15.0 readout "$P/runs31/$tag"; rrcc=$?   # ⚠ 这里在**函数体外**，写 `local` 会 "can only be used in a function" ⇒ rrcc 变未绑定 ⇒ set -u 直接退出（DRY 演习走不到这行，12-25 差点带到夜里）
   [ "$rrcc" != 0 ] && log "本轮读数 rc=$rrcc（6=不达标 / 5=口径不符 / 其它=读数异常）"
   got=$(python3 "$P/tools/score_run.py" --need 1 --clocks-csv "$P/runs31/clocks/gpu4.csv" \
           "$P/runs31/$tag" 2>&1 | awk -v t="$tag" '$1==t {print $2}' | head -1)

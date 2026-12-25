@@ -104,6 +104,26 @@ if grep -q "^set -uo pipefail$" "$FMUT"; then ck bad "F 变异没生效（set �
   grep -q "数值条件不满足（rc=6）" "$LOGF" && ck ok "F 没有 pipefail 也照样拦" || ck bad "F 静默放行 = R7 还在依赖 pipefail，见 $LOGF"
 fi
 
+echo "== 案 G：**非 DRY 那条全流程**（MOCK=1 + SKIP_P5_GATE=1 ⇒ 不取锁/不碰调频/不起 bench）不许炸"
+mk6 zK50c69G 330 1180 1140 345
+python3 - "$P/runs31" zK52c69G <<'PY'
+import json, os, sys
+root, pfx = sys.argv[1:3]
+for i in (1, 2):
+    d = os.path.join(root, "%s_p%d" % (pfx, i)); os.makedirs(d, exist_ok=True)
+    v = lambda mx, c: [float(mx) - 6.0 * k for k in range(c - 1)] + [float(mx)]
+    json.dump({"testConfig": {"stub": 1}, "52+00": {"PDSCH": v(330, 28), "PUSCH1": v(1180, 4),
+               "PUSCH2": v(1140, 4), "PRACH": v(345, 4)}}, open(os.path.join(d, "result.json"), "w"))
+PY
+LOGG=$WORK/G.log
+# ⚠ LC_ALL=C：bash 报错文字跟着 locale 走（本机中文），只 grep 英文等于没检
+PFX=zK52c69G ROUNDS=2 SKIP_P5_GATE=1 GATE_REASON="selftest G 案（只为走通非 DRY 路径）" MOCK=1 LC_ALL=C \
+  GPU_ID=$GPU_ID WANT_UUID=$HAVE_UUID WANT_SO=$WANT_SO AIRAN_ON_31=$P bash "$SRC" >"$LOGG" 2>&1
+grep -qE "can only be used in a function|只能在函数中使用|unbound variable|未绑定的变量|syntax error|语法错误" "$LOGG" \
+  && ck bad "G 全流程炸了（shell 层错误），见 $LOGG" || ck ok "G 全流程没有 shell 层错误（真跑路径被这条路盖住）"
+grep -q "显式 SKIP_P5_GATE=1" "$LOGG" && grep -q "理由：selftest G" "$LOGG" && ck ok "G 走显式跳门那条路，理由进了日志" || ck bad "G 没打跳门警告，见 $LOGG"
+[ -s "$P/runs31/k52probe_1225/VERDICT" ] && ck ok "G 的 VERDICT 落盘（含出数前写死的 R4/R5 原文）" || ck bad "G 没有 VERDICT，见 $LOGG"
+
 echo "自检 $ok/$((ok+bad))$([ "$bad" != 0 ] && echo '  ← 有 FAIL，别把 K=52 交出去')"
 echo "  合成档案留在 $WORK（不删，便于复查）"
 [ "$bad" = 0 ]

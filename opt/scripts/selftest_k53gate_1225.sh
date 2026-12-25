@@ -105,6 +105,23 @@ if grep -q "^set -uo pipefail$" "$GMUT"; then ck bad "G 变异没生效（set �
   grep -q "数值不达标（rc=6）" "$LOGG" && ck ok "G 没有 pipefail 也照样拦（rc 取法与 shell 选项无关）" || ck bad "G 静默放行 = 门还在依赖 pipefail，见 $LOGG"
 fi
 
+echo "== 案 H：**非 DRY 那条全流程**（MOCK=1 + FORCE_GATE=1 ⇒ 不取锁/不碰调频/不起 bench）不许炸"
+mk2 zK53c69H 330 1180 1140 345
+LOGH=$WORK/H.log; RCH=$WORK/H.rc
+# ⚠ LC_ALL=C：bash 的报错文字跟着 locale 走（本机是中文），只 grep 英文等于没检
+PFX=zK53c69H MOCK=1 FORCE_GATE=1 GATE_REASON="selftest H 案（合成档案，只为走通非 DRY 路径）" LC_ALL=C \
+  GPU_ID=$GPU_ID WANT_UUID=$HAVE_UUID WANT_SO=$WANT_SO AIRAN_ON_31=$P bash "$SRC" >"$LOGH" 2>&1
+echo $? > "$RCH"
+if grep -qE "can only be used in a function|只能在函数中使用|unbound variable|未绑定的变量|syntax error|语法错误" "$LOGH"; then
+  ck bad "H 全流程炸了（shell 层错误），见 $LOGH"
+else
+  ck ok "H 全流程没有 shell 层错误（函数体外 local 那枚只在真跑路径上现形的坑被这条路盖住）"
+fi
+grep -q "显式 FORCE_GATE=1" "$LOGH" && grep -q "理由：selftest H" "$LOGH" && ck ok "H 走的是显式跳门那条路，且理由被打进日志" || ck bad "H 没打出 FORCE_GATE 警告，见 $LOGH"
+grep -q "拒绝覆盖已到手档案" "$LOGH" && ck ok "H 撞到'已有档案拒覆盖'那道保护" || ck bad "H 没走拒覆盖分支，见 $LOGH"
+[ -s "$P/runs31/k53probe_1225/VERDICT" ] && ck ok "H 的 VERDICT 落盘（含 PASS=n/2 与出数前写死的预言原文）" || ck bad "H 没有 VERDICT，见 $LOGH"
+[ "$(cat "$RCH")" != 0 ] && ck ok "H 最终以非 0 收场（存根档案判分器不可能给 PASS ⇒ 门不靠我手写数字）" || ck bad "H 竟然 rc=0 ⇒ 判分器被绕过了，见 $LOGH"
+
 echo "自检 $ok/$((ok+bad))$([ "$bad" != 0 ] && echo '  ← 有 FAIL，别把 K=53 交出去')"
 echo "  合成档案留在 $WORK（不删，便于复查）"
 [ "$bad" = 0 ]
