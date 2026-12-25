@@ -1,0 +1,14 @@
+# K=50 候选交付栈（E 臂 = GitHub `opt/cmcc-l20` 全新 clone 自产整栈）出货件锚点
+# 生成：12-22 18:3x UTC 于 .31，`md5sum libs/E/*.so bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench`
+# 这六件就是**产过位级 PASS 的那六件**，不是另编的：
+#   runs31/cloneE2_golden_k49/provenance.txt  记了 bench 82f41c66… / libcuphy 639ca66a… / libcuphy_ldpc e5db91ea…
+#   runs31/cloneE_k50_rc/so_attr              同上（K=50 golden 那一轮）
+# ⚠ 为什么要这么一份清单：老的交付自检 `airan/patches/check_chain.sh --ship` 锚的是 .12 上的
+#   /tmp/fuse1220 /tmp/crc1221 /tmp/mylibs_crcE /tmp/mybench_s2d —— **.12 已下线，四个目录全没了**
+#   ⇒ 迁移之后"出货件完好性"这件事实际上处于**无自检**状态。本清单 + `check_ship31.sh` 把它补回来。
+e5db91eab85ac1d8b2eba0466a3213e4  libcuphy_ldpc.so
+639ca66aebf24881471e54f963adeb96  libcuphy.so
+f979922005c10a973c72c5eea6706870  libnvlog.so
+a263e87133cf7349d4960751216284f9  libaerial_utils.so
+10032ee8ae2a0397221d916344cc3387  libfmtlog-shared.so
+82f41c6675dbca7e998f856817c9b5da  cubb_gpu_test_bench
