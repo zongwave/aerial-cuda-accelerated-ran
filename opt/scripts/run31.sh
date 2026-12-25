@@ -60,6 +60,14 @@ NUMA_ID=${NUMA_ID:-4}
 GPU_UUID=$(nvidia-smi --query-gpu=uuid --format=csv,noheader -i "$GPU_ID" | tr -d ' ')
 export CUDA_VISIBLE_DEVICES=$GPU_ID
 WATCH=$OUT/gpu_watch.txt; : > "$WATCH"
+# ---- AFF-HOOK-BEGIN（12-25 补：**生效**亲和性取证；opt/scripts/aff_capture_1225.sh 的调用方）----
+# 以前六轮档案全是 aff=未记 —— 不是"跑了没记"，是**没有任何一方写过这份档案**（缺口的由来与
+# 为什么 yaml 里的 numa: 不算证据，见 opt/BUILD_REPRO.md「跑分壳本体入库」一节末尾）。
+# 纯 /proc 读，不加板时；最多 3 份样本；工装不在就静默退回旧行为（少一份证据，绝不编一份）。
+AFF=$OUT/effective_affinity.txt
+AFF_TOOL=${AFF_TOOL:-$P/tools/aff_capture_1225.sh}
+AFF_N=0
+# ---- AFF-HOOK-END ----
 # ⚠ 认"我们的 bench"必须带上**本轮 cwd 的 vectors 路径**：只 grep 进程名会把同机别人的
 #   或自己在别的 cwd 跑的 bench（例如管道探针）一起算进来，
 #   12-22 就因此给一次完全正常的 golden 打成 GPU_GUARD_FAIL（其实是探针在 GPU#1/#2 上）。
@@ -68,6 +76,22 @@ MINE="cubb_gpu_test_bench -i $PERM/vectors"
     for p in $(pgrep -f "$MINE" 2>/dev/null); do
       nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader 2>/dev/null | grep "^$p,"
     done
+    # ---- AFF-HOOK-BEGIN（生效亲和性取证；判据在工装里，这里只负责"找到 bench 本体"）----
+    if [ "$AFF_N" -lt 3 ] && [ -r "$AFF_TOOL" ]; then
+      for p in $(pgrep -f "$MINE" 2>/dev/null); do
+        # 认 /proc/<pid>/exe，**别认 cmdline**：measure 那层 `sh -c` 的 cmdline 含同样的字样，
+        # 拿它当 bench 会把壳/父层数成一次采样；而 numactl exec 掉自己之后，前缀恰恰只在父层。
+        case "$(readlink /proc/$p/exe 2>/dev/null)" in
+          */cubb_gpu_test_bench)
+            # 计数算**尝试**而不是算成功：rc=3（这轮确实没绑核）也是有效结论，
+            # 只认 0/3 就停手 ⇒ 否则没绑核的轮会每 5s 追加一段"未绑定"，1440 圈把档案写成日志。
+            bash "$AFF_TOOL" "$p" "$AFF" >/dev/null 2>&1
+            case $? in 0 | 3) AFF_N=$((AFF_N + 1)) ;; esac   # rc=4=进程刚走 ⇒ 这次不烧预算，下一圈再试
+            break ;;
+        esac
+      done
+    fi
+    # ---- AFF-HOOK-END ----
   done > "$WATCH" 2>/dev/null ) &
 WATCH_PID=$!
 ( cd "$PERM" || exit 9
