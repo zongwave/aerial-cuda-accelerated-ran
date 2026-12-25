@@ -24,7 +24,12 @@
   G1 两个档案里都能按 `--kernel`（子串）找到 ≥1 行；且两侧命中的 **kernel 名必须完全一致**      rc=2
   G2 必需 metric（`inst_executed`、`sm__inst_executed_pipe_lsu.sum.pct…`、`gpu__time_duration.sum`、
      `Grid Size`）存在且能转成数 —— **NA/空/单位行当数据 ⇒ 直接 rc=3**（"读不到"永远不是通过）      rc=3
-  G3 两侧 `Grid Size` 必须逐维相等（否则 rc=4，除非显式 `--per-cell`）                          rc=4
+  G3 两侧 `Grid Size` 必须逐维相等；否则 rc=4，除非显式二选一：
+     · `--per-cell`（按小区数归一后再比，输出打 PERCELL）；
+     · `--cells-axis <x|y|z> --decomp-changed`（**候选本意就是改分块**：声明哪根轴是小区数，
+       门硬查该轴两侧相等 ⇒ 干的活相同 ⇒ 绝对指令数与绝对时长都可比，阈值一个不放宽；
+       该轴不等照样 rc=4。12-25 加，因为候选 12（每块 SEG 可配）天生改 grid.x，
+       旧 G3 把它和“档没对齐”混为一谈，判出 rc=4 让归因门白等一轮）                             rc=4
   G4 `inst_executed ≤ 基线 × --max-inst-ratio`（比值 <1 = 必须更少；相等 1.0 也算不过 `--strict`）  rc=1
   G5 `pipe_lsu < --max-lsu`（**严格小于**）                                                      rc=1
   G6 可选：`--max-dur-ratio`（时长比）、`--max-dur-us`（**绝对**时长上限 µs，只有 G3 已判同 grid
@@ -41,7 +46,8 @@
   ncu_gate_1224.py --base <csv|目录> --cand <csv|目录> [--kernel fused_dl_rm_and_modulation]
                    [--max-inst-ratio 0.8706] [--max-lsu 85] [--max-dur-ratio 0.95]
                    [--max-dur-us 268.5] [--max-regs N] [--require-no-spill]
-                   [--min-occ-limit-blocks N] [--inst-not-registered] [--min-launch N] [--per-cell] [--json]
+                   [--min-occ-limit-blocks N] [--inst-not-registered] [--min-launch N] [--per-cell]
+                   [--cells-axis y] [--decomp-changed] [--json]
   G7 可选 `--min-launch N`：任一侧 launch 数 < N ⇒ **rc=5 不可判定**（样本不足以判时长门）。
 
 退出码：0=过 / 1=数值不过 / 2=找不到核或两侧核名不一致 / 3=metric 缺失或非数 / 4=口径(grid)不可比
@@ -61,6 +67,7 @@ M_DUR = "gpu__time_duration.sum"
 M_REGS = "launch__registers_per_thread"
 M_SPILL = "derived__local_spilling_requests"
 M_GRID = "Grid Size"
+M_BLOCK = "Block Size"        # 只用于 G3 留痕（候选改分块时 block 常一起变）
 M_KNAME = "Kernel Name"
 M_OCC_LIMIT_REG = "launch__occupancy_limit_registers"
 K_UL_FAKE = "void eqMmseSoftDemapKernel<float, __half, __half, float, 4, 16383, 0>(Params)"
@@ -187,7 +194,8 @@ def summarize(path, kernel, tag, note=None):
                        % (tag, kernel, sorted(n[:48] for n in names)))
     r = pick(recs, tag, note)
     d = {"tag": tag, "path": path, "kernel": list(names)[0], "n_launch": len(recs),
-         "grid": grid_of(r), "inst": num(r, M_INST), "lsu": num(r, M_LSU), "dur": num(r, M_DUR),
+         "grid": grid_of(r), "block": (r.get(M_BLOCK) or "").strip().strip("()"),
+         "inst": num(r, M_INST), "lsu": num(r, M_LSU), "dur": num(r, M_DUR),
          "regs": num(r, M_REGS, must=False), "spill": num(r, M_SPILL, must=False),
          "occ_reg": num(r, M_OCC_LIMIT_REG, must=False),
          "dur_all": sorted(num(x, M_DUR) for x in recs if (x.get(M_DUR) or "").strip())}
@@ -201,6 +209,13 @@ def ratio(a, b):
 
 
 def run_gate(args):
+    # 口径声明本身也要有门：selftest 与其它脚本可以直接喂 dict，绕过 parse_args 的校验
+    if args.get("decomp_changed") and not args.get("cells_axis"):
+        raise GateFail(9, "--decomp-changed 必须同时给 --cells-axis <x|y|z>（不声明就无法验证“干的活相同”）")
+    if args.get("decomp_changed") and args.get("per_cell"):
+        raise GateFail(9, "--decomp-changed 与 --per-cell 互斥：同一轮只能用一种口径")
+    if args.get("cells_axis") and args["cells_axis"] not in ("x", "y", "z"):
+        raise GateFail(9, "cells_axis=%r 不是 x|y|z" % (args["cells_axis"],))
     launch_note = []
     base = summarize(args["base"], args["kernel"], "base", launch_note)
     cand = summarize(args["cand"], args["kernel"], "cand", launch_note)
@@ -225,16 +240,32 @@ def run_gate(args):
                            % (args["min_launch"], ", ".join(short)))
 
     # ---- G3 口径一致 ----
-    if base["grid"] != cand["grid"]:
-        msg = "grid 不同：base=%s cand=%s ⇒ 小区数不同，绝对指令数**不可比**（口径门，先补齐同档再谈判据）" % (
-            base["grid"], cand["grid"])
+    # “grid 不同”有两种**完全不同**的成因，旧版一律 rc=4 会把合法比较一起堵死：
+    #   (a) 档没对齐（小区数不同 ⇒ 干的活不同）⇒ 绝对数确实不可比；
+    #   (b) 候选本意就是改分块（每块多干几枚 TB ⇒ grid.x/Block Size 变，小区数不变）⇒ 干的活相同，
+    #       绝对指令数与绝对时长**仍然可比**，这正是候选 12 这类“每块 SEG 可配”改动的正常形状。
+    # 区分它们不能靠猜：必须由调用方显式声明小区数在哪根轴（--cells-axis）并声明 (b)（--decomp-changed），
+    # 门再硬查该轴两侧相等；不等照样 rc=4。
+    axname = args.get("cells_axis") or "y"
+    ax = {"x": 0, "y": 1, "z": 2}[axname]
+    dc = bool(args.get("decomp_changed"))
+    b_cells, c_cells = base["grid"][ax], cand["grid"][ax]
+    if base["grid"] == cand["grid"]:
+        lines.append("G3 口径      : PASS 同 grid %s" % (base["grid"],))
+    elif dc and b_cells == c_cells and b_cells > 0:
+        lines.append("G3 口径      : PASS 声明改分块：小区数(轴 %s)两侧同为 %d，grid %s→%s、block %s→%s"
+                     " ⇒ 干的活相同，绝对指令数/绝对时长仍可比（阈值未放宽）" % (
+                         axname.upper(), b_cells, base["grid"], cand["grid"],
+                         base.get("block") or "?", cand.get("block") or "?"))
+    else:
+        msg = ("grid 不同：base=%s cand=%s（按 %s 轴数小区数 = %s vs %s）⇒ 小区数不同则干的活不同，绝对指令数"
+               "**不可比**（口径门，先补齐同档再谈判据）；若候选本就是改分块而小区数相同，"
+               "用 --cells-axis <轴> --decomp-changed 显式声明" % (base["grid"], cand["grid"], axname.upper(), b_cells, c_cells))
         if not pc:
             raise GateFail(4, msg)
         lines.append("G3 口径      : WARN(显式 --per-cell 放行) " + msg)
-    else:
-        lines.append("G3 口径      : PASS 同 grid %s" % (base["grid"],))
-    base_cells = base["grid"][1] or 1
-    cand_cells = cand["grid"][1] or 1
+    base_cells = b_cells or 1
+    cand_cells = c_cells or 1
     bi = base["inst"] / (base_cells if pc else 1)
     ci = cand["inst"] / (cand_cells if pc else 1)
 
@@ -270,9 +301,10 @@ def run_gate(args):
         if not ok:
             fails.append("G6a 时长比 %.4f > %.4f" % (r_dur, args["max_dur_ratio"]))
     if args.get("max_dur_us") is not None:
-        if base["grid"] != cand["grid"]:
-            raise GateFail(4, "--max-dur-us 是绝对数门槛但两侧 grid 不同（base=%s cand=%s）⇒ 干的活不同，"
-                              "绝对数无意义（补齐同档，或改用 --max-dur-ratio）" % (base["grid"], cand["grid"]))
+        if base["grid"] != cand["grid"] and not (dc and b_cells == c_cells and b_cells > 0):
+            raise GateFail(4, "--max-dur-us 是绝对数门槛但两侧口径不可比（base=%s cand=%s，小区数轴 %s = %s vs %s）"
+                              "⇒ 干的活不同，绝对数无意义（补齐同档；或声明 --cells-axis/--decomp-changed；"
+                              "或改用 --max-dur-ratio）" % (base["grid"], cand["grid"], axname.upper(), b_cells, c_cells))
         ok = cand["dur"] <= args["max_dur_us"] + 1e-9
         lines.append("G6d 时长上限 : %s  base=%.3fus cand=%.3fus（门 ≤%.1fus）" % (
             "PASS" if ok else "FAIL", base["dur"], cand["dur"], args["max_dur_us"]))
@@ -305,11 +337,15 @@ def run_gate(args):
             fails.append("G6c 局部溢出请求 %.0f ≠ 0" % cand["spill"])
 
     verdict = "PASS" if not fails else "FAIL"
-    lines.append("VERDICT      : %s%s%s" % (verdict, " [PERCELL]" if pc else "",
+    lines.append("VERDICT      : %s%s%s%s" % (verdict, " [PERCELL]" if pc else "",
+                                            " [DECOMP 轴%s=%d]" % (axname.upper(), b_cells)
+                                            if (dc and base["grid"] != cand["grid"]) else "",
                                             "" if not fails else " ⇒ " + "；".join(fails)))
     return (0 if not fails else 1), lines, {"base": base, "cand": cand,
             "inst_ratio": r_inst, "lsu_cand": cand["lsu"], "per_cell": pc, "verdict": verdict,
             "inst_gate": "unregistered" if args.get("inst_not_registered") else "judged",
+            "cells_axis": axname, "decomp_changed": dc, "cells": [b_cells, c_cells],
+            "grid": [base["grid"], cand["grid"]], "block": [base.get("block"), cand.get("block")],
             "fails": fails}
 
 
@@ -447,6 +483,32 @@ def selftest():
          dict(base=fp("med_odd.csv"), cand=fp("med_even.csv"), max_dur_us=290.0, min_launch=3,
               kernel="eqMmseSoftDemap", inst_not_registered=True, max_lsu=85))
 
+    # ---- 12-25 追加：候选 12（每块 SEG 可配 ⇒ grid.x 天生变）这一类“声明改分块”的四例 ----
+    # CRC 两枚核的真实形状：base=(79,50,1) block=(128,1,1) vs cand=(20,50,1) block=(512,1,1)
+    def write_crc(path, grid, block, inst, lsu, dur):
+        hdr = [M_KNAME, M_GRID, M_BLOCK, M_INST, M_LSU, M_DUR, M_REGS, M_SPILL]
+        rows = [hdr, ["", "", "", "inst", "%", "us", "thread/byte/block", "request"],
+                ['"%s"' % x for x in ["crcDownlinkPdschTransportBloc", grid, block,
+                                      "%.6f" % inst, "%.6f" % lsu, "%.3f" % dur, "40", "0"]]]
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(",".join(c for c in r) for r in rows) + "\n")
+    K_CRC = "crcDownlinkPdschTransportBloc"
+    cb = fp("crc_base.csv"); cc = fp("crc_cand.csv")
+    write_crc(cb, "(79, 50, 1)", "(128, 1, 1)", 57568500, 51.4, 340.0)
+    write_crc(cc, "(20, 50, 1)", "(512, 1, 1)", 33391800, 40.0, 250.0)   # 比 = 0.58（= 候选 12 s16 预测值）
+    dcrc = dict(kernel=K_CRC, max_lsu=90, max_inst_ratio=0.85, max_dur_ratio=0.90,
+                require_no_spill=True, cells_axis="y", decomp_changed=True)
+    case("22b 声明改分块(小区数轴同) ⇒ 不比 rc=4，按绝对总量判且 0.58 过门", 0, dict(base=cb, cand=cc, **dcrc))
+    write_crc(fp("crc_cand_bad.csv"), "(20, 49, 1)", "(512, 1, 1)", 33391800, 40.0, 250.0)
+    case("22c 声明了改分块但小区数轴不等(50 vs 49) ⇒ 仍 rc=4（声明不是万能钥匙）", 4,
+         dict(base=cb, cand=fp("crc_cand_bad.csv"), **dcrc))
+    case("22d 声明改分块后绝对时长门可用：250 ≤ 260 ⇒ PASS（不比 rc=4）", 0,
+         dict(base=cb, cand=cc, max_dur_us=260.0, **dcrc))
+    dcn = dict(dcrc); dcn.pop("decomp_changed")
+    case("22e 不声明改分块 ⇒ 老行为不变（grid 不同照样 rc=4）", 4, dict(base=cb, cand=cc, **dcn))
+    case("22f 声明改分块 + --per-cell 同用 ⇒ rc=9（一轮只能一种口径）", 9,
+         dict(base=cb, cand=cc, per_cell=True, **dcrc))
+
     bad = 0
     for name, want, a in cases:
         try:
@@ -464,6 +526,13 @@ def selftest():
         ("25 认识 --min-launch（12-24 板上旧版把它当不认识的参数 ⇒ 误判候选）", 0,
          ["--base", b, "--cand", c, "--kernel", "fused_dl_rm_and_modulation",
           "--max-inst-ratio", "1.0", "--max-lsu", "85", "--min-launch", "1"]),
+        ("26 --decomp-changed 不给 --cells-axis ⇒ rc=9（不许拿声明当万能钥匙）", 9,
+         ["--base", b, "--cand", c, "--kernel", "fused_dl_rm", "--decomp-changed"]),
+        ("27 --cells-axis 认死 x|y|z（写 q ⇒ rc=9，别静默默认 y）", 9,
+         ["--base", b, "--cand", c, "--kernel", "fused_dl_rm", "--cells-axis", "q"]),
+        ("28 认识 --cells-axis y --decomp-changed（不报“不认识的参数”）", 0,
+         ["--base", b, "--cand", c, "--kernel", "fused_dl_rm_and_modulation", "--max-lsu", "85",
+          "--cells-axis", "y", "--decomp-changed"]),
     ]
     for name, want, argv in usage:
         try:
@@ -483,7 +552,8 @@ def parse_args(argv):
     a = {"max_inst_ratio": 0.8706, "max_lsu": 85.0, "kernel": "fused_dl_rm_and_modulation",
          "max_dur_ratio": None, "max_dur_us": None, "max_regs": None, "require_no_spill": False,
          "min_occ_limit_blocks": None, "inst_not_registered": False,
-         "per_cell": False, "strict": False, "json": False}
+         "per_cell": False, "strict": False, "json": False,
+         "cells_axis": None, "decomp_changed": False}
     i = 0
     while i < len(argv):
         t = argv[i]
@@ -504,8 +574,18 @@ def parse_args(argv):
             a["inst_not_registered"] = True; i += 1; continue
         if t == "--require-no-spill":
             a["require_no_spill"] = True; i += 1; continue
+        if t in ("--cells-axis",):
+            k = t[2:].replace("-", "_")
+            v = argv[i + 1].strip().lower()
+            if v not in ("x", "y", "z"):
+                raise GateFail(9, "--cells-axis 只能是 x|y|z，收到 %r" % argv[i + 1])
+            a[k] = v
+            i += 2
+            continue
         if t == "--per-cell":
             a["per_cell"] = True; i += 1; continue
+        if t == "--decomp-changed":
+            a["decomp_changed"] = True; i += 1; continue
         if t == "--strict":
             a["strict"] = True; i += 1; continue
         if t == "--json":
@@ -515,6 +595,12 @@ def parse_args(argv):
         a["min_launch"] = None
     if "base" not in a or "cand" not in a:
         raise GateFail(9, "必须同时给 --base 和 --cand")
+    if a["decomp_changed"] and not a["cells_axis"]:
+        raise GateFail(9, "--decomp-changed 必须同时给 --cells-axis <x|y|z>：不声明小区数在哪根轴，"
+                          "门就无从验证“干的活相同”，那等于把口径门当装饰")
+    if a["decomp_changed"] and a["per_cell"]:
+        raise GateFail(9, "--decomp-changed 与 --per-cell 互斥：前者判“绝对数可比”，后者是“换算后再比”，"
+                          "同一轮只能用一种口径")
     return a
 
 
