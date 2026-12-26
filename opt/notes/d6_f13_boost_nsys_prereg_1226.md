@@ -25,7 +25,7 @@
 | 诊断轮纪律 | **不判分**：不落 `result.json`/`summary.txt`，写 `DIAGNOSTIC_DO_NOT_SCORE.txt`；带 nsys 的墙钟**绝不与容量轮比绝对值** |
 | 待窗 | 不插队：场上有 `ab_shell_1226.sh` / bench / ncu / nsys ⇒ 不动；`flock` 连击 3 次才起 |
 | 工时 | 1 发 ≈ 50min（`-w 10000` 与判分档同源，不许缩） |
-| 工装 | `opt/scripts/nsys_f13_d6_1226.sh`（prof50lk 的三处受控差异版）；分析复用 `opt/scripts/dl_gap_who_1224.py --csv=` 与 `opt/tools/s6_d1d2_1225.py`、`kprof_slot_position.py` |
+| 工装 | `opt/scripts/nsys_f13_d6_1226.sh`（prof50lk 的三处受控差异版）；分析复用 `opt/tools/dl_gap_who_1224.py --csv=` 与 `opt/tools/s6_d1d2_1225.py`、`kprof_slot_position.py` |
 
 ## 2 判据（先落盘，后出数；事后不许改字）
 
