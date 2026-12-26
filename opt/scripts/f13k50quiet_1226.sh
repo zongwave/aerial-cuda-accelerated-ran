@@ -1,0 +1,145 @@
+#!/bin/bash
+# =============================================================================
+# f13k50quiet_1226.sh —— 交付臂 **F13 @K=50** 在**安静窗**里的复现六轮（口径 = boost）
+#
+# 预登记 = opt/notes/f13_k50_quiet_prereg_1226.md（出数**之前**落盘，本脚本只是执行它，一个字不改）：
+#   要回答的问题：在册 22 轮里那**唯一**一枚越线（§5.5.69）是"外部扰动落在单点"，还是"分布本身有 ~5% 尾巴"。
+#   §3 轮数：**跑满 6 轮不中途收摊**（要的是分布，不是候选死活）；例外 = 档案不合格（守卫 NA / 指纹 NA /
+#        harness rc≠0）—— 那种轮不记性能结论。
+#   §2 判定权只在 `score_run.py --need 6`（≥15µs / 样本 28·4·4·4 / other=[] / 同指纹），本脚本不自算余量。
+#   §5 每轮旁挂 §5.5.70 那件 1s 探针：输出写 runs31/<tag>_probe1s/，**不写进 rundir**（不污染被打分的档案）；
+#        探针 `taskset -c 0,1`（bench 独占 node4=64-79）；**只记录不判分**。
+#
+# 与在册 F13 轮"同一把尺"的四道身份门（任一不符 ⇒ 不起，免得把新轮次裂成第二组指纹）：
+#   臂 so = 81814e3a+fb83ddf9 ｜ YAML = 109695bd（同一份冻结件，K 由 CLI 给） ｜
+#   harness tools/run31.sh = 35c1b051（**不许改**） ｜ bench = 82f41c66
+#
+# 用法（在 .31 上跑）：
+#   setsid nohup bash tools/f13k50quiet_1226.sh >>runs31/f13k50quiet_1226.log 2>&1 </dev/null &
+#   DRY=1 只打印将做什么；UPSTREAM="pid..." 前序编排收摊才起；PROBE=0 关探针
+#   板时预算：6 轮 ×~40min ≈ 4.0~4.5h（golden 不重跑：本臂 K=50 位级在册已过，同一组 so）
+# =============================================================================
+set -uo pipefail
+P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
+GPU_ID=${GPU_ID:-4}
+LIBF13=${LIBF13:-$P/libs/F13}
+WANT_SO=${WANT_SO:-81814e3a+fb83ddf9}
+WANT_CFG=${WANT_CFG:-109695bd}
+WANT_HARNESS=${WANT_HARNESS:-35c1b051}
+WANT_BENCH=${WANT_BENCH:-82f41c66}
+UPSTREAM=${UPSTREAM:-}
+ROUNDS=${ROUNDS:-6}
+PROBE=${PROBE:-1}
+YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}   # CMCC 冻结件，**一字不改**，K 由命令行给
+CAPPFX=${CAPPFX:-zE50f13q}
+HARNESS=$P/tools/run31.sh
+BENCH=$P/bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench
+LOCKF=/tmp/gpu${GPU_ID}.flock
+OUTLOG=$P/runs31/f13k50quiet_1226.log
+PW=$(cat $HOME/.sudo_pw)
+DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-10} * 3600 ))
+# ⚠ 名单里不许出现本脚本自己的名字 f13k50quiet_1226.sh（pgrep 自匹配，12-23 踩过三次）
+PATT_BUSY='lkqueue2_1223\.sh|f13chain_1224\.sh|f13k50_1224\.sh|cap_repoN|ab_shell_1226|f13k50xsh_1226|c69k51xsh_1226|c16k50_1226|c16xsh_1226|k49repro_1225|k51chain_1225|k52probe_1225|c69k50cap_1225|nsys_f13_d6_1226|enqueue_1224|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu |/nsys '
+log() { echo "$(date -u +%FT%TZ) [F13Q] $*" | tee -a "$OUTLOG"; }
+q()    { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
+md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
+others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
+
+wait_window() {
+  while :; do
+    [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
+    for pid in $UPSTREAM; do kill -0 "$pid" 2>/dev/null && { sleep 60; continue 2; }; done
+    others_busy && { sleep 30; continue; }
+    local ok=1 _
+    for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
+    [ "$ok" = 1 ] && return 0
+    log "锁还在别人手里（或余温未散）⇒ 再等 30s"; sleep 30
+  done
+}
+
+unlock() {
+  wait_window || return 3
+  local now=$(q)
+  printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
+  sleep 3
+  log "已请求还原默认调频（-rgc）；clocks.sm=${now}MHz → $(q)MHz（boost 口径）"
+  return 0
+}
+
+probe_start() { # probe_start <tag>
+  local tag=$1 od="$P/runs31/${tag}_probe1s"
+  [ "$PROBE" = 1 ] || return 0
+  [ -f "$P/tools/inwindow_probe_1226.py" ] || { log "缺 tools/inwindow_probe_1226.py ⇒ 本轮不挂探针（不影响判分）"; return 1; }
+  mkdir -p "$od"
+  setsid nohup taskset -c 0,1 python3 "$P/tools/inwindow_probe_1226.py" \
+    --gpu "$GPU_ID" --out "$od" --dur 4200 --interval 1 </dev/null >"$od/probe.stderr" 2>&1 &
+  sleep 2
+  if pgrep -f "inwindow_probe_1226\.py --gpu $GPU_ID --out $od" >/dev/null; then
+    log "探针已起（taskset 0,1；out=${tag}_probe1s）"
+  else
+    log "⚠ 探针没起来（查 ${tag}_probe1s/probe.stderr）"
+  fi
+}
+probe_stop() { # probe_stop <tag>
+  local tag=$1 od="$P/runs31/${tag}_probe1s" n fr
+  [ "$PROBE" = 1 ] || return 0
+  pkill -f "inwindow_probe_1226\.py --gpu $GPU_ID --out $od" 2>/dev/null
+  sleep 1
+  n=$(grep -vc '^#' "$od/window_probe1s.txt" 2>/dev/null); n=${n:-0}
+  fr=$(awk '/foreign=[1-9]/' "$od/window_probe1s.txt" 2>/dev/null | wc -l)
+  log "探针收摊：$n 拍，foreign>0 的拍数=$fr（**只记录不判分**，不据此作废任何轮）"
+}
+
+round() { # round <mode> <K> <tag>
+  flock "$LOCKF" -c "BENCHDIR=$P/bench_clone GPU_ID=$GPU_ID bash $HARNESS $1 $YAML $2 $3 $LIBF13" 2>&1 \
+    | tee -a "$OUTLOG"
+  return "${PIPESTATUS[0]}"
+}
+
+# ── 身份门（出数之前先把"是不是同一把尺"钉死）────────────────────────────────
+[ -f "$LIBF13/libcuphy.so" ] && [ -f "$LIBF13/libcuphy_ldpc.so" ] || { echo "缺 $LIBF13 的两颗 so ⇒ 不起"; exit 2; }
+[ -f "$YAML" ]    || { echo "缺冻结 YAML $YAML ⇒ 不起（绝不新建配置）"; exit 2; }
+[ -f "$HARNESS" ] || { echo "缺壳 $HARNESS ⇒ 不起"; exit 2; }
+CUR_SO="$(md5_ "$LIBF13/libcuphy.so")+$(md5_ "$LIBF13/libcuphy_ldpc.so")"
+CUR_CFG=$(md5_ "$YAML"); CUR_H=$(md5_ "$HARNESS"); CUR_B=$(md5_ "$BENCH")
+bad=0
+[ "$CUR_SO"  = "$WANT_SO" ]     || { echo "臂 so 实测 $CUR_SO ≠ 在册 $WANT_SO"; bad=1; }
+[ "$CUR_CFG" = "$WANT_CFG" ]    || { echo "YAML 实测 $CUR_CFG ≠ 在册 $WANT_CFG"; bad=1; }
+[ "$CUR_H"   = "$WANT_HARNESS" ] || { echo "harness 实测 $CUR_H ≠ 在册 $WANT_HARNESS ⇒ 壳被改过 = 第二把尺"; bad=1; }
+[ "$CUR_B"   = "$WANT_BENCH" ]  || { echo "bench 实测 $CUR_B ≠ 在册 $WANT_BENCH"; bad=1; }
+if [ "$bad" = 1 ] && [ "${FORCE:-0}" != 1 ]; then
+  echo "身份门不过 ⇒ 不起。真要跑另一把尺 = 换判据 ⇒ 另写预登记（FORCE=1 只是留给调试，别拿它出结论）"; exit 2
+fi
+if [ "${DRY:-0}" = 1 ]; then
+  echo "[DRY] 臂 libs/F13($CUR_SO) K=50 口径=boost cfg=$(basename "$YAML")($CUR_CFG) 壳=$CUR_H bench=$CUR_B"
+  echo "[DRY] 轮次 ${CAPPFX}_b1..${CAPPFX}_b${ROUNDS}（不重跑 golden；在册 zE50f13_b1..b6 不动）"
+  if [ "$PROBE" = 1 ]; then echo "[DRY] 每轮旁挂 1s 探针 → runs31/<tag>_probe1s/window_probe1s.txt（taskset 0,1，不进 rundir）"; else echo "[DRY] 探针关闭"; fi
+  echo "[DRY] 判定 = python3 tools/score_run.py --need $ROUNDS <已跑各轮目录>"
+  echo "[DRY] 预登记 §3：跑满 $ROUNDS 轮不中途中断；§4 判读表出数前定死（0/1/≥2 轮 FAIL 三档）"
+  exit 0
+fi
+log "开跑：臂 F13=$CUR_SO K=50 口径=boost 探针=$PROBE 判据=score_run --need $ROUNDS（预登记 f13_k50_quiet_prereg_1226.md）"
+
+n=0
+while [ "$n" -lt "$ROUNDS" ]; do
+  n=$((n+1)); TAG=${CAPPFX}_b${n}
+  unlock || { log "放弃：等不到空窗（已完成 $((n-1)) 轮）"; n=$((n-1)); break; }
+  log "第 $n/$ROUNDS 轮 $TAG 起跑"
+  probe_start "$TAG"
+  round cap 50 "$TAG" | cat >/dev/null
+  RC=${PIPESTATUS[0]}
+  probe_stop "$TAG"
+  [ "$RC" != 0 ] && log "⚠ run31.sh rc=$RC（判分器看档案不看壳退出码 ⇒ 继续判分）"
+  TAGS=(); for i in $(seq 1 "$n"); do TAGS+=("$P/runs31/${CAPPFX}_b${i}"); done
+  V=$(python3 "$P/tools/score_run.py" --need "$ROUNDS" "${TAGS[@]}" 2>&1); VR=$?
+  { echo "---- $(date -u +%FT%TZ) K=50 已跑 $n 轮 verdict_rc=$VR"; printf '%s\n' "$V"; } >> "$OUTLOG"
+  NP=$(printf '%s\n' "$V" | awk '$2=="PASS"{c++} END{print c+0}')
+  NF=$(printf '%s\n' "$V" | awk '$2=="FAIL"{c++} END{print c+0}')
+  log "已跑 $n 轮 ⇒ verdict_rc=$VR PASS行=$NP FAIL行=$NF"
+  if [ "${NF:-0}" -ge 2 ]; then
+    log "已 $NF 轮 FAIL ⇒ 按 §4 这落在『单点扰动否证』那一档；但 §3 要求跑满 ⇒ **继续把分布跑完**（不追轮数也不省轮数）"
+  fi
+done
+log "收摊（$n/$ROUNDS 轮）。**判读按预登记 §4 的三档判读表下结论，脚本不代替人下结论**"
+printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
+log "已 -rgc，clocks.sm=$(q)MHz"
