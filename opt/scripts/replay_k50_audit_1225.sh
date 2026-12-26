@@ -12,6 +12,8 @@
 # 用法：
 #   bash opt/scripts/replay_k50_audit_1225.sh                 # 默认 = 老那批 K=50（zE50f13_b1..b6），逐字不变
 #   bash opt/scripts/replay_k50_audit_1225.sh --local DIR     # 档案已在本地（DIR 下有各轮目录与 gpu4.csv）
+#                                                              #   12-26 起 --local **也审 ⑦**：只要板上原件还在就逐轮对 mtime；
+#                                                              #   够不着板子（第三方 clone）才降级成"⑦未审"，且必须显式 --no-board-check
 #   ... 再加 --no-clock-audit                                  # 档案来自 **git clone/checkout**（mtime 已塌）时用：
 #                                                              #   ② 不审且必须进"未审"清单，别报成档案坏了
 #   bash opt/scripts/replay_k50_audit_1225.sh \
@@ -37,6 +39,41 @@ LOCAL=""
 say() { printf '%s\n' "$*"; }
 step() { say ""; say "======== $* ========"; }
 fail=0
+MTIME_STATE=ok        # ok / partial / bad / na —— 总判里"⑦ 到底审没审"必须由它决定，不许靠印象
+MTIME_N=0; MTIME_MISS=0
+
+# mtime_reconcile —— 硬门 ⑦：本地档案与板上 summary.txt 的 mtime 是否一致（±2s）。
+# 为什么 12-26 抽成函数并把名单扩大：
+#   1) 原先只有"脚本自己去板上取档"那条分支审 ⑦；`--local`（档案已在本机）整维放弃。
+#      而**跨壳那几发恰恰常常是先手工 scp -p 回来再 --local 复算的** ⇒ 最需要这一维的那批档案没人审。
+#   2) 原先对账名单 = ROUNDS + GOLDEN，**跨壳轮与对照轮从来不在名单里** ⇒ 跨壳档案忘带 -p 不会被拦。
+# 名单现在统一 = ROUNDS + GOLDEN + XSHELL + CTRL（none 剔除）；三种结果 ok / partial / bad 由调用方处置。
+mtime_reconcile() {
+  local t r l miss=0 n=0 list
+  list=$(for t in "${ROUNDS[@]}" "$GOLDEN" "$XSHELL" "$CTRL"; do [ "$t" = none ] || printf '%s\n' "$t"; done)
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    n=$((n+1))
+    r=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$BOARD" "stat -c %Y $RUNS31/$t/summary.txt 2>/dev/null" 2>/dev/null | tr -d '[:space:]')
+    l=$(stat -c %Y "$D/$t/summary.txt" 2>/dev/null || echo "")
+    if [ -z "$r" ] || [ -z "$l" ]; then
+      say "   NOTE $t：有一边取不到 mtime（板上被清理？本地没落盘？）⇒ 这一轮的 ⑦ 没审"; miss=$((miss+1)); continue
+    fi
+    if [ $(( r > l ? r - l : l - r )) -gt 2 ]; then
+      say "   FAIL $t：本地 mtime=$l 板上 mtime=$r ⇒ **这次拷贝没带 -p**，硬门 D 的时钟窗口会是假的"
+      MTIME_STATE=bad
+    else
+      say "   OK   $t：两边 mtime 一致（差 $(( r > l ? r - l : l - r ))s）"
+    fi
+  done <<< "$list"
+  MTIME_N=$n; MTIME_MISS=$miss
+  if   [ "$MTIME_STATE" = bad ]; then say "   ⇒ 重取：scp -p；本次判定不作为交付依据"
+  elif [ "$miss" -gt 0 ];        then MTIME_STATE=partial; say "   ⇒ $((n-miss))/$n 轮对上一致，$miss 轮无从对账 ⇒ 引用时必须带着「⑦ 部分未审」"
+  else                                say "   ⇒ 全部一致（±2s）：mtime 保住了，硬门 D 的窗口兜底可信"
+  fi
+}
+# 板上够不够得着：够不着不是档案坏了，是这一维根本审不了 —— 必须点名成"未审"而不是静默跳过
+mtime_board_reachable() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$BOARD" true 2>/dev/null; }
 
 # 默认 = 12-24 那批 K=50 交付证据（不带参数时行为与逐字节等价于旧版）
 ROUNDS_CSV_DEFAULT="zE50f13_b1,zE50f13_b2,zE50f13_b3,zE50f13_b4,zE50f13_b5,zE50f13_b6"
@@ -46,7 +83,8 @@ XSHELL=${XSHELL:-cloneRepo_f13_k50_r1}
 CTRL=${CTRL:-none}
 BUILDCHECK=${BUILDCHECK:-on}   # on=审"tip 编出来的 == 锚点上逐指令核过的那份交付库"；探针批可 off（审的是别的命题）
 NEED=""
-NOCLK=${NOCLK:-0}   # 1 = 声明"这一批不审时钟实测"（档案来自 git checkout 时 mtime 必然塌，见 ② 的 NOTE）
+NOBOARD=${NOBOARD:-0} # 1 = 声明"不与板上对账 ⑦"（档案来自 git clone/checkout 时用；默认**要**对账）
+NOCLK=${NOCLK:-0}     # 1 = 声明"这一批不审时钟实测"（档案来自 git checkout 时 mtime 必然塌，见 ② 的 NOTE）
 while [ $# -gt 0 ]; do
   case "$1" in
     --rounds) ROUNDS_CSV=$2; shift 2 ;;
@@ -56,7 +94,8 @@ while [ $# -gt 0 ]; do
     --build-check) BUILDCHECK=$2; shift 2 ;;
     --need)   NEED=$2; shift 2 ;;
     --no-clock-audit) NOCLK=1; shift ;;
-    *) say "未知参数：$1（可用 --rounds/--golden/--xshell/--ctrl/--build-check/--need/--no-clock-audit/--local）"; exit 2 ;;
+    --no-board-check) NOBOARD=1; shift ;;
+    *) say "未知参数：$1（可用 --rounds/--golden/--xshell/--ctrl/--build-check/--need/--no-clock-audit/--no-board-check/--local）"; exit 2 ;;
   esac
 done
 IFS=',' read -r -a ROUNDS <<< "$ROUNDS_CSV"
@@ -89,23 +128,29 @@ else
   step "⑦ 取档案到底有没有带 -p（本地 mtime vs 板上 mtime）"
   # 为什么单独审：硬门 D 对老档案退化成"用 mtime 反推时钟窗口"，而 NOCOVER 只是 NOTE 不判 FAIL ⇒
   # 丢了 -p 的人看到的是满屏 PASS，只有逐行读才发现时钟那一维没审。这里直接对账两边 mtime。
-  MTIME_BAD=0
-  REMOTE_LIST=$(for t in "${ROUNDS[@]}" "$GOLDEN"; do [ "$t" = none ] || printf '%s\n' "$t"; done)
-  while IFS= read -r t; do
-    [ -n "$t" ] || continue
-    R=$(ssh -o BatchMode=yes "$BOARD" "stat -c %Y $RUNS31/$t/summary.txt 2>/dev/null" 2>/dev/null | tr -d '[:space:]')
-    L=$(stat -c %Y "$D/$t/summary.txt" 2>/dev/null || echo "")
-    if [ -z "$R" ] || [ -z "$L" ]; then say "   NOTE $t：有一边取不到 mtime（板上被清理？本地没落盘？）"; continue; fi
-    if [ $(( R > L ? R - L : L - R )) -gt 2 ]; then
-      say "   FAIL $t：本地 mtime=$L 板上 mtime=$R ⇒ **这次拷贝没带 -p**，硬门 D 的时钟窗口会是假的"
-      MTIME_BAD=1
-    fi
-  done <<< "$REMOTE_LIST"
-  [ "$MTIME_BAD" = 0 ] && say "   ⇒ 全部一致（±2s）：mtime 保住了，硬门 D 的窗口兜底可信" \
-                        || { say "   ⇒ 重取：scp -p；本次判定不作为交付依据"; exit 9; }
+  mtime_reconcile
+  [ "$MTIME_STATE" = bad ] && exit 9
 fi
 cd "$D" || exit 2
 say "档案目录 $D    时钟流水 $CSV（$(($(wc -l < "$CSV") - 1)) 行采样）"
+
+# --local 也审 ⑦（12-26 补）：档案已在本机不代表"没法审"—— 只要板上原件还在，就该对得上。
+# 这一维失手的形状和其他几个一样：屏幕上仍是 PASS，只是少审了一维。
+step "⑦ 取档案到底有没有带 -p（本地 mtime vs 板上 mtime）"
+if [ -n "$LOCAL" ]; then
+  if [ "$NOBOARD" = 1 ]; then
+    say "   NOTE 按 --no-board-check 声明不与板上对账 ⇒ **这一维没审**（档案来自 git clone/checkout 时本来就该用它）"
+    MTIME_STATE=na
+  elif ! mtime_board_reachable; then
+    say "   NOTE 连不上 $BOARD ⇒ **这一维没审**（不是档案坏了：本地档案此刻无从与板上对账）"
+    MTIME_STATE=na
+  else
+    mtime_reconcile
+    [ "$MTIME_STATE" = bad ] && exit 9
+  fi
+else
+  say "   已在上面取档时审过（状态 $MTIME_STATE）"
+fi
 
 step "① 容量轮（硬门 A 样本数 / B 守卫自证 / C 指纹 / D 时钟实测，--need $NEED）"
 python3 "$S/score_run.py" --need "$NEED" --clocks-csv "$CSV" "${ROUNDS[@]}" | tail -4
@@ -182,10 +227,16 @@ SKIPS=()
 [ "$XSHELL" = none ]    && SKIPS+=("④跨壳")
 [ "$BUILDCHECK" = off ] && SKIPS+=("⑤构建继承")
 [ "$GOLDEN" = none ]    && SKIPS+=("③位级golden+⑥同库")
-[ -n "$LOCAL" ]         && SKIPS+=("⑦mtime对账(--local 无法与板上比对)")
+case "$MTIME_STATE" in
+  na)      SKIPS+=("⑦mtime对账（未与板上对账：--no-board-check 或连不上 $BOARD）") ;;
+  partial) SKIPS+=("⑦mtime对账（$MTIME_MISS/$MTIME_N 轮板上已取不到 ⇒ 那几轮未审）") ;;
+esac
 [ "$NOCLK" = 1 ]        && SKIPS+=("②时钟实测(--no-clock-audit 声明不审 ⇒ 多半是档案来自 git checkout)")
 if [ $fail -ne 0 ]; then
   say "总判：✗ 有步骤没过 —— 见上面带 ✗/没过 字样的那一步"
+  # 12-26 补：失败与缺维度是两件事。以前 fail 分支只报失败、不报未审 ⇒ 一个人修完那一维再跑，
+  # 仍然看不出"⑦/④ 其实一直没审"；两份信息必须同时在场。
+  if [ ${#SKIPS[@]} -gt 0 ]; then say "      且**未审：** ${SKIPS[*]}（修完失败项也别忘这一维仍是空的）"; fi
 elif [ ${#SKIPS[@]} -gt 0 ]; then
   say "总判：△ 已审的维度全过，但**未审：** ${SKIPS[*]}"
   say "      ⇒ 引用本输出时不许声称这些维度已通过（缺维度 ≠ 通过）"

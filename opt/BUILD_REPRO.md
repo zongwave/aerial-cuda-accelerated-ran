@@ -1349,6 +1349,12 @@ python3 $R/score_run.py        --need 1 --clocks-csv gpu4.csv cloneRepo_f13_k50_
 python3 $R/cross_shell_check.py --root . --target cloneRepo_f13_k50_r1 [--strict-loo]
 ```
 
+**12-26 第三次改：硬门 ⑦ 补名单 + `--local` 也审 ⑦**（教训 ㊳）。原先 ⑦ 只对账 `ROUNDS + GOLDEN`，
+且 `--local` 整维放弃 ⇒ 最需要它的跨壳那几发（手工 `scp -p` 回来再 `--local` 复算）反而没人守。现在：
+名单 = `ROUNDS + GOLDEN + XSHELL + CTRL`；`--local` 在够得着板子时逐轮对账（要显式 `--no-board-check` 才降级），
+够不着板子（第三方 clone 的档案 mtime 本来就塌）写"⑦未审"而不是报坏档；总判的 `✗` 分支也一并打印未审清单。
+自检 `bash opt/scripts/selftest_replay_pguard_1225.sh` 从 3 例加到 6 例（全离线，含"只有跨壳轮丢 mtime 必须 rc=9"）。
+
 **一条命令版**（12-25 已入库，别再手敲上面那串）：
 `bash opt/scripts/replay_k50_audit_1225.sh`（从 .31 用 `scp -p` 取档案）或 `... --local DIR`（档案已在本地）。
 它把上面四步 + 构建侧继承检查（`repro_anchor_check_1225.sh`）串起来，并且**把"时钟到底审没审"单独摘出来判**：
