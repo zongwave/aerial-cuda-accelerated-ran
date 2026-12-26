@@ -85,6 +85,22 @@ needs_ok() {
 
 log "待命：RUNS=$RUNS TAG=$TAGPFX 死线 $(date -u -d @$NOTLATER '+%m-%d %H:%M') UTC"
 log "  需要的前置：[${NEED_FILES:-（无）}]  等队列收摊=$NEED_CAPQ_GONE"
+# ---- 臂自足性预检（12-26 加；放在**等窗之前**，成本 0）----
+#   与 clone_repro_golden.sh 同一套库路径（bench 的 RUNPATH 指向 .30 构建树，.31 上不存在）
+LD_PATH_CAND="$P/libs/$LIBDIR:$HOME/acar-prefix/usr/lib/aarch64-linux-gnu:\
+$HOME/acar-prefix/usr/lib/aarch64-linux-gnu/hdf5/serial/lib:\
+$HOME/acar-prefix/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib"
+#   症状：臂目录只放两枚 cuphy 时，bench 一起来就 "libaerial_utils.so: cannot open shared object file"，
+#         bench 没上卡 ⇒ gpu_guard on_target=0 ⇒ 整轮 GPU_GUARD_FAIL 作废
+#         （12-26 00:28 那轮 C69@K50 跨壳就是这么白烧一次空窗。门判得对，坏的是臂目录）。
+#   修法：把 helper .so（libaerial_utils / libfmtlog-shared / libnvlog）**硬链接**进臂目录；
+#         **不要**图省事把 libs/F13 加到 LD 最前面——那会让 libcuphy 加载成别的臂，跨壳就白测了。
+BEXE=$P/bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench
+if [ -f "$BEXE" ]; then
+  MISS=$(LD_LIBRARY_PATH="$LD_PATH_CAND" ldd "$BEXE" 2>/dev/null | awk '/not found/{print $1}' | sort -u | tr '\n' ' ')
+  [ -z "$MISS" ] || { log "臂 $P/libs/$LIBDIR 不自足：bench 缺 $MISS ⇒ 不起（rc=8；补法见脚本头部注释）"; exit 8; }
+  log "臂自足性预检：过（loader 用臂目录+系统路径能解析 bench 的全部依赖）"
+fi
 START=$(date +%s)
 for i in $(seq 1 "$RUNS"); do
   OUT=$P/runs31/${TAGPFX}_r$i
@@ -117,10 +133,7 @@ for i in $(seq 1 "$RUNS"); do
   CONFIG=${CONFIG:-$E2/opt/configs/cmcc_tdd_k$K.yaml}
   [ -f "$CONFIG" ] || { log "缺仓库配置 $CONFIG"; exit 2; }
   mkdir -p "$OUT"
-  # 与 clone_repro_golden.sh 同一套库路径（bench 的 RUNPATH 指向 .30 构建树，.31 上不存在）
-  export LD_LIBRARY_PATH=$P/libs/$LIBDIR:$HOME/acar-prefix/usr/lib/aarch64-linux-gnu:\
-$HOME/acar-prefix/usr/lib/aarch64-linux-gnu/hdf5/serial/lib:\
-$HOME/acar-prefix/lib:$HOME/acar-prefix-trt/usr/lib/aarch64-linux-gnu:$P/cuda128/lib
+  export LD_LIBRARY_PATH=$LD_PATH_CAND        # ← 构造与预检都在轮次循环之前（等窗之前就该知道自己跑不了）
   { echo "tag=${TAGPFX}_r$i  K=$K  started_utc=$(date -u '+%F %T')  band=$band  load5_at_start=$L5"
     echo "repo_shell=$E2/opt/scripts/run_cmcc_bench.sh"
     echo "repo_head=$(git -C "$E2" rev-parse --short HEAD 2>/dev/null || echo '?')"
