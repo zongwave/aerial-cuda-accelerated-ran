@@ -259,14 +259,24 @@ def main():
             L.append("- `%s`：找不到探针档案（试过 %s）⇒ 没有观测就只能写**原因未定**"
                      % (p["tag"], ", ".join(p["tried"])))
             continue
-        L.append("- `%s`：拍数=%s 跨度=%ss foreign>0 的拍=%s（约 %ss）；NVML 查询失败=%s 拍；"
-                 "SM med=%s MHz；load5 med/max=%s/%s"
+        L.append("- `%s`：拍数=%s 跨度=%ss foreign>0 的拍=%s（约 %ss；**其中量测中段 %s / 轮尾 %ss 内 %s**）；"
+                 "NVML 查询失败=%s 拍；SM med=%s MHz；load5 med/max=%s/%s"
                  % (p["tag"], p.get("probe_beats"), p.get("span_s"), p.get("foreign_beats"),
-                    p.get("foreign_seconds"), p.get("apps_ok0_beats"),
+                    p.get("foreign_seconds"), p.get("foreign_beats_body"),
+                    p.get("tail_window_s"), p.get("foreign_beats_tail"), p.get("apps_ok0_beats"),
                     (p.get("sm_mhz") or {}).get("med"), (p.get("load5") or {}).get("med"),
                     (p.get("load5") or {}).get("max")))
         for q in (p.get("foreign_procs") or [])[:5]:
-            L.append("    · 外部进程 `%s` 拍到 %d 次 %s→%s" % (q["proc"], q["beats"], q["first"], q["last"]))
+            L.append("    · 外部进程 `%s` 拍到 %d 次 %s→%s%s%s"
+                     % (q["proc"], q["beats"], q["first"], q["last"],
+                        "［只在轮尾］" if q.get("in_tail_only") else "",
+                        "［/proc 已消失 ⇒ 归属未定，先排除自家退场残留］" if q.get("cmdline_gone") else ""))
+        # 预登记 §4 第二档要的是"量测中段真出现过外部进程"。轮尾残留（自家退场）不算，
+        # 见 fork opt/notes/probe_foreign_tail_artifact_1226.md（12-26 三轮实测对过现行）。
+        if p.get("foreign_beats") and not p.get("foreign_beats_body"):
+            L.append("    ⇒ **量测中段 foreign=0**：上面全部落在收摊前的轮尾、且进程名读成 `?`"
+                     "（那一拍 `/proc/<pid>` 已消失）= 自家 bench/measure.py 退场残留；"
+                     "**不能**据此写『外因（有观测）』。")
     L.append("- ⚠ `result.json` 没有逐样本绝对时间戳 ⇒ 只能说『这扇窗内出现过』，**不能**指到越线那一帧。")
     L.append("")
 

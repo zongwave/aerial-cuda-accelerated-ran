@@ -43,16 +43,21 @@ def patch_key(root, tag):
     json.dump(out, open(p, "w"))
 
 
-def mk_probe(root, tag, beats=60, foreign=0, proc="9999:1024MiB someone_els"):
+def mk_probe(root, tag, beats=60, foreign=0, proc="9999:1024MiB someone_els", foreign_at=None):
+    """foreign_at=None ⇒ foreign 打在**每一拍**（= 量测中段真有外部进程）。
+       传一组拍号 ⇒ 只在那几拍打（用来复现 12-26 的"轮尾自家退场残留"形状）。
+       proc 带 `?` 当名字 = 那一拍 /proc 已消失，与板上实测形态一致。"""
     d = os.path.join(root, tag + "_probe1s")
     os.makedirs(d, exist_ok=True)
+    at = set(range(beats)) if foreign_at is None else set(foreign_at)
     with open(os.path.join(d, "window_probe1s.txt"), "w", encoding="utf-8") as fp:
         fp.write("# start=2026-12-26T18:45:20Z gpu=4 interval=1 self_mark=/home/ft/wzong/workspace/airan\n")
         for i in range(beats):
+            f = foreign if i in at else 0
             fp.write("18:%02d:%02d.000 %d load5=12.3 util=90 sm=2520 mem=9001 self=1 "
                      "foreign=%d apps_ok=1%s\n"
-                     % (45 + i // 60, i % 60, i * 1000, foreign,
-                        (" fapps=[%s]" % proc) if foreign else ""))
+                     % (45 + i // 60, i % 60, i * 1000, f,
+                        (" fapps=[%s]" % proc) if f else ""))
     return d
 
 
@@ -106,6 +111,29 @@ def main():
         cases.append(("恰 1 FAIL ⇒ 必须找 foreign 证据 / 否则写原因未定",
                       "原因未定" in o and "外因（有观测）" in o, o))
         cases.append(("该轮探针确有外部进程被列出", "someone_els" in o, o))
+
+        # ---- 2b) 恰 1 轮 FAIL，但该轮 foreign **只在轮尾**且名字读成 `?`
+        #      （= 12-26 安静窗实测形状：自家 bench/measure.py 退场残留）
+        #      ⇒ 报告必须写明"量测中段 foreign=0"，且**不许**把它当成『外因（有观测）』的证据。
+        w2b = os.path.join(root, "runs2b")
+        six(w2b, "zE50f13q_b", margins=(0, 0, -6.0, 0, 0, 0))
+        mk_probe(w2b, "zE50f13q_b3", beats=60, foreign=1,
+                 proc="3977136:286:?", foreign_at=(56, 57, 58, 59))
+        rc, o = run_report(["--root", w2b, "--n", "6", "--pool-root", os.path.join(root, "nopool")], 1)
+        sec2 = o.split("## 2")[1].split("## 3")[0]
+        cases.append(("轮尾残留 ⇒ 中段栏打成 0", "量测中段 0 / 轮尾" in sec2, sec2))
+        cases.append(("轮尾残留 ⇒ 条目带［只在轮尾］", "［只在轮尾］" in sec2, sec2))
+        cases.append(("轮尾残留 ⇒ 条目带归属未定提示", "归属未定" in sec2, sec2))
+        cases.append(("轮尾残留 ⇒ 明写不能据此写外因", "不能**据此写『外因（有观测）』" in sec2, sec2))
+        #      对照：同样 4 拍 foreign 但打在**中段** ⇒ 不该出现那句"不能据此写"
+        w2c = os.path.join(root, "runs2c")
+        six(w2c, "zE50f13q_b", margins=(0, 0, -6.0, 0, 0, 0))
+        mk_probe(w2c, "zE50f13q_b3", beats=60, foreign=1,
+                 proc="3977136:286:somebody", foreign_at=(10, 11, 12, 13))
+        rc, o = run_report(["--root", w2c, "--n", "6", "--pool-root", os.path.join(root, "nopool")], 1)
+        sec2c = o.split("## 2")[1].split("## 3")[0]
+        cases.append(("中段真有 foreign ⇒ 不写那句『不能据此写外因』",
+                      "不能**据此写『外因（有观测）』" not in sec2c and "量测中段 4 / 轮尾" in sec2c, sec2c))
 
         # ---- 3) 2 轮 FAIL ⇒ 第三档（否证）
         w3 = os.path.join(root, "runs3")
