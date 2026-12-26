@@ -3390,3 +3390,29 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
 8. **档案与工具**：`opt/notes/k50_f13_spike_vs_shape_1226.md`（口径/表/限制全文） +
    `opt/scripts/k50_pdsch_spike_census_1226.py`（读 `result.json` 快照即可重算，`--arm/--k` 换池；池空 ⇒ 拒绝输出空表）。
    交付档仍是 **K=49 boost + 臂 F13**；升 K=50 / 换臂 C69 / 豁免 P5 = **用户裁定**；照旧**不得声称 GitHub CI 通过**（Actions 至今查不到 run/status）。
+
+### 5.5.70 审了 `gpu_guard` 的本体之后必须先说清一件事：**`other=[]` 从来不包括"目标卡上有没有别人的进程"**——两壳的守卫是**只盯自己 pid** 的（`pgrep -f "$MINE"` → `--query-compute-apps` → `grep "^$p,"`），于是补了一支**窗内 1s"卡上有谁"探针**（`opt/scripts/inwindow_probe_1226.py`，**只记录不判分**；CLI 版实测一拍 10s 直接作废 ⇒ 改常驻 NVML，实测 med 277ms/拍）（12-26 18:0x UTC，`.30` 写 + `.31` **只读取样**，0 判分轮 / 0 代码改动到 cuPHY）
+
+1. **守卫的实际语义（读码 + 档案两头对上的，不是猜）**：
+   `opt/scripts/run31.sh:107-109` 与 `opt/scripts/run_cmcc_bench.sh` 同形——先 `pgrep -f "$MINE"` 拿**自己**的 pid，
+   再用 `nvidia-smi --query-compute-apps=pid,gpu_uuid,... | grep "^$p,"` 过滤，`SEEN`/`OTHER` **全部只从自己的 pid 里算**。
+   ⇒ `other=[]` 的**全部**含义是"我们自己的 bench 没挂到别的卡上"；
+   **它不能证明"目标卡上没有别人的 CUDA 进程"**——那层以前没有任何档案记过。
+   档案侧对得上：历轮 `gpu_watch.txt` 每一行都是**我们自己的 pid + 我们自己那张卡的 uuid**（例：`1498885, GPU-98ff209b…, 17036 MiB`），从来没有第二方的行。
+   旁证：`loadprofile.txt` 的 `bench_other` 只数**别人的 bench 进程名**、且 20~28s 采一次 ⇒ 别人的非 bench CUDA 作业（推理/训练）来去一次就可以完全隐形。
+   ⇒ 这条正是 §5.5.69 那枚 +46.6µs 单点"查不到机制"的根因之一。
+2. **补的工具**：`opt/scripts/inwindow_probe_1226.py`（后台 `setsid nohup … &`，每拍写 `rundir/window_probe1s.txt`）：
+   `load5 / util / sm 时钟 / 显存 / self / foreign / fapps=[pid:MiB 名字]`，
+   `foreign` = **挂在目标卡上但不属于自己人**的 CUDA 进程 —— 就是守卫看不见的那一层。
+3. **为什么不用 `nvidia-smi` CLI（实测）**：GPU 被占时 `--query-compute-apps` 单发 **5.29s**、`--query-gpu` **1.91s** ⇒ 一拍 10s，比现有 20s 档案好不了多少；
+   常驻 NVML 稳态 util+clock+mem **25~142ms**、compute-procs **3~310ms** ⇒ 板上连跑 6 拍实测 **med 277ms/拍**，1s 节拍才成立。
+4. **"自己人"怎么认（自检抓出来的一个真错）**：第一版用**进程名**当识别串 ⇒
+   `selftest_inwindow_probe_1226.py` 立刻抓出"**同机别人在别的路径下跑的同名 bench 会被算成 self**"（= 该暴露的 foreign 被自己人名单吃掉，最坏方向）；
+   改成**路径锚**（命令行落在 `--self-mark` 之下才算 self，与两壳 `$BEXE -i` / `-i $PERM/vectors` 的锚法一致）⇒ 自检 **14/14**。
+   两个失效方向写在函数注释里：别人命令行里恰好出现同一路径 ⇒ 误算 self（共享机器把 `--self-mark` 收到本轮 rundir）；
+   我们的 bench 部署在锚之外 ⇒ 误算 foreign（**安全方向**，宁可多报不漏报）。
+5. **两处"没查到 ≠ 干净"的写法**：NVML 查询失败 ⇒ 该行 `apps_ok=0 err=…` 而不是写成 `foreign=0`；
+   `cmdline` 读不到（进程刚走/无权限）⇒ 仍记 foreign、名字写 `?`。字段名坑：本机 pynvml 是 **`usedGpuMemory`**，写成 `usedMemory` 会整拍抛异常（冒烟第一轮就是这么暴露的）。
+6. **用途边界（写在脚本头三行里，也在这里钉一遍）**：**只记录不判分**。
+   拿它把已入库的轮次回溯作废 = **换判据**，要另写预登记并说明影响的轮次范围。
+7. **交付档不变**：K=49 boost + 臂 F13；升 K=50 / 换臂 C69 / 豁免 P5 = **用户裁定**；照旧**不得声称 GitHub CI 通过**。
