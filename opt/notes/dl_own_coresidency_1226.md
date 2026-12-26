@@ -101,3 +101,61 @@ dynamicSharedMemory, localMemoryTotal) 取值集合大小全为 1**：
    ③ 共驻是区间交集，包含"本来就该重叠"的设计意图 ⇒ 它说明"在一起跑"，不自动说明"该拆开"；
    ④ 本件**不判分**、**不改判定链**、**不动预算/门槛/样本数**；交付档仍是 **K=49 boost + 臂 F13**，
    升 K=50 / 换臂 C69 / 豁免 P5 = **用户裁定**；照旧**不得声称 CI 通过**。
+
+## 8 离线定价（12-26 ~15:2x UTC，0 板窗 / 0 板端进程）：家族 (i) 的账本
+**方法（可复现，不需要上板）**：取 12-22 构建目录里这个 TU 的**真实编译命令**
+（`~/wzong/workspace/airan/build-1222/compile_commands.json` 里 `cuphy_ldpc` 目标那条，含 `--options-file`、
+全部 `-D`、`--generate-code arch=compute_89,code=[sm_89]`、`-O3 -DNDEBUG`、`-Werror all-warnings`），
+只把源文件换成"同目录副本 + 改第 48/49 行那两个 `constexpr`"，再追加 `-Xptxas -v -c -o /dev/null`。
+⇒ 编译器 / 架构 / 宏与板上交付臂同源；**寄存器数与 spill 是静态可判定的**，本来就不该花板窗去问。
+（`__launch_bounds__` 在 `dl_rate_matching.cu:1922` 就是引用这两个常量，所以改常量 = 改 launch bounds。）
+
+| 形状 `__launch_bounds__(threads, blocks/SM)` | 每线程 regs | spill store/load | 每块 regs（按 256/warp 粒度） | 线程槽 | 判定 |
+|---|---|---|---|---|---|
+| (288, 4) ＝ **板上 F13 基线** | 54 | **0 / 0** | 9×1,792 = 16,128 | 1,152/1,536 = 75% | 参照（stack frame 160B） |
+| (288, 5) | **40** | **142 B / 170 B** | 9×1,280 = 11,520 | 1,440 = 94% | **判死**：多驻留一块的代价是每线程 142B 走 local |
+| (288, 6) | — | — | — | 1,728 > 1,536 | **非法**：`ptxas error: threads per SM ... out of range`（`.minnctapersm` 被忽略） |
+| **(256, 5)** | **48** | **0 / 0** | 8×1,536 = 12,288 | 1,280 = **83%** | **唯一零 spill 的多驻留形状** |
+| (224, 5) | 54 | 0 / 0 | 7×1,792 = 12,544 | 1,120 = **73%** | 零 spill，但线程槽**低于基线** ⇒ 没有收益动机 |
+
+1. **"直接把 blocks/SM 从 4 调到 5" 这个形状判死**：54 → 40 一定要 spill（142B store / 170B load 每线程）。
+   §6 的争用假说是"少占寄存器好让两份满配同驻"，而 spill 把寄存器压力**换成 local（L2/DRAM）访存**；
+   我们手上只有 **4.9µs** 的缺口，方向未知甚至可能为负 ⇒ **不配占用板窗**。
+   （§5 量过：这枚核独占时 DRAM 只 9.15%、访存指令只 3.7%，也就是说它**过去没在流 local**，开 spill 是**净新增流量**。）
+2. **但家族 (i) 没有被关掉**——**(256, 5) 是零 spill 的**：ptxas 自己把 54 压到 48 且一次 spill 都没有，
+   于是每块寄存器占用 16,128 → 12,288（**−24%**）、线程槽 75% → **83%**、每 SM 可驻留 4 块 → 5 块（粒度更细 ⇒ 尾部量化更粗的问题更轻）。
+   这是**目前唯一"不需要 spill 就能多驻留"**的形状。
+3. **bit-exact 的离线可辩护性（审计，不等于验证）**：体内 3 处 `atomicOr(&dl_rm_shmem[...], ...)`
+   是可交换/可结合的按位或，与"哪个线程做哪一笔"无关；两处 `__syncthreads()` 都在**与 `threadIdx` 无关的一致作用域**；
+   遍历全是 `for (i = threadIdx.x; i < N; i += blockDim.x)` 的元素级循环（无跨元素归约）；
+   动态共享内存大小由数据量（scrambling / layer-mapping 元素数）决定，**与线程数无关**
+   ⇒ 换 blockDim 只改"谁算这个元素"，不改"这个元素怎么算"。**但审计意见不算数，位级 golden 必须上板。**
+4. **实现注意（别顺手动坏别的配置）**：`NUM_FUSED_DL_RM_GENERIC_THREADS` 同时被**非融合路径**的
+   `dl_rate_matching`（72 regs）当 blockDim 用（第 3343 行）⇒ 候选应当**只给融合核另起一个常量**，
+   不要把未走融合路径的那条一起改了。另：`fused_post_rm_scrambling` 的 `__launch_bounds__(288, 4)` 是**字面量**，
+   与本候选无关，若要动它是另一件事。
+5. **不许夸大**：这一族瞄准的只是 §2/§7 那个最坏位次 **+11.1µs**，目标只是"把 F13@K=50 的 5/6 拉成 6/6 并把余量抬到
+   15µs 门槛之上"，**不构成 K=51/K=52 的空间**。能不能兑现，**只有板测能答**（逐位 golden + 同臂 6 轮容量）⇒ **需用户授权一次板窗**。
+6. **本棒的自纠（写给下一棒的工具纪律）**：第一版探针脚本漏了"把命令里的源文件替换成探针文件"这一步，
+   于是**静默重编了基线**，报告出来的 54 regs/0 spill 与基线一模一样——暴露它的唯一线索是
+   **两枚核的 `Compile time` 与基线相同到小数点后一位**。⇒ **探针必须自证编译的是探针文件**：
+   先 `diff` 出改动、再从日志里确认被编译的路径、并比对 compile time 是否与基线雷同。
+   另两条照旧：`-maxrregcount` 对本 TU 无效（`Overriding global maxrregcount 45 with entry-specific value 56`）；
+   后台跑必须 `setsid nohup … </dev/null &`。
+
+### 8.1 原始 `ptxas -v` 摘录（`fused_dl_rm_and_modulation<false>`，sm_89；`<true>` 变体同值）
+```
+基线 __launch_bounds__(288, 4)   : 160 bytes stack frame, 0 spill stores, 0 spill loads
+                                   Used 54 registers, 1 barrier, 1664 bytes smem   Compile time 13687.050 ms
+探针 __launch_bounds__(288, 5)   : 176 bytes stack frame, 142 spill stores, 170 spill loads
+                                   Used 40 registers, 1 barrier, 1664 bytes smem   Compile time 15637.355 ms
+探针 __launch_bounds__(288, 6)   : ptxas error: Value of threads per SM for entry
+                                   _Z26fused_dl_rm_and_modulationILb{0,1}EEvP19dlRateMatchingDescr
+                                   is out of range. .minnctapersm will be ignored  ->  rc=255
+探针 (threads,blocks) = (256, 5) : 160 bytes stack frame, 0 spill stores, 0 spill loads
+                                   Used 48 registers, 1 barrier, 1664 bytes smem   Compile time 13455.325 ms
+探针 (threads,blocks) = (224, 5) : 160 bytes stack frame, 0 spill stores, 0 spill loads
+                                   Used 54 registers, 1 barrier, 1664 bytes smem   Compile time 13565.191 ms
+```
+（日志落盘在跑分机构建目录之外：`/tmp/frag/lbprobe/{b5,b6,b_t224,b_t256}.log`，一次性不落仓；
+上面五行是**逐字摘出**，`<true>`（带预编码）变体与 `<false>` 在四档上的 regs/spill **完全同值**。）
