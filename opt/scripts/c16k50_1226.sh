@@ -27,7 +27,7 @@ set -uo pipefail
 P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
 GPU_ID=${GPU_ID:-4}
 LIBC16=${LIBC16:-$P/libs/c16}
-WANT_SO=${WANT_SO:-48d6f9a5+TBD}          # 部署时填成 <libcuphy.so 8位>+<libcuphy_ldpc.so 8位>；不符 ⇒ 不起
+WANT_SO=${WANT_SO:-0c1ac0e3+f6731185}     # 臂 c16 的两颗 so（8 位）；不符 ⇒ 不起（同臂 6 轮必须同一组二进制）
 UPSTREAM=${UPSTREAM:-}
 STAGES=${STAGES:-"g50 c50"}
 ROUNDS=${ROUNDS:-6}

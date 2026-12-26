@@ -37,3 +37,32 @@
 ## 4 板时预算（写死，超了就停）
 G2 golden ≈ 70 min；G3 6 轮 × ~40 min ≈ 240 min；G4 3 发 ≈ 120 min ⇒ **合计 ≈ 7.2 h**（不含排队）。
 若 G3 中途出现两发 <15µs ⇒ 直接收摊按"不过"处理，**不追轮数**。
+
+---
+
+## 5 G1 已执行（12-26 ~15:5x UTC，纯离线；**此刻板上还没有任何数据**）
+**结论：G1 通过**。但 G1 表里有一条期望**写错了**，按事实纠正——改的是"怎么验"的前提，**门槛一条未动**。
+
+1. **源级包含性（比 md5 更强）**：整树 `diff -rq`（排除 `build*`/`.git`/`opt`）
+   `acar-cand3-1224`（F13 出生的那棵树）vs `acar-cand16-1226` = **只有 1 个文件不同**
+   = `cuPHY/src/cuphy/dl_rate_matching/dl_rate_matching.cu`（候选 16 本体）。
+2. **资源表**（`opt/scripts/resdiff_1224.py`，A=F13 `fb83ddf9` / B=cand16 `f6731185`）：
+   全库有差异 = **2 / 361**，两枚都是 `REG 54->48`、`STACK 160->160`、`LOCAL 0->0`、`SHARED 1664->1664`；
+   **相对 A 新增溢出核数 = 0**。
+3. **ptxas 独立佐证**（用 cand16 构建目录里该 TU 的真实编译命令 + `-Xptxas -v` 复编）：
+   两枚融合变体 **`Used 48 registers` / `0 bytes spill stores` / `0 bytes spill loads` / 160B stack frame**。
+4. **写错的期望**：G1 里写的是"`libcuphy.so` md5 必须与 F13 相同"。两条都不成立——
+   ① `dl_rate_matching.cu` 只进 `cuphy_ldpc`，`libcuphy.so` 里**根本没有** `fused_dl_rm_and_modulation`
+   （`cuobjdump -res-usage` 对该符号计数 = 0）；
+   ② nvcc 把**源文件路径哈希**编进匿名命名空间符号名（`_GLOBAL__N__<hash>_6_rng_cu_<hash>`），
+      **换一棵构建树就必然不同** ⇒ "换路径重编还要求 md5 相同"对任何重编都不可能满足。
+   实测：两枚 `libcuphy.so` 各 1,082 颗核，按原始符号名比对有 140 颗"差异"，
+   全是同一批核被换了哈希名；**把哈希归一化后核集合 1082/1082 全同、REG/STACK/SHARED/LOCAL 0 颗有差异**。
+   ⇒ G1 的等价替身 = ①整树 diff 只有 1 个文件 + ②归一化后 `libcuphy.so` 的核集合与资源表全同。
+   （顺带修掉 `resdiff` 的一个真 bug：它拿 B 侧 `STACK/LOCAL` 的**绝对值**判"有溢出"，
+   于是基线自己那 160B 栈帧也被标成溢出、末行"溢出核数>0 就别上板"**恒为真** —— commit `821a86b`。）
+5. **臂已部署**：`.31:~/wzong/workspace/airan/libs/c16/`（`0c1ac0e3` + `f6731185`，三枚依赖 `cp -p` 自 F13），
+   自带 `PROVENANCE.txt`。编排 `opt/scripts/c16k50_1226.sh`（已 `DRY=1` 验过臂指纹与 yaml 指纹
+   `109695bd`，与 F13 在册 8 轮**同一份冻结件**）。
+6. **板上状态（写在起跑前）**：G2 golden 已于 12-26 15:56 UTC 起跑，GPU#4 空窗、已 `-rgc`（boost）。
+   **G2/G3/G4 的数出来之前，本件不构成任何升档证据；交付档仍是 K=49 boost + 臂 F13。**
