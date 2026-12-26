@@ -52,10 +52,20 @@ def main():
             args = re.search(r"Lj(\d+)ELt(\d+)ELb(\d)E", k)
             arg = "NANTS=%s mask=%s dbg=%s" % tuple(args.groups()) if args else "?"
             flag = ""
-            if tb and (tb[1] or tb[3]):
-                flag = "  <== 有溢出"
-                spill += 1
+            # 12-26 修：溢出只能**相对 A** 判。cuobjdump 的 STACK 是栈帧大小，基线自己就可能有
+            # 160B（被按下标取的数组会落栈上），拿绝对值判"有溢出"会把**基线自己也标成溢出**，
+            # 于是"目标族溢出核数>0 就别上板"这条硬门变成永远为真 —— 12-26 候选 16 就是这么被
+            # 误标的（REG 54->48、STACK 160->160、LOCAL 0->0，一分溢出都没新增）。
+            # 真溢出的信号按优先级：LOCAL 涨了 > 栈帧比 A 变大。
+            if tb:
+                sa, la = (ta[1], ta[3]) if ta else (0, 0)
+                if tb[3] > la:
+                    flag = f"  <== LOCAL 新增 {la}->{tb[3]}（真溢出：开始往 local 写）"; spill += 1
+                elif tb[1] > sa:
+                    flag = f"  <== 栈帧变大 {sa}->{tb[1]}（疑似溢出）"; spill += 1
+                elif tb[1] or tb[3]:
+                    flag = f"  （栈帧/本地与 A 相同 = 基线既有，非本改动引入）"
             print(f"  {arg:<30} REG {ta and ta[0]:>3}->{tb and tb[0]:>3}  STACK {tb and tb[1]}  LOCAL {tb and tb[3]}{flag}")
-    print(f"目标族溢出核数 = {spill}（>0 就要停下来先算溢出代价，别上板）")
+    print(f"目标族**相对 A 新增**溢出核数 = {spill}（>0 就要停下来先算溢出代价，别上板）")
 
 main()
