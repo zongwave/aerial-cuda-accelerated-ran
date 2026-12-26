@@ -31,7 +31,8 @@ F13@K=50 安静窗批次里，`foreign>0` 的拍**全部落在收摊前的最后
 * `foreign_beats_tail`：窗尾那几拍，单列不混算；
 * `foreign_procs[].in_tail_only` / `.cmdline_gone`：只在轮尾出现、且 `/proc` 已消失 ⇒ **归属未定**；
 * 当 body=0 而 total>0 时，读数正文自动写一句"**不能**据此写『外因（有观测）』"。
-自检：`selftest_probe_round_window_1226.py` **45/45**（新增 15 例钉这两栏与 `--tail-s` 旋钮方向）。
+自检：`selftest_probe_round_window_1226.py` **45/45**（新增 15 例钉这两栏与 `--tail-s` 旋钮方向；
+同日夜里该支升到 **65/65**，见本 note §6）。
 
 ## 4 对本批判读的影响（预登记 `f13_k50_quiet_prereg_1226.md` §4 第二档）
 第二档原文要求"恰 1 轮 FAIL ⇒ 必须在该轮探针档案里找 `foreign>0`：找到 ⇒ 记外因（有观测）"。
@@ -44,3 +45,15 @@ F13@K=50 安静窗批次里，`foreign>0` 的拍**全部落在收摊前的最后
   把退场竞态从"foreign"里摘干净；
 * 读数器：若能拿到 `etime`，可直接把"晚于本轮 bench 出生、早于收摊死掉"的条目自动归 self。
 * 两件事都在**六轮跑完之后**做 —— 中途换探针 ⇒ 与 b1..bN 裂成两套读数。
+
+## 6 §5 那两条待办已做完（12-26 23:0x UTC，fork §5.5.73；**第二批六轮跑完才同步到 `.31`**）
+* 探针：`classify()` 多一个 `still` 入参 ⇒ 同一拍内隔 `--recheck-s`（缺省 80ms）**重查一次 NVML**，
+  "在表里但 `/proc` 读不到"**且**二次确认已消失的条目记 `stale`（`stale=n sapps=[…]`）**不再记 foreign**；
+  重查失败 ⇒ 不剔除（宁多报不漏报）；名字读得到的永远进 foreign。
+* 归属：新栏 `fmeta=[pid:ppid:年龄s]`（`/proc/<pid>/stat`，注意 comm 带空格括号 ⇒ 从最后一个 `)` 之后切）
+  ⇒ 读数器给每条 foreign 标 `born_after_probe_start`（窗内出生 vs 窗开前就在）。
+* 顺带修掉一处误读：body=0 时旧读数一律写"退场残留"，但 `.30` 冒烟里一个 4s 短窗把**常驻** vLLM worker
+  （年龄 5155236s、名字读得到）也写成了残留 ⇒ 现在只有全部条目 `cmdline_gone` 才那么写，否则明确写
+  "body=0 只是短窗 + `--tail-s` 的口径后果，不能据此写窗内干净"。
+* 自检：`selftest_inwindow_probe_1226.py` **14/14 → 25/25**；`selftest_probe_round_window_1226.py` **45/45 → 65/65**
+  （都是**合成档案**自检，另有一次 `.30` 只读真 NVML 冒烟；**不是 GPU 判分实测**）。

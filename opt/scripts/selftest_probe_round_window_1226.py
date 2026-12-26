@@ -19,10 +19,18 @@ def case(name, want, got):
     CASES.append((name, want == got, "want=%r got=%r" % (want, got)))
 
 
-def beat(hms, ms, load="12.30", util=0, sm=2520, mem=17000, ns=2, nf=0, ok=1, fapps="", err=""):
+def beat(hms, ms, load="12.30", util=0, sm=2520, mem=17000, ns=2, nf=0, ok=1, fapps="", err="",
+         fmeta="", stale=None, sapps=""):
+    """拍行拼装器。字段顺序**必须**与探针写出的顺序一致：fapps → fmeta → stale → sapps → err。"""
     s = ("%s %d load5=%s util=%d sm=%d mem=%d self=%d foreign=%d apps_ok=%d" % (hms, ms, load, util, sm, mem, ns, nf, ok))
     if fapps:
         s += " fapps=[%s]" % fapps
+    if fmeta:
+        s += " fmeta=[%s]" % fmeta
+    if stale is not None:
+        s += " stale=%d" % stale
+    if sapps:
+        s += " sapps=[%s]" % sapps
     if err:
         s += " err=%s" % err
     return s
@@ -169,6 +177,70 @@ with tempfile.TemporaryDirectory() as td2:
         case("--tail-s 60 ⇒ 整窗都算轮尾 ⇒ body 归 0（旋钮反向也灵）", 0, json.load(f)["foreign_beats_body"])
     case("读数里写了轮尾口径是多少秒", True, "轮尾 15s 内" in Q.render(Q.summarize(*Q.parse(os.path.join(td2, "tail_only.txt")))))
 
+
+    # ── 4) 新探针口径：stale（退场竞态二次确认）+ fmeta（ppid/年龄归属）───────
+    td3 = tempfile.mkdtemp()
+
+    def w3(lines, tmp):
+        pp = os.path.join(tmp, "window_probe1s.txt")
+        with open(pp, "w", encoding="utf-8") as f:
+            f.write(HDR + lines)
+        return pp
+
+    base3 = 1798310800000
+    # 前 20 拍干净；第 28~30 拍（轮尾）出现 pid 9999 但 /proc 已消失，探针二次确认它已不在表里 ⇒ stale
+    newfmt = "".join(
+        beat("19:%02d:%02d.000" % (i // 60, i % 60), base3 + i * 1000,
+             ns=(0 if i >= 27 else 1),
+             nf=0, stale=(1 if i >= 27 else 0), sapps=("9999:286" if i >= 27 else "")) + "\n"
+        for i in range(30))
+    bb3, bd3, hh3 = Q.parse(w3(newfmt, td3))
+    r3 = Q.summarize(bb3, bd3, hh3)
+    case("新格式行能被解析（不落到不可解析行）", 0, r3["unparsed_lines"])
+    case("新探针 ⇒ probe_stale_support=True", True, r3["probe_stale_support"])
+    case("stale 拍计数", 3, r3["stale_beats"])
+    case("stale 条目原样列出（供人事后核）", ["9999:286"], r3["stale_entries"])
+    case("二次确认剔干净后 foreign=0（退场竞态不再是外部进程）", 0, r3["foreign_beats"])
+    case("读数里写明这些已被剔出 foreign", True, "已把 foreign 剔干净" in Q.render(r3))
+    # 旧格式（无 stale 栏）必须照旧能读，且不许冒充新口径
+    oldfmt = "".join(beat("19:%02d:%02d.000" % (i // 60, i % 60), base3 + i * 1000) + "\n" for i in range(10))
+    ro = Q.summarize(*Q.parse(w3(oldfmt, td3))[:1], *Q.parse(w3(oldfmt, td3))[1:])
+    case("旧探针档案照旧可解析", 10, ro["probe_beats"])
+    case("旧探针 ⇒ probe_stale_support=False", False, ro["probe_stale_support"])
+    case("旧探针的读数要声明退场竞态没剔除", True, "旧探针" in Q.render(ro))
+    # fmeta：窗内出生的外部进程（年龄 3s，出现在第 20 拍 ⇒ 出生晚于窗开）
+    fm = "".join(
+        beat("19:%02d:%02d.000" % (i // 60, i % 60), base3 + i * 1000,
+             ns=(0 if i == 20 else 1), nf=(1 if i == 20 else 0),
+             fapps=("4242:1024:other_app" if i == 20 else ""),
+             fmeta=("4242:1:3.0" if i == 20 else ""), stale=0) + "\n"
+        for i in range(30))
+    rf = Q.summarize(*Q.parse(w3(fm, td3))[:1], *Q.parse(w3(fm, td3))[1:])
+    case("fmeta 的 ppid 被抓到", 1, rf["foreign_procs"][0]["ppid"])
+    case("fmeta 的年龄被抓到", 3.0, rf["foreign_procs"][0]["age_s"])
+    case("年龄 < 该拍距窗开的秒数 ⇒ 判定窗内出生", True, rf["foreign_procs"][0]["born_after_probe_start"])
+    case("读数里带上 ppid/年龄归属线索", True, "窗内出生" in Q.render(rf))
+    # fmeta：窗开前就在的常驻进程（年龄 100000s，出现在第 5 拍）
+    fm2 = "".join(
+        beat("19:%02d:%02d.000" % (i // 60, i % 60), base3 + i * 1000,
+             ns=(0 if i == 5 else 1), nf=(1 if i == 5 else 0),
+             fapps=("777:512:otherd" if i == 5 else ""),
+             fmeta=("777:1:100000.0" if i == 5 else ""), stale=0) + "\n"
+        for i in range(30))
+    rf2 = Q.summarize(*Q.parse(w3(fm2, td3))[:1], *Q.parse(w3(fm2, td3))[1:])
+    case("年龄远大于窗龄 ⇒ 窗开前就在（常驻，不是本轮招来的）", False, rf2["foreign_procs"][0]["born_after_probe_start"])
+
+    # 短窗 + 名字读得得到：body=0 只是口径后果，**不许**被写成"退场残留/窗内干净"
+    short = "".join(beat("20:00:%02d.000" % i, base3 + i * 1000, ns=0, nf=1,
+                         fapps="10296:39938:vllm_worker", fmeta="10296:9797:5155236.8", stale=0) + "\n"
+                    for i in range(4))
+    rs = Q.summarize(*Q.parse(w3(short, td3))[:1], *Q.parse(w3(short, td3))[1:])
+    case("短窗全程落轮尾 ⇒ body=0", 0, rs["foreign_beats_body"])
+    case("但名字读得到 ⇒ 不许标 cmdline_gone", False, rs["foreign_procs"][0]["cmdline_gone"])
+    case("读数不许把它说成 /proc 消失的残留", False, "残留条目" in Q.render(rs))
+    case("读数改为声明 body=0 只是短窗口径后果", True, "不能" in Q.render(rs) and "窗内干净" in Q.render(rs))
+    case("常驻进程（年龄巨大）判为窗开前就在", False, rs["foreign_procs"][0]["born_after_probe_start"])
+    case("stale=0 命中时读数不谎称剔除了什么", True, "0 命中" in Q.render(rs))
 
 ok = sum(1 for _, o, _ in CASES if o)
 for n, o, why in CASES:

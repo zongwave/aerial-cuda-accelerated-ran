@@ -26,7 +26,9 @@ LINE = re.compile(
     r"^(?P<hms>\d{2}:\d{2}:\d{2}\.\d{3}) (?P<ms>\d+) load5=(?P<load>[\d.]+|-|\?)"
     r" util=(?P<util>-?\d+) sm=(?P<sm>-?\d+) mem=(?P<mem>-?\d+)"
     r" self=(?P<self>-?\d+) foreign=(?P<fg>-?\d+) apps_ok=(?P<ok>[01])"
-    r"(?: fapps=\[(?P<fapps>[^\]]*)\])?(?: err=(?P<err>\S+))?\s*$")
+    r"(?: fapps=\[(?P<fapps>[^\]]*)\])?"
+    r"(?: fmeta=\[(?P<fmeta>[^\]]*)\])?(?: stale=(?P<stale>-?\d+))?"
+    r"(?: sapps=\[(?P<sapps>[^\]]*)\])?(?: err=(?P<err>\S+))?\s*$")
 HDR_START = re.compile(r"start=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
 
 
@@ -61,6 +63,9 @@ def parse(path):
                 d[k] = int(d[k])
             d["load"] = float(d["load"]) if re.match(r"^[\d.]+$", d["load"]) else None
             d["fapps"] = [t for t in (d["fapps"] or "").split(" ") if t]
+            d["fmeta"] = [t for t in (d["fmeta"] or "").split(" ") if t]
+            d["sapps"] = [t for t in (d["sapps"] or "").split(" ") if t]
+            d["stale"] = int(d["stale"]) if d.get("stale") not in (None, "") else None
             beats.append(d)
     return beats, bad, hdr
 
@@ -107,6 +112,30 @@ def summarize(beats, bad, hdr, tail_s=15.0):
                              # ⇒ 归属未定，按"外部进程"引用之前必须先排除自家退场残留
                              "cmdline_gone": k.split(":")[-1] == "?"}
                             for k, v in sorted(uniq.items(), key=lambda kv: -kv[1][2])]
+    # ── stale：探针**同拍二次确认**后已从 NVML 计算进程表消失的条目（退场竞态，探针已剔出 foreign）。
+    #    旧探针没有这两栏 ⇒ probe_stale_support=False，读数必须回落到 foreign_beats_body 那套说法。
+    has_stale = [b for b in beats if b.get("stale") is not None]
+    out["probe_stale_support"] = bool(has_stale)
+    out["stale_beats"] = sum(1 for b in has_stale if b["stale"] > 0)
+    out["stale_entries"] = sorted({t for b in has_stale for t in b["sapps"]})
+    # fmeta=[pid:ppid:年龄s] ⇒ "窗内出生"（年龄 < 该拍距窗开的秒数）与父进程，归属用
+    ms0 = ms[0]
+    meta = {}
+    for b in beats:
+        off = (b["ms"] - ms0) / 1000.0
+        for t in b["fmeta"]:
+            parts = t.split(":")
+            if len(parts) != 3:
+                continue
+            pid, ppid, age = parts
+            meta[pid] = {"ppid": None if ppid == "-" else int(ppid),
+                         "age_s": None if age == "-" else float(age),
+                         "born_after_probe_start": (off > float(age)) if age != "-" else None}
+    for e in out["foreign_procs"]:
+        m = meta.get(e["proc"].split(":")[0])
+        e["ppid"] = m["ppid"] if m else None
+        e["age_s"] = m["age_s"] if m else None
+        e["born_after_probe_start"] = m["born_after_probe_start"] if m else None
     out["self_beats"] = sum(1 for b in usable if b["self"] > 0)
     ld = [b["load"] for b in beats if b["load"] is not None]
     out["load5"] = {"n": len(ld), "min": min(ld) if ld else None,
@@ -133,16 +162,42 @@ def render(r):
              % (r["foreign_beats"], r["foreign_seconds"], r["foreign_beats_body"],
                 r["tail_window_s"], r["foreign_beats_tail"], r["self_beats"]))
     for p in r["foreign_procs"][:8]:
-        L.append("  · %-24s 拍到 %d 次  %s→%s%s%s"
+        attr = ""
+        if p.get("age_s") is not None:
+            attr = "  pid=%s ppid=%s 年龄=%ss%s" % (p["proc"].split(":")[0], p.get("ppid"), p["age_s"],
+                                             " 窗内出生" if p.get("born_after_probe_start") else " 窗开前就在了")
+        L.append("  · %-24s 拍到 %d 次  %s→%s%s%s%s"
                  % (p["proc"], p["beats"], p["first"], p["last"],
                     "  ［只在轮尾］" if p["in_tail_only"] else "",
-                    "  ［/proc 已消失 ⇒ 归属未定，先排除自家退场残留］" if p["cmdline_gone"] else ""))
+                    "  ［/proc 已消失 ⇒ 归属未定，先排除自家退场残留］" if p["cmdline_gone"] else "",
+                    attr))
     if not r["foreign_procs"]:
         L.append("  · 本窗**没有**观测到挂在目标卡上的外部计算进程")
+        if r.get("stale_beats"):
+            L.append("  ⇒ 这个 0 是二次确认**已把 foreign 剔干净**（%d 拍退场残留已单列成 stale）之后的结果，"
+                     "不是『从没查到过』" % r["stale_beats"])
     elif not r["foreign_beats_body"]:
-        L.append("  ⇒ **量测中段没有 foreign**：上面这些全落在收摊前的轮尾，形态是 /proc 已消失的残留条目"
-                 "（12-26 实测：安静窗三轮里 foreign 全是这个形状 = 自家 bench/measure.py 退场）。"
-                 "**不能**据此写『外因（有观测）』。")
+        all_gone = all(p["cmdline_gone"] for p in r["foreign_procs"])
+        if all_gone:
+            L.append("  ⇒ **量测中段没有 foreign**：上面这些全落在收摊前的轮尾，形态是 /proc 已消失的残留条目"
+                     "（12-26 实测：安静窗三轮里 foreign 全是这个形状 = 自家 bench/measure.py 退场）。"
+                     "**不能**据此写『外因（有观测）』。")
+        else:
+            # 名字读得到 ⇒ 进程真实存在，body=0 只是"整窗都短于 --tail-s"的口径后果，不是"窗里没人"。
+            # 12-26 在 .30 冒烟时就是这么读错的：4s 的短窗里全程算轮尾，把常驻的 vLLM worker 写成了残留。
+            L.append("  ⇒ **注意**：这些条目进程名**读得到** ⇒ 是真实挂在目标卡上的外部进程；"
+                     "body=0 只是因为整窗跨度(%.0fs)不高于轮尾口径(%.0fs)，**不能**据此写『窗内干净』。"
+                     "要判断中段，把 --tail-s 调小或看更长的窗。" % (r["span_s"], r["tail_window_s"]))
+    if r.get("probe_stale_support"):
+        if r.get("stale_beats"):
+            L.append("退场竞态（同拍二次确认已从进程表消失）：命中的拍=%d 条目=%s ⇒ **这些已被探针剔出 foreign**，"
+                     "不是外部进程" % (r["stale_beats"], ", ".join(r["stale_entries"][:6]) or "无"))
+        else:
+            L.append("退场竞态（同拍二次确认已从进程表消失）：本窗 0 命中（探针有这层确认，"
+                     "所以轮尾那些 foreign 不是 /proc 竞态造成的）")
+    else:
+        L.append("本档案由**旧探针**产出（没有 stale/fmeta 两栏）⇒ 退场竞态没被剔除，"
+                 "foreign 只能引用 `foreign_beats_body` 那一栏")
     ld, sm = r["load5"], r["sm_mhz"]
     L.append("load5 min/med/p90/max = %s/%s/%s/%s（整机 128 核口径，不是目标卡口径）"
              % (ld["min"], ld["med"], ld["p90"], ld["max"]))
