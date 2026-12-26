@@ -121,6 +121,55 @@ with tempfile.TemporaryDirectory() as td:
                          "--rundir", rd], capture_output=True, text=True)
     case("老写法（探针写在 rundir 里）也认", 0, r4.returncode)
 
+
+# ── 8) 轮尾 vs 量测中段（12-26 安静窗实测形状：foreign 全在收摊前，且 /proc 已消失）──
+with tempfile.TemporaryDirectory() as td2:
+    def w(name, lines):
+        pp = os.path.join(td2, name)
+        with open(pp, "w", encoding="utf-8") as f:
+            f.write(HDR + lines)
+        return pp
+
+    base = 1798310700000
+    tail_only = "".join(
+        beat("18:%02d:%02d.000" % (i // 60, i % 60), base + i * 1000,
+             ns=(0 if i >= 27 else 1), nf=(1 if i >= 27 else 0), fapps=("10313:286:?" if i >= 27 else "")) + "\n"
+        for i in range(30))
+    r = Q.summarize(*Q.parse(w("tail_only.txt", tail_only))[:1],
+                    *Q.parse(w("tail_only.txt", tail_only))[1:])
+    case("轮尾 foreign：总拍", 3, r["foreign_beats"])
+    case("轮尾 foreign：量测中段 = 0（引用只能引用这一栏）", 0, r["foreign_beats_body"])
+    case("轮尾 foreign：轮尾 = 3", 3, r["foreign_beats_tail"])
+    case("轮尾条目标成 in_tail_only", True, r["foreign_procs"][0]["in_tail_only"])
+    case("名字读成 ? ⇒ 标 cmdline_gone（归属未定）", True, r["foreign_procs"][0]["cmdline_gone"])
+    case("body=0 时读数必须拦住『外因（有观测）』这种写法", True, "量测中段没有 foreign" in Q.render(r))
+
+    mid = "".join(
+        beat("18:%02d:%02d.000" % (i // 60, i % 60), base + i * 1000,
+             ns=(0 if i == 5 else 1), nf=(1 if i == 5 else 0), fapps=("4242:1024:other_app" if i == 5 else "")) + "\n"
+        for i in range(30))
+    bb, bd, hh = Q.parse(w("mid.txt", mid))
+    r2 = Q.summarize(bb, bd, hh)
+    case("中段 foreign：计入 body（这才叫观测到外部进程）", 1, r2["foreign_beats_body"])
+    case("中段 foreign：不算轮尾", 0, r2["foreign_beats_tail"])
+    case("中段条目 in_tail_only=False", False, r2["foreign_procs"][0]["in_tail_only"])
+    case("名字读得到 ⇒ cmdline_gone=False", False, r2["foreign_procs"][0]["cmdline_gone"])
+    case("body>0 时不许出现『中段没有 foreign』那句", False, "量测中段没有 foreign" in Q.render(r2))
+
+    r5 = subprocess.run([sys.executable, os.path.join(HERE, "probe_round_window_1226.py"),
+                         "--probe", os.path.join(td2, "tail_only.txt"), "--tail-s", "0",
+                         "--json", os.path.join(td2, "t0.json")], capture_output=True, text=True)
+    case("--tail-s 0 这条旋钮能用 ⇒ rc=0", 0, r5.returncode)
+    with open(os.path.join(td2, "t0.json"), encoding="utf-8") as f:
+        case("--tail-s 0 ⇒ 轮尾那三拍全落进 body（说明旋钮真的在动）", 3, json.load(f)["foreign_beats_body"])
+    r6 = subprocess.run([sys.executable, os.path.join(HERE, "probe_round_window_1226.py"),
+                         "--probe", os.path.join(td2, "mid.txt"), "--tail-s", "60",
+                         "--json", os.path.join(td2, "t60.json")], capture_output=True, text=True)
+    with open(os.path.join(td2, "t60.json"), encoding="utf-8") as f:
+        case("--tail-s 60 ⇒ 整窗都算轮尾 ⇒ body 归 0（旋钮反向也灵）", 0, json.load(f)["foreign_beats_body"])
+    case("读数里写了轮尾口径是多少秒", True, "轮尾 15s 内" in Q.render(Q.summarize(*Q.parse(os.path.join(td2, "tail_only.txt")))))
+
+
 ok = sum(1 for _, o, _ in CASES if o)
 for n, o, why in CASES:
     print("  %s %s%s" % ("✓" if o else "✗", n, "" if o else "  " + why))
