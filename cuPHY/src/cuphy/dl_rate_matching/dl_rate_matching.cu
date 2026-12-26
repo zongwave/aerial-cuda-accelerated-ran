@@ -45,8 +45,16 @@ using namespace descrambling; // for gold32
 // pdsch tx RM: keep the 4TR SU-MIMO fast path occupancy separate from the generic path.
 constexpr uint32_t NUM_FUSED_DL_RM_FAST_THREADS = 128;
 constexpr uint32_t NUM_FUSED_DL_RM_FAST_THREAD_BLOCKS_PER_SM = 8;
-constexpr uint32_t NUM_FUSED_DL_RM_GENERIC_THREADS = 288;
-constexpr uint32_t NUM_FUSED_DL_RM_GENERIC_THREAD_BLOCKS_PER_SM = 4;
+constexpr uint32_t NUM_FUSED_DL_RM_GENERIC_THREADS = 288;   // block dim of the standalone (non-fused) dl_rate_matching kernel
+
+// 12-26 cand16: the fused rate-matching + modulation kernel gets its own launch shape.
+// Offline ptxas pricing (see opt/notes/dl_own_coresidency_1226.md sec.8) showed (256, 5) is the only
+// multi-residency shape that costs zero register spills: 48 regs/thread, 12,288 regs/block (-24%),
+// 1,280/1,536 threads per SM (83%) vs the old 54 regs / 16,128 / 75%.
+// Note this constant is ONLY for the fused kernel. The standalone dl_rate_matching kernel keeps
+// NUM_FUSED_DL_RM_GENERIC_THREADS (288) as its block dim further below.
+constexpr uint32_t NUM_FUSED_DL_RM_THREADS = 256;
+constexpr uint32_t NUM_FUSED_DL_RM_THREAD_BLOCKS_PER_SM = 5;
 
 __device__ __constant__ float rev_qam_16_long[8] = {
     0.316227766,
@@ -1919,7 +1927,7 @@ fused_post_rm_scrambling_fast(dlRateMatchingDescr_t* p_desc) {
 
 template<bool precoding>
 __global__ void
-__launch_bounds__(NUM_FUSED_DL_RM_GENERIC_THREADS, NUM_FUSED_DL_RM_GENERIC_THREAD_BLOCKS_PER_SM)
+__launch_bounds__(NUM_FUSED_DL_RM_THREADS, NUM_FUSED_DL_RM_THREAD_BLOCKS_PER_SM)
 fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
 
     dlRateMatchingDescr_t& desc = *p_desc;
@@ -3315,7 +3323,7 @@ cuphyStatus_t CUPHYWINAPI cuphySetupDlRateMatching(cuphyDlRateMatchingLaunchConf
 
         // Fused rate-matching + modulation kernel.
         dlRateMatchingLaunchConfig->m_kernelNodeParams[0].blockDimX =
-            use_fast_fused_launch ? NUM_FUSED_DL_RM_FAST_THREADS : NUM_FUSED_DL_RM_GENERIC_THREADS;
+            use_fast_fused_launch ? NUM_FUSED_DL_RM_FAST_THREADS : NUM_FUSED_DL_RM_THREADS;
         dlRateMatchingLaunchConfig->m_kernelNodeParams[0].blockDimY = 1;
         dlRateMatchingLaunchConfig->m_kernelNodeParams[0].blockDimZ = 1;
         dlRateMatchingLaunchConfig->m_kernelNodeParams[0].gridDimX  = desc.cmax;
