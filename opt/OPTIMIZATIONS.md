@@ -3252,7 +3252,7 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
    已判死清单照旧有效，**不许**借这条观察重开：降上行优先级 / green-context 配额 / `cp.async` 预取 /
    帧相位重排 / ALGO103 占用率 / 减 LDPC 迭代 / opt1222-MERGE / CLMAD / 候选 4·6·7·12·13·14·15。
    照旧**不得声称 CI 通过**（GitHub Actions 的 push run 与 combined status 至今查不到记录）。
-10. **档案**：`silicraft:airan/evidence/patches1226/d6f13nsys_1226/`（**13 件**：`dl.csv` + `dl_gapwho_full.txt` +
+10. **档案**：`silicraft:airan/evidence/patches1226/d6f13nsys_1226/`（**16 件 = 14 件文本证据 + 独立 README + `manifest.md5`**：`dl.csv` + `dl_gapwho_full.txt` +
     `s6_gapwho_1226.txt`（主判决原文）+ `n3_observer_1226.txt` + `n4_fourcol_1226.txt` + `n4_other_segs_1226.txt` +
     `n4_position_table_1226.txt` + `n4_exploratory_target8_1226.txt` + `kprof_slotpos_1226.txt`（留痕）+
     `clocks_during.txt` + `CLOCK_LOCK_NOTE.txt` + `DIAGNOSTIC_DO_NOT_SCORE.txt` + 独立 `README.md`
