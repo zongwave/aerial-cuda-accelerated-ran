@@ -32,6 +32,7 @@ ROUNDS=${ROUNDS:-6}
 PROBE=${PROBE:-1}
 YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}   # CMCC 冻结件，**一字不改**，K 由命令行给
 CAPPFX=${CAPPFX:-zE50f13q}
+PROBE_ROOT=${PROBE_ROOT:-$P/runs31}   # SMOKE=1 时指到 /tmp，别在 runs31 里留影子目录
 HARNESS=$P/tools/run31.sh
 BENCH=$P/bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench
 LOCKF=/tmp/gpu${GPU_ID}.flock
@@ -67,7 +68,10 @@ unlock() {
 }
 
 probe_start() { # probe_start <tag>
-  local tag=$1 od="$P/runs31/${tag}_probe1s"
+  # ⚠ bash 5.1：local 的整串赋值词**先展开后赋值** ⇒ `local tag=$1 od=${tag}_…` 在 set -u 下必炸
+  #   （.30/.31 bash 5.1.16 实测：unbound variable，第一次上板就是这么停掉的）⇒ 一律分两行写
+  local tag=$1
+  local od="$PROBE_ROOT/${tag}_probe1s"
   [ "$PROBE" = 1 ] || return 0
   [ -f "$P/tools/inwindow_probe_1226.py" ] || { log "缺 tools/inwindow_probe_1226.py ⇒ 本轮不挂探针（不影响判分）"; return 1; }
   mkdir -p "$od"
@@ -81,7 +85,9 @@ probe_start() { # probe_start <tag>
   fi
 }
 probe_stop() { # probe_stop <tag>
-  local tag=$1 od="$P/runs31/${tag}_probe1s" n fr
+  local tag=$1
+  local od="$PROBE_ROOT/${tag}_probe1s"
+  local n fr
   [ "$PROBE" = 1 ] || return 0
   pkill -f "inwindow_probe_1226\.py --gpu $GPU_ID --out $od" 2>/dev/null
   sleep 1
@@ -118,7 +124,20 @@ if [ "${DRY:-0}" = 1 ]; then
   echo "[DRY] 预登记 §3：跑满 $ROUNDS 轮不中途中断；§4 判读表出数前定死（0/1/≥2 轮 FAIL 三档）"
   exit 0
 fi
+if [ "${SMOKE:-0}" = 1 ]; then
+  OUTLOG=${OUTLOG_SMOKE:-/tmp/f13k50quiet_smoke_1226.log}
+  log "SMOKE：只验探针旁挂/收摊这一小段（不跑 bench、不动 GPU 频率）"
+  probe_start smoke16; sleep 6; probe_stop smoke16
+  if [ -s "$PROBE_ROOT/smoke16_probe1s/window_probe1s.txt" ]; then
+    log "SMOKE PASS：探针档案有内容（$(grep -vc '^#' "$PROBE_ROOT/smoke16_probe1s/window_probe1s.txt") 拍）⇒ 可以起正式六轮"
+    exit 0
+  fi
+  log "SMOKE FAIL：探针档案缺失 ⇒ 别起正式轮，先查 $PROBE_ROOT/smoke16_probe1s/probe.stderr"
+  exit 1
+fi
+
 log "开跑：臂 F13=$CUR_SO K=50 口径=boost 探针=$PROBE 判据=score_run --need $ROUNDS（预登记 f13_k50_quiet_prereg_1226.md）"
+
 
 n=0
 while [ "$n" -lt "$ROUNDS" ]; do
