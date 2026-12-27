@@ -14,7 +14,8 @@
   * 剔 golden（`--enable_ref_check`，样本 >1e5µs）、剔 n≠28 的轮、剔锁频臂前缀 `zE50lk`；
   * 越线线 = 预算 − 余量门槛 = 375 − 15 = 360µs；轮级判据用 **PDSCH max**（六轮 binding 一直是下行）。
 
-自检：`--cross-summary` 把每一轮的 max/余量与该轮 `summary.txt` 里判分器写下的数对账（>0.05µs 报不一致）。
+自检：`--cross-summary` 把每一轮的 max/余量与该轮 `summary.txt` 里判分器写下的数对账
+（超出**打印精度的半格** 0.05µs 才报不一致；半格本身算一致，理由见 `SUM_PRINT_TOL` 处的注释）。
 """
 import argparse
 import glob
@@ -34,6 +35,12 @@ REPO_ARM = {"cloneRepo_abB1_r1": "F13", "cloneRepo_abB2_r1": "F13",
             "cloneRepo_c69c_k50_r2": "C69", "cloneRepo_c69d_k51_r1": "C69",
             "cloneRepo_c69d_k51_r2": "C69", "cloneRepo_c69d_k51_r3": "C69"}
 SUM_PDSCH = re.compile(r"PDSCH n=(\d+) med ([\d.]+)/max ([\d.]+)\(\+?(-?[\d.]+)\)")
+
+# 与 summary.txt 对账的容差。summary 只印**一位小数** ⇒ 一个如实四舍五入的读数与原始值最多差半个格 = 0.05µs，
+# 而 0.05 这个边界**在浮点上是走不稳的**：330.8 − 330.75 = 0.050000000000011371 > 0.05 ⇒
+# 12-27 收摊前预演时，`zE50c69n_b6`（原始 max 恰为 330.75，落在打印精度的半格上）被判"口径已漂 ⇒ 拒绝出表"。
+# 所以边界让开一个浮点尘埃量：仍然抓得住任何 0.1µs 量级的真漂移（12-26 那版把余量写成 360−max 时一口气差 15µs）。
+SUM_PRINT_TOL = 0.05 + 1e-6
 
 
 def _binom_pmf(k, n, p):
@@ -121,8 +128,10 @@ def load_rounds(root, k, budget, margin, drop):
             m = SUM_PDSCH.search(open(sp, encoding="utf-8", errors="replace").read())
             if m:
                 smax, smar = float(m.group(3)), float(m.group(4))
-                if abs(smax - mx) > 0.05 or abs(smar - rec["margin"]) > 0.05:
-                    mismatch.append("%s: 我算 max=%.1f/余量=%+.1f vs summary max=%.1f/余量=%+.1f"
+                if abs(smax - mx) > SUM_PRINT_TOL or abs(smar - rec["margin"]) > SUM_PRINT_TOL:
+                    # 打印要打到 0.01µs：%.1f 会把两个本来不等的数印成一模一样（当年那条报错就是这样，
+                    # 屏幕上两边都是 330.8，看不出错在哪，只能回头读代码）。
+                    mismatch.append("%s: 我算 max=%.2f/余量=%+.2f vs summary max=%.2f/余量=%+.2f（半格 = 0.05µs 以内算一致）"
                                     % (tag, mx, rec["margin"], smax, smar))
     return out, mismatch
 
@@ -167,7 +176,7 @@ def main():
             for x in mism[:10]:
                 print("   " + x)
         else:
-            print("对账：与 summary.txt 逐轮一致（max 与余量都在 0.05µs 内）⇒ 用的是同一把尺")
+            print("对账：与 summary.txt 逐轮一致（max 与余量都在打印精度的半格 0.05µs 内）⇒ 用的是同一把尺")
     print()
     ARMS = ["F13", "C69", "C16", "C6"]
     arms = ARMS if a.arm == "all" else [a.arm]

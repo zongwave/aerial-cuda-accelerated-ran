@@ -348,8 +348,11 @@ def main():
     tm_report = tgt_stats["margin"]
     agree = ""
     if tm is not None and tm_report is not None:
-        agree = "（与壳侧报告的 %+.1fµs 差 %.1f ⇒ %s）" % (
-            tm_report, abs(tm - tm_report), "复算口径一致" if abs(tm - tm_report) <= 0.05 else "口径不一致，以复算为准")
+        # 半格容差与 `k50_tail_rate_1226.SUM_PRINT_TOL` 同尺：壳侧报告只印一位小数，
+        # 原始值落在 .x5 上时差正好是半个格，用 <=0.05 判会被浮点尘埃翻成"口径不一致"。
+        half_tick = 0.05 + 1e-6
+        agree = "（与壳侧报告的 %+.2fµs 差 %.2f ⇒ %s）" % (
+            tm_report, abs(tm - tm_report), "复算口径一致" if abs(tm - tm_report) <= half_tick else "口径不一致，以复算为准")
     m_ok = tm is not None and tm >= a.min_margin
     in_band = bmargin["min"] <= tm <= bmargin["max"]
     lm = loo(bm)

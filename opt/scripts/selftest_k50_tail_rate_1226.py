@@ -113,6 +113,36 @@ with tempfile.TemporaryDirectory() as td:
     _, mism2 = T.load_rounds(td, "50", 375.0, 15.0, ["zE50lk"])
     case("summary 漂了 ⇒ 必须报这一轮", ["zE50f13q_b1"], [x.split(":")[0] for x in mism2])
 
+# ── 4) 半格边界：原始读数 .x5 四舍五入成一位小数，不许判成"口径已漂" ─────────
+#     （12-27 收摊前预演真踩过：`zE50c69n_b6` 原始 max 恰为 330.75，
+#       旧代码 `abs(smax-mx) > 0.05` 里 330.8 − 330.75 = 0.050000000000011371 ⇒ 判漂 ⇒ 整张判读表出不来）
+with tempfile.TemporaryDirectory() as td4:
+    def mkdir4(tag, vals, summ):
+        d4 = os.path.join(td4, tag)
+        os.makedirs(d4)
+        with open(os.path.join(d4, "result.json"), "w", encoding="utf-8") as f:
+            json.dump({"50+00": {"PDSCH": vals}}, f)
+        with open(os.path.join(d4, "so_attr"), "w", encoding="utf-8") as f:
+            f.write("libcuphy_ldpc.so 7206838a /x/libcuphy_ldpc.so\n")
+        with open(os.path.join(d4, "summary.txt"), "w", encoding="utf-8") as f:
+            f.write(summ)
+        return d4
+    SUM_8 = "PDSCH n=28 med 330.8/max 330.8(+44.2) |"
+    mkdir4("zE50c69n_half", [330.75] * 28, "zE50c69n_half | ldpc=7206838a | " + SUM_8 + "\n")
+    mkdir4("zE50c69n_plain", [330.8] * 28, "zE50c69n_plain | ldpc=7206838a | " + SUM_8 + "\n")
+    _, mh = T.load_rounds(td4, "50", 375.0, 15.0, ["zE50lk"])
+    case("半格读数（原始 330.75 印成 330.8）与普通读数一起 ⇒ 对账 0 条", [], [x.split(":")[0] for x in mh])
+    recs4, _ = T.load_rounds(td4, "50", 375.0, 15.0, ["zE50lk"])
+    case("半格那轮照常进池（不是被跳过，是分母里要有它）", 2, len(recs4))
+    # 放宽只放宽浮点尘埃：真漂 0.15µs 必须还抓得住
+    with open(os.path.join(td4, "zE50c69n_half", "result.json"), "w", encoding="utf-8") as f:
+        json.dump({"50+00": {"PDSCH": [330.65] * 28}}, f)
+    _, md = T.load_rounds(td4, "50", 375.0, 15.0, ["zE50lk"])
+    case("原始改成 330.65 而 summary 仍印 330.8（差 0.15µs）⇒ 必须报这一轮",
+         ["zE50c69n_half"], [x.split(":")[0] for x in md])
+    case("报错要能看出差在哪个量级（印到 0.01µs，不许两边一模一样）",
+         True, bool(md) and ("330.65" in md[0]) and ("330.80" in md[0]))
+
 ok = sum(1 for _, o, _ in CASES if o)
 for n, o, why in CASES:
     print("  %s %s%s" % ("✓" if o else "✗", n, "" if o else "  " + why))
