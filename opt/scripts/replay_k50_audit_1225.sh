@@ -49,12 +49,16 @@ MTIME_N=0; MTIME_MISS=0
 #   2) 原先对账名单 = ROUNDS + GOLDEN，**跨壳轮与对照轮从来不在名单里** ⇒ 跨壳档案忘带 -p 不会被拦。
 # 名单现在统一 = ROUNDS + GOLDEN + XSHELL + CTRL（none 剔除）；三种结果 ok / partial / bad 由调用方处置。
 mtime_reconcile() {
-  local t r l miss=0 n=0 list
+  local t r l miss=0 n=0 list want
   list=$(for t in "${ROUNDS[@]}" "$GOLDEN" "$XSHELL" "$CTRL"; do [ "$t" = none ] || printf '%s\n' "$t"; done)
+  want=$(printf '%s\n' "$list" | grep -c .)
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     n=$((n+1))
-    r=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$BOARD" "stat -c %Y $RUNS31/$t/summary.txt 2>/dev/null" 2>/dev/null | tr -d '[:space:]')
+    # -n 是必需的，不是风格：这里的 stdin 是 while 循环那个 here-string，
+    # ssh 不带 -n 会**把剩下的名单整口吃掉** ⇒ 只审第一轮，然后打印"全部一致"（12-27 实测抓到，
+    # 见 opt/scripts/selftest_replay_audit_mtime_loop_1228.sh）
+    r=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$BOARD" "stat -c %Y $RUNS31/$t/summary.txt 2>/dev/null" 2>/dev/null | tr -d '[:space:]')
     l=$(stat -c %Y "$D/$t/summary.txt" 2>/dev/null || echo "")
     if [ -z "$r" ] || [ -z "$l" ]; then
       say "   NOTE $t：有一边取不到 mtime（板上被清理？本地没落盘？）⇒ 这一轮的 ⑦ 没审"; miss=$((miss+1)); continue
@@ -67,13 +71,22 @@ mtime_reconcile() {
     fi
   done <<< "$list"
   MTIME_N=$n; MTIME_MISS=$miss
+  # 计数器自证：**汇总句必须由"走了几轮"驱动，不能由"没报错"驱动**。
+  # 12-27 那次事故（ssh 漏 -n 吃掉 here-string 剩下的名单）里，循环只走了 1 轮，而旧版汇总是 if/else 推出来的
+  # （既没 FAIL 也没 NOTE ⇒ 直接印"全部一致（±2s）"）⇒ 屏幕照印满屏绿，实际 ⑦ 只审了名单第一项。
+  # 补 -n 只修掉这一次的**成因**；下面这条比 -n 更值钱：以后任何在循环里读 stdin 的改动都会被 n≠want 当场抓住。
+  if [ "$n" -ne "$want" ]; then
+    say "   FAIL ⑦ 只走了 $n/$want 轮 ⇒ 名单被吞（循环体里有命令读了 stdin；ssh 必须带 -n）⇒ 这一维**不算审过**"
+    MTIME_STATE=bad
+    return
+  fi
   if   [ "$MTIME_STATE" = bad ]; then say "   ⇒ 重取：scp -p；本次判定不作为交付依据"
   elif [ "$miss" -gt 0 ];        then MTIME_STATE=partial; say "   ⇒ $((n-miss))/$n 轮对上一致，$miss 轮无从对账 ⇒ 引用时必须带着「⑦ 部分未审」"
-  else                                say "   ⇒ 全部一致（±2s）：mtime 保住了，硬门 D 的窗口兜底可信"
+  else                                say "   ⇒ ${n}/${n} 轮全部一致（±2s）：mtime 保住了，硬门 D 的窗口兜底可信"
   fi
 }
 # 板上够不够得着：够不着不是档案坏了，是这一维根本审不了 —— 必须点名成"未审"而不是静默跳过
-mtime_board_reachable() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$BOARD" true 2>/dev/null; }
+mtime_board_reachable() { ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$BOARD" true 2>/dev/null; }
 
 # 默认 = 12-24 那批 K=50 交付证据（不带参数时行为与逐字节等价于旧版）
 ROUNDS_CSV_DEFAULT="zE50f13_b1,zE50f13_b2,zE50f13_b3,zE50f13_b4,zE50f13_b5,zE50f13_b6"
@@ -182,8 +195,17 @@ fi
 fi
 
 step "③ 位级 golden（G1~G5）"
-python3 "$S/check_golden_run.py" --clocks-csv "$CSV" "$GOLDEN" | tail -3
-[ ${PIPESTATUS[0]} -eq 0 ] || { say "③ 没过"; fail=1; }
+if [ "$GOLDEN" = none ]; then
+  # 12-28：`--golden none` 以前照样把 check_golden_run.py 叫一遍，它回一句"没有可判定的轮目录"⇒ ③ 记 FAIL、
+  # 总判变"✗ 有步骤没过"。可 K=52/K=53 探针那两条在册复算配方（k52probe_1225.sh R6 / k53probe_1225.sh G6）
+  # 写的就是"必然未审"，而 ④⑤⑥ 三个开关也都是"声明不审 ⇒ 进未审清单"这一套。**声明不审 ≠ 没过**：
+  # 现在 ③ 与它们对齐（不置 fail，但总判必须点名"未审 ③位级golden+⑥同库"）。
+  # 缺 golden 又没声明的人不受影响：GOLDEN 的缺省值仍是 zG50f13_g1，会照旧判 FAIL。
+  say "   本批按 --golden none 声明不审位级 ⇒ **这一维没审**：不许拿本输出说「位级也过了」"
+else
+  python3 "$S/check_golden_run.py" --clocks-csv "$CSV" "$GOLDEN" | tail -3
+  [ ${PIPESTATUS[0]} -eq 0 ] || { say "③ 没过"; fail=1; }
+fi
 
 step "④ 跨壳：仓库自带壳那一轮与六轮是否同一把尺（含留一法带）"
 if [ "$XSHELL" = none ]; then

@@ -1399,6 +1399,13 @@ bash opt/scripts/replay_k50_audit_1225.sh --rounds zK50c69_r1,...  --golden zG50
 ⇒ rc=0，⑥同库 `89e1ff7c+7206838a`、⑦一致，总判如实写"△ 未审 ④跨壳 ⑤构建继承"；
 **B** 默认老批次 ⇒ 六维全审全过（6/6、时钟 6/6、golden、跨壳留一法带 [+25.8,+27.9]、构建继承、⑥`81814e3a+fb83ddf9`、⑦一致）。
 
+> **12-28 按语（append-only，原文一字未动）**：这两例末尾那句"⑦一致"当时只审到名单第一轮——循环里的 `ssh` 没带 `-n`，
+> 把喂给 `while read` 的 stdin（剩下的那份名单）整口吃掉了。12-28 用 `opt/scripts/reaudit_mtime_1228.sh` 逐轮补审过：
+> **B 例的原件 8/8 全 Δ=0s**（`optwork/audit_1225_1157`：`zE50f13_b1..b6` + `zG50f13_g1` + `cloneRepo_f13_k50_r1`，
+> 名单取自 `opt/scripts/replay_k50_audit_1225.sh` 的三个缺省量，逐项输出见 `patches1226/mtimeloop_1228/reaudit_default_roster.txt`）；
+> **A 例同臂同 golden 的 K=51 批 7/7 全 Δ=0s**（`patches1226/c69k51_1226`）。
+> 结论没变，但当时那一步的过程证据只有 1/N。机理、修法与自检见 `opt/OPTIMIZATIONS.md` §5.5.86 与 `opt/notes/lessons_1225.md` ㊴。
+
 ### 5.5.36 ⑤ 构建侧继承：12-25 从"按继承成立"升级成"在 tip 上真编一次"（0 板窗）
 
 `repro_anchor_check_1225.sh` 审的是**代码面**（影响构建树的路径自锚点 `4333d24` 起一个字没动）。

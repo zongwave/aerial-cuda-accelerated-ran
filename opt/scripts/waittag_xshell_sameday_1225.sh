@@ -15,7 +15,9 @@ log() { echo "$(date -u +%FT%TZ) [XSH8] $*"; }
 END=$(( $(date +%s) + MAXWAIT_H*3600 ))
 GOT=0
 while [ "$(date +%s)" -lt "$END" ]; do
-  if ssh -o BatchMode=yes "$BOARD" "test -s $BP/runs31/$TAG/summary.txt" 2>/dev/null; then
+  # -n：这里的循环不是靠 stdin 喂名单（所以不会像 replay 的 ⑦ 那样被吞），但等待一等就是十几小时，
+  # 不带 -n 时 ssh 会把脚本自己的 stdin 吃掉——同一族的形状，顺手堵掉。见 lessons_1225.md ㊴。
+  if ssh -n -o BatchMode=yes "$BOARD" "test -s $BP/runs31/$TAG/summary.txt" 2>/dev/null; then
     log "$TAG 已收摊 ⇒ 等 180s 让壳把档案写完再取档"; sleep 180; GOT=1; break
   fi
   sleep 60
