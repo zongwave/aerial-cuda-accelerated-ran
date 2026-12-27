@@ -1,0 +1,42 @@
+# 本仓库**已 push 到 fork（github: zongwave/aerial-cuda-accelerated-ran）**的分支清单。
+#
+# 为什么要有这份文件（12-27 实测出来的缺陷，不是假想）
+# ---------------------------------------------------------------------------
+# `check_doc_refs.py` 要豁免"长得像路径的分支名"（本仓库的分支一律叫 `opt/…`，
+# 而 `opt/` 同时是真实目录 ⇒ `opt/cmcc-l20-c69` 既是分支又像文件）。
+# 原实现只问 git：token 若是本地可见 ref 就放过。这一问**依赖读者怎么 clone**：
+#   · `git clone <url>`（全分支）⇒ 远端跟踪分支在 ⇒ 门绿；
+#   · `git clone --depth 1 -b opt/cmcc-l20 <url>`（本文档自己的复现配方）⇒ 别的分支根本不在本地
+#     ⇒ 同一份 commit 同一份文档，门当场报 **9 处悬空引用 rc=1**（12-27 用 pristine clone 复现）。
+# "第三方照文档第一步就撞红门"正是这门要防的形状，于是判定改成**只依赖仓库内容**：
+# 分支名以这份清单为准（清单在仓库里 ⇒ 任何 clone 形状下结果相同），本地 ref 只作为额外兜底。
+#
+# 维护规则（一条，做不到就别在文档里提这支分支）
+#   1. 分支必须先 push 到 fork，再往这份文件加一行，再让文档引用它；
+#   2. 删分支同步删行；改名同理；
+#   3. 重生成（人工核对后覆盖）：
+#        git ls-remote --heads fork | awk '{print $2}' | sed 's|refs/heads/||' | sort
+#
+# 口径：这里列的是**GitHub 上真实存在**的分支，不是本地有而没 push 的工作支。
+# 最后一核对：12-27 19:4x UTC，`git ls-remote --heads fork` = 20 支。
+# 格式：`#` 开头是注释，其余每行一枚分支名，不要加引号/反引号/空格。
+main
+opt/cmcc-l20
+opt/cmcc-l20-c12s16
+opt/cmcc-l20-c12s32
+opt/cmcc-l20-c12s8
+opt/cmcc-l20-c16
+opt/cmcc-l20-c4onf13
+opt/cmcc-l20-c69
+opt/cmcc-l20-c6onf13
+opt/cmcc-l20-c7onf13
+opt/cmcc-l20-c9crcasm
+opt/cmcc-l20-cand1
+opt/cmcc-l20-cand13
+opt/cmcc-l20-cand2
+opt/cmcc-l20-cand3
+opt/cmcc-l20-cand4
+opt/cmcc-l20-cand6
+opt/cmcc-l20-f13merge
+opt/cmcc-l20-rebase-26r3
+run31-aff-1225

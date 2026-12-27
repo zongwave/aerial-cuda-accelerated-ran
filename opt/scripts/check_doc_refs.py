@@ -12,9 +12,14 @@
 口径（都是实测出来的假阳性来源，别一有 SKIP 就当 bug）：
   * 只认这些前缀：opt/ cuPHY/ cuPHY-CP/ testBenches/ cmake/ aerial_common/ pyaerial/
   * 含 `* { } < > $` 的（通配 / 占位 / 变量）一律 SKIP —— 它们本来就不是具体路径
-  * `opt/cmcc-l20*` 这类是**分支名**，不是路径 —— 不手写豁免表，
-    改成问 git：token 若是一枚真实 ref（`git rev-parse --verify`）就不当路径。
-    理由：手写表已经漏过两次（cand13 / f13merge 进文档时表没跟着加，门把分支名报成悬空路径）。
+  * `opt/cmcc-l20*` 这类是**分支名**，不是路径。豁免来源两把（12-27 起以第一把为准）：
+    ① `opt/BRANCHES.txt`（**已 push 分支清单，写在仓库里**）—— 判定只依赖仓库内容；
+    ② 本地可见 ref（`for-each-ref` / `rev-parse`）—— 只当兜底。
+    为什么 12-27 把 ① 提成主判据：只用 ② 时，同一份 commit 同一份文档，
+    `git clone --depth 1 -b opt/cmcc-l20`（= 本文档自己的复现配方）看不到别的分支，
+    门当场报 9 处悬空引用 rc=1（12-27 pristine clone 实测）——**判定取决于读者怎么 clone**，
+    而这道门存在的理由恰恰是"别为难过从仓库复现的下一个人"。
+    手写表（旧的 NOT_A_PATH）仍留着，但它只是历史豁免，不再是主判据。
   * 构建期/运行期才存在的东西进 GEN（下面这张表，每条写清为什么不在版本库里）
 退出码：0 = 全部命中；1 = 有引用找不到（会打印出处 文件:行号）。
 """
@@ -35,6 +40,33 @@ GEN = {
     # measure.py 跑分时现生成在 bench 的 cwd（文档里正是提醒"别拿它当基线"）
     'testBenches/perf/vectors-50.yaml': '运行期由 measure.py 生成，会被最后一次 run 覆盖',
 }
+_BRANCHES = None
+
+
+def branch_names():
+    """`opt/BRANCHES.txt` 里的分支名集合（已 push 的支；注释行 `#` 忽略）。
+
+    为什么必须有这份文件（12-27，pristine clone 实测）：只问本地 ref 的豁免**依赖 clone 形状**——
+    `--depth 1 -b opt/cmcc-l20` 这种复现配方的克隆里看不见别的臂支，门就会把文档里合法引用的
+    臂支名（c69 / cand13 / f13merge / c4onf13 / c7onf13 / c9crcasm）报成悬空路径 rc=1。
+    清单进了仓库 ⇒ 任何 clone 形状下同一份 commit 得到同一个判定。缺这份文件时退回旧行为（只问 ref），
+    不报错——否则老 commit 的检出会被这份新文件本身卡住。
+    """
+    global _BRANCHES
+    if _BRANCHES is None:
+        out = set()
+        p = os.path.join(REPO, 'opt', 'BRANCHES.txt')
+        try:
+            for ln in open(p, encoding='utf-8'):
+                ln = ln.strip()
+                if ln and not ln.startswith('#'):
+                    out.add(ln)
+        except OSError:
+            pass
+        _BRANCHES = out
+    return _BRANCHES
+
+
 _REF_OK = {}
 _REF_TOK = None
 
@@ -124,7 +156,7 @@ def refs_in(text):
 def main():
     # 怎么验这门有牙：往任一 opt/*.md 末尾临时加一行 `opt/scripts/__bogus_missing__.sh`，
     # 必须打印 MISS 并以 1 退出（12-22 实测如此），然后删掉再加回去应当回到 PASS。
-    bad, checked = [], 0
+    bad, checked, branch_hits = [], 0, 0
     targets = []
     for root, _dirs, files in os.walk(os.path.join(REPO, 'opt')):
         for fn in sorted(files):
@@ -141,7 +173,11 @@ def main():
         for tok, line in refs_in(text):
             if not tok.startswith(PREFIX) or tok in NOT_A_PATH:
                 continue
-            if is_git_ref(tok):        # 分支名长得像路径（见 is_git_ref 的注释）
+            if tok in branch_names():  # 已 push 分支清单（判定只依赖仓库内容）
+                branch_hits += 1
+                continue
+            if is_git_ref(tok):        # 兜底：清单没写但本地/远端跟踪分支在
+                branch_hits += 1
                 continue
             if PLACEHOLDER_RE.search(tok) or tok in GEN:
                 continue
@@ -151,11 +187,14 @@ def main():
     for f, line, tok in sorted(bad):
         print('MISS  %s:%d  引用了不存在的 %s' % (f, line, tok))
     if bad:
-        print('check_doc_refs: %d 处引用悬空（共查 %d 处）——'
-              '要么把文件补进仓库，要么改掉引用；别留给下一个复现的人。' % (len(bad), checked))
+        print('check_doc_refs: %d 处引用悬空（共查 %d 处；分支名已豁免 %d 处）——'
+              '要么把文件/分支补进仓库（分支要同时加进 opt/BRANCHES.txt），要么改掉引用；'
+              '别留给下一个复现的人。' % (len(bad), checked, branch_hits))
         return 1
     print('check_doc_refs: PASS（%d 处文档内路径引用全部存在；'
-          'GEN 豁免 %d 条 = 构建期/运行期产物）' % (checked, len(GEN)))
+          '分支名按 opt/BRANCHES.txt/本地 ref 豁免 %d 处；'
+          'GEN 豁免 %d 条 = 构建期/运行期产物）'
+          % (checked, branch_hits, len(GEN)))
     return 0
 
 

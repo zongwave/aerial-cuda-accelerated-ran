@@ -6,6 +6,9 @@
 #   c 引用一枚**只存在于远端跟踪分支**的臂支名 ⇒ rc=0（12-25 从全新 clone 跑门时抓到的假阳性）
 #   d 借"分支名豁免"写一个既不是文件也不是 ref 的名字 ⇒ **仍须 rc=1**（豁免不等于免检）
 #   e GEN/占位符（运行期产物）    ⇒ rc=0
+#   f **清单里有、本地没有 ref**（模拟 `git clone --depth 1 -b`：仓库里 opt/BRANCHES.txt 记着这枚臂支）
+#     ⇒ rc=0（12-27 用 pristine clone 复现过：只有本地 ref 这一把豁免时，复现配方第一步就撞红门）
+#   g/h 清单存在时**仍然咬人**：清单外又不存在的路径 ⇒ 仍 rc=1（清单不是万能钥匙）
 set -uo pipefail
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CHECK="$SRC/check_doc_refs.py"
@@ -45,6 +48,16 @@ run_case "b 文件不存在"    '引用 `opt/tools/__bogus_missing__.py`' 1 "MIS
 run_case "c 仅远端跟踪分支" '臂支 `opt/cmcc-l20-armx` 不在本地也要放过' 0
 run_case "d 假分支名"      '分支 `opt/cmcc-l20-not-a-ref` 不许当豁免' 1 "MISS"
 run_case "e 运行期产物"    '跑分产物 `testBenches/perf/vectors-50.yaml` 走 GEN 豁免' 0
+
+# —— 以下三例专门测 opt/BRANCHES.txt 这把新豁免：先造清单，再**删掉本地/远端 ref**，
+#    模拟第三方按复现配方做的 `git clone --depth 1 -b opt/cmcc-l20`（别的分支不在本地）。
+printf '%s\n' '# 沙盒清单' 'opt/cmcc-l20-army' > "$R/opt/BRANCHES.txt"
+git add -A >/dev/null && git commit -qm branches >/dev/null
+git update-ref -d refs/remotes/origin/opt/cmcc-l20-armx      # 清掉唯一的远端 ref ⇒ ref 这把豁免失效
+[ -z "$(git for-each-ref 'refs/remotes/*')" ] || echo "  （注意：沙盒里仍有远端 ref，f 例的模拟不纯）"
+run_case "f 清单里的臂支(无 ref)" '叠臂 `opt/cmcc-l20-army` 在浅克隆里也要放过' 0
+run_case "g 清单外又不存在"      '分支 `opt/cmcc-l20-not-listed` 不许当豁免' 1 "MISS"
+run_case "h 清单在也咬假文件"    '引用 `opt/tools/__bogus_missing__.py`' 1 "MISS"
 
 echo
 echo "selftest_check_doc_refs_1225: PASS=$PASS FAIL=$FAIL"
