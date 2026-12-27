@@ -18,6 +18,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   selftests:
     name: 离线门与自检全表（无 GPU）
@@ -28,6 +32,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: 先补 runner 上缺的用户态工具（缺了会把自检当成"代码坏了"）
+        run: |
+          if ! command -v numactl >/dev/null 2>&1; then
+            sudo apt-get update -qq >/dev/null 2>&1 || true
+            sudo apt-get install -y -qq numactl >/dev/null 2>&1 || true
+          fi
+          miss=""
+          for c in numactl taskset flock pgrep pkill setsid md5sum timeout; do
+            command -v "$c" >/dev/null 2>&1 || miss="$miss $c"
+          done
+          if [ -n "$miss" ]; then echo "::warning title=runner 缺命令::仍然缺：$miss（这些自检里凡是用到它们的会以 rc!=0 收尾）"; else echo "::notice title=runner 工具齐全::numactl/taskset/flock/pgrep/pkill/setsid/md5sum/timeout 全在"; fi
+          python3 -VV
       - name: 文档引用门（文档里写的仓库内路径必须存在）
         run: python3 opt/scripts/check_doc_refs.py
       - name: 离线自检全表（逐支跑，任一非 0 即红）
@@ -45,14 +61,18 @@ jobs:
             out=$(mktemp)
             if timeout 600 "${runner[@]}" >"$out" 2>&1; then rc=0; else rc=$?; fi
             tail -3 "$out"
-            if [ "$rc" -ne 0 ]; then echo "FAIL  $base  rc=$rc"; fail=1; else echo "PASS  $base"; fi
+            if [ "$rc" -ne 0 ]; then
+              why=$(tail -6 "$out" | tr '\r' ' ' | tr '\n' '|' | cut -c1-420)
+              echo "::error title=自检失败::${base} rc=${rc} :: ${why}"
+              fail=1
+            fi
             run=$((run+1)); rm -f "$out"
           done
-          echo "== 跑了 $run 支，跳过 $skip 支；fail=$fail"
+          echo "::notice title=自检计数::跑了 ${run} 支，跳过 ${skip} 支"
           exit $fail
 
   shallow-clone:
-    name: 复现配方的克隆形状（--depth 1 -b 本支）
+    name: 复现配方的克隆形状（--depth 1）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -62,14 +82,27 @@ jobs:
           python-version: '3.11'
       - name: 在"看不到别的分支"的克隆里重跑文档引用门
         run: |
-          set -eu
+          set -uo pipefail
           # 不写死分支名：push / PR 两种事件里可 checkout 的 ref 形状不同，
           # 而 `--depth 1` 不带 -b 直接克隆 HEAD 恰好是**最严**的形状（分支 ref 一个都没有）。
-          git clone -q --depth 1 "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/shallow"
-          cd "$RUNNER_TEMP/shallow"
-          SHA=$(git rev-parse HEAD)
-          echo "== 被检 commit: $SHA（应等于 ${{ github.sha }}）"
-          test "$SHA" = "${{ github.sha }}" || { echo "克隆到的不是被测 commit"; exit 1; }
-          echo "== 这次克隆里可见的 ref（臂支只能靠 opt/BRANCHES.txt 豁免）"
-          git for-each-ref --format='%(refname)' | tr '\n' ' '; echo
-          python3 opt/scripts/check_doc_refs.py
+          D="$RUNNER_TEMP/shallow"
+          git clone -q --depth 1 "file://$GITHUB_WORKSPACE" "$D" 2>"$RUNNER_TEMP/clone.err"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=浅克隆失败::git clone --depth 1 file:// 退出 ${rc} :: $(tr '\n' '|' < "$RUNNER_TEMP/clone.err" | cut -c1-400)"
+            exit 1
+          fi
+          cd "$D"
+          SHA=$(git rev-parse HEAD 2>/dev/null)
+          echo "== 被检 commit: ${SHA}（应等于 ${{ github.sha }}）"
+          echo "== 这次克隆里可见的 ref：$(git for-each-ref --format='%(refname)' | tr '\n' ' ')"
+          if [ "$SHA" != "${{ github.sha }}" ]; then
+            echo "::error title=克隆到错 commit::拿到 ${SHA}，被测应为 ${{ github.sha }}"
+            exit 1
+          fi
+          python3 opt/scripts/check_doc_refs.py 2>"$RUNNER_TEMP/gate.err"
+          grc=$?
+          if [ "$grc" -ne 0 ]; then
+            echo "::error title=浅克隆里文档门失败::rc=${grc} :: $(tail -6 "$RUNNER_TEMP/gate.err" | tr '\n' '|' | cut -c1-400)"
+          fi
+          exit $grc
