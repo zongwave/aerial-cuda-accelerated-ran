@@ -3865,3 +3865,46 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
    细节、复现命令与逐轮名单 [`opt/notes/k50_pool_provenance_1227.md`](notes/k50_pool_provenance_1227.md)；
    档案正本 `silicraft:airan/evidence/patches1226/poolgap_1227/`。
    **交付口径不动：升 K=50 / 换臂 C69 / 豁免 P5 = 用户裁定。**
+
+### 5.5.84 把"第三方拿到仓库能不能自己判"提前两步：**文档引用门不再依赖读者怎么 clone** + **给它一个可查证的绿/红**（12-27 19:2x→20:2x UTC，`.30` + GitHub API，离线 **0 板窗 / 0 GPU 实测轮 / 0 判分口径改动 / `run31.sh` 仍 `35c1b051` / 无任何 `--allow-*` 被放宽**）
+
+1. **起点不是猜想，是照文档走一遍**：在 `.30` 按 `opt/BUILD_REPRO.md` 的复现配方做一次
+   `git clone --depth 1 -b opt/cmcc-l20`（commit `a3a4b56`），照着跑仓内离线门 ⇒
+   29 支 `opt/scripts/selftest*` **29/29 rc=0**，但 `check_doc_refs.py` **rc=1，报 9 处"悬空引用"**；
+   9 处全是**分支名**（`opt/cmcc-l20-c69` ×3、`-cand13` ×2、`-c4onf13`、`-c7onf13`、`-c9crcasm`、`-f13merge`），
+   逐枚对 `git ls-remote --heads fork` ⇒ **20 支全在 GitHub 上**。文档没写错，是门在咬假阳性，
+   而它咬的正是"照文档第一步来复现的人"——这门存在的理由本来就是不给复现的人下绊子。
+2. **根因是判定的输入不该有"读者本地状态"**：本仓库分支一律叫 `opt/…`，而 `opt/` 同时是真实目录
+   ⇒ 分支名长得像路径；原豁免只问 git（`for-each-ref` + `rev-parse`），
+   于是**全分支克隆绿、`--depth 1 -b` 单支克隆 rc=1**，同一份 commit 同一份文档两个答案。
+   12-25 记过这条洞（当时把远端跟踪分支算进豁免），但那只是把依赖挪了个地方。
+3. **修法 = 把"哪些分支存在"变成仓库内容**：新增 `opt/BRANCHES.txt`（已 push 分支清单 + 维护规则：
+   先 push、再加行、才准被文档引用），`check_doc_refs.py` 豁免第一判据改查这份清单、ref 降为兜底，
+   清单缺失时退回旧行为（老 commit 的检出不会被这份新文件本身卡住）。
+   自检 5 例 → **8 例 / 12 项断言**，新增的 f/g/h 三例是专门防"清单变成万能钥匙"：
+   清单里有 + 本地无 ref ⇒ 放过；**清单外且不存在 ⇒ 仍 rc=1**；清单存在时假文件引用 ⇒ **仍 rc=1**。
+   回归：工作树受检引用一处没少（376 → 加本节后 384），那个失败过的浅克隆 **rc=1/9 MISS ⇒ rc=0**（`74ceb74`）。
+4. **"GitHub Actions 是否通过"从"查无记录"查成事实**：四个匿名端点
+   （`actions/workflows` / `actions/runs` / `commits/<tip>/status` / `commits/<tip>/check-runs`）
+   全 200 且 **计数为 0**，上游 `NVIDIA/…` 也只有 1 条 dynamic Copilot PR reviewer
+   ⇒ 真实原因是**这个仓库从来没有 workflow 文件**，永远不会产生 run。台账口径据此改写：
+   本交付链此前没有 CI；12-27 起有 `offline-gates`，**只覆盖离线门那一半**。
+5. **CI 三条 run 的账（两次红换来一条能读诊断的通道）**：
+   #1 `52162572401`（`8e28273`）两个 job 全红，但匿名读不到 log，公开可读的 `annotations` 里只有一句
+   `Process completed with exit code 1`；#2 `52163498820`（`0046509`）红因清楚了——
+   唯一失败的 `selftest_repro_build_sass_1225.sh` 末 6 行是 `没有 /usr/local/cuda-12.8/bin/nvcc`
+   ⇒ **runner 不是构建机**（构建只能在 `.30`），另一 job 的 `git clone --depth 1 file://<workspace>`
+   （从浅仓库再克隆）`rc=128`；#3 `52164998826`（`010599b`）**completed success**，annotation 全齐：
+   `runner 工具齐全` / `CUDA 12.8 nvcc 已装上 ⇒ 构建机前置门自检真跑` /
+   `自检计数：真跑 28 支、显式跳过 1 支` / `克隆形状模拟：远端跟踪 ref 1 条删到 0 条`（门仍过）。
+6. **由此定死的三条写法**（都是踩出来的，别再踩）：一切诊断走 annotation（匿名读不到 log）；
+   **前置条件缺失 ≠ 代码坏了**，缺板卡的 `selftest_replay_pguard_1225.sh` 显式 SKIP 并打 warning、
+   构建机前置那支只在装上 nvcc 后才计入"真跑"，汇总把"真跑 N / 跳过 M"分开打——
+   **没真跑过的自检不许在汇总里冒充 PASS**；不用 clone-from-shallow，要"看不到别的分支"的形状
+   就直接 `git update-ref -d` 删掉 `refs/remotes/*` 再跑门。
+7. **这条绿 run 不证明什么**（必须同段带上）：不含 GPU、不含编译（装 nvcc 只为让前置门自检跑得到那一格）、
+   不含容量轮、不含位级 golden；**容量与位级的判定权仍在 `opt/scripts/score_run.py` + `airan/evidence/`
+   的档案原件那一侧**。交付口径不受本节影响：**K=49 boost + 臂 F13**；
+   **升 K=50 / 换臂 C69 / 豁免 P5 = 用户裁定**。全过程 0 板窗，GPU#4 那批 `c69k50n30_1227` 未受影响
+   （12-27 20:2x UTC 已收 2 轮：`zE50c69n_b1` +42.2µs、`b2` +43.2µs，均**指纹一致 rc=0**，无作废告警）。
+   细节与第三方重放命令：`opt/notes/offline_ci_gates_1227.md`。
