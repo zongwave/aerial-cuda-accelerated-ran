@@ -1,0 +1,75 @@
+name: offline-gates
+
+# 这条 workflow 只跑**不碰 GPU、不碰板卡**的那一半验收：文档引用门 + 全部离线自检。
+# 为什么要它（12-27）：此前"GitHub Actions 是否通过"一直是"查无记录"——
+# 事实是这个 fork 里**根本没有 workflow 文件**（`GET /repos/…/actions/workflows` = total_count 0），
+# 所以永远不会产生 run。把仓内已有的离线门挂成 CI，第三方 clone 后才有一个**可查证**的绿/红，
+# 而不是靠别人转述。**它不证明性能，也不替代板上判分**：容量与位级的判定权仍在
+# `opt/scripts/score_run.py` + `evidence/` 里的档案原件那一侧。
+#
+# 两个 job：
+#   1) selftests —— 正常检出跑一遍全表；
+#   2) shallow-clone —— 再按《BUILD_REPRO.md》的复现配方做一次 `--depth 1 -b <本支>` 的克隆，
+#      在那种"看不到别的分支"的形状里重跑文档引用门。12-27 就是在这种形状里抓到门报 9 处假阳性的。
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  selftests:
+    name: 离线门与自检全表（无 GPU）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 文档引用门（文档里写的仓库内路径必须存在）
+        run: python3 opt/scripts/check_doc_refs.py
+      - name: 离线自检全表（逐支跑，任一非 0 即红）
+        run: |
+          set -u
+          fail=0; run=0; skip=0
+          # 唯一一支要连板/读板上档案的自检 ⇒ 明确跳过并说明，不静默放过
+          SKIP_LIST="opt/scripts/selftest_replay_pguard_1225.sh"
+          for f in opt/scripts/selftest*; do
+            base=$(basename "$f")
+            case "$f" in *.py) runner=(python3 "$f");; *) runner=(bash "$f");; esac
+            if printf '%s\n' "$SKIP_LIST" | grep -qx "$f"; then
+              echo "SKIP  $base  （要连板卡/读板上档案，CI 里没有那块盘）"; skip=$((skip+1)); continue
+            fi
+            out=$(mktemp)
+            if timeout 600 "${runner[@]}" >"$out" 2>&1; then rc=0; else rc=$?; fi
+            tail -3 "$out"
+            if [ "$rc" -ne 0 ]; then echo "FAIL  $base  rc=$rc"; fail=1; else echo "PASS  $base"; fi
+            run=$((run+1)); rm -f "$out"
+          done
+          echo "== 跑了 $run 支，跳过 $skip 支；fail=$fail"
+          exit $fail
+
+  shallow-clone:
+    name: 复现配方的克隆形状（--depth 1 -b 本支）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 在"看不到别的分支"的克隆里重跑文档引用门
+        run: |
+          set -eu
+          # 不写死分支名：push / PR 两种事件里可 checkout 的 ref 形状不同，
+          # 而 `--depth 1` 不带 -b 直接克隆 HEAD 恰好是**最严**的形状（分支 ref 一个都没有）。
+          git clone -q --depth 1 "file://$GITHUB_WORKSPACE" "$RUNNER_TEMP/shallow"
+          cd "$RUNNER_TEMP/shallow"
+          SHA=$(git rev-parse HEAD)
+          echo "== 被检 commit: $SHA（应等于 ${{ github.sha }}）"
+          test "$SHA" = "${{ github.sha }}" || { echo "克隆到的不是被测 commit"; exit 1; }
+          echo "== 这次克隆里可见的 ref（臂支只能靠 opt/BRANCHES.txt 豁免）"
+          git for-each-ref --format='%(refname)' | tr '\n' ' '; echo
+          python3 opt/scripts/check_doc_refs.py
