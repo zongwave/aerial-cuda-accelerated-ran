@@ -7,10 +7,12 @@ name: offline-gates
 # 而不是靠别人转述。**它不证明性能，也不替代板上判分**：容量与位级的判定权仍在
 # `opt/scripts/score_run.py` + `evidence/` 里的档案原件那一侧。
 #
-# 两个 job：
-#   1) selftests —— 正常检出跑一遍全表；
-#   2) shallow-clone —— 再按《BUILD_REPRO.md》的复现配方做一次 `--depth 1 -b <本支>` 的克隆，
-#      在那种"看不到别的分支"的形状里重跑文档引用门。12-27 就是在这种形状里抓到门报 9 处假阳性的。
+# 为什么每一步都要把原因打成人能读的地方（run #1/#2 实测）：
+#   匿名调 `GET /repos/…/actions/runs/<id>/logs` 读不到日志，公开可读的只有
+#   `/check-runs/<id>/annotations` ⇒ 不写 `::error::`/`::warning::` 的红，等于"红了但没人知道为什么"。
+#
+# 一条纪律：**前置条件缺失 ≠ 代码坏了**，两者在输出里必须分开——缺工具/缺 CUDA 显式 SKIP 并打 warning，
+# 绝不让一支没真正跑过的自检在汇总里冒充 PASS。
 on:
   push:
   pull_request:
@@ -23,7 +25,7 @@ defaults:
     shell: bash
 
 jobs:
-  selftests:
+  gates:
     name: 离线门与自检全表（无 GPU）
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -32,7 +34,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: 先补 runner 上缺的用户态工具（缺了会把自检当成"代码坏了"）
+
+      - name: 能装的前置就装上（numactl / CUDA 12.8 的 nvcc），装不上就显式说明
         run: |
           if ! command -v numactl >/dev/null 2>&1; then
             sudo apt-get update -qq >/dev/null 2>&1 || true
@@ -42,67 +45,80 @@ jobs:
           for c in numactl taskset flock pgrep pkill setsid md5sum timeout; do
             command -v "$c" >/dev/null 2>&1 || miss="$miss $c"
           done
-          if [ -n "$miss" ]; then echo "::warning title=runner 缺命令::仍然缺：$miss（这些自检里凡是用到它们的会以 rc!=0 收尾）"; else echo "::notice title=runner 工具齐全::numactl/taskset/flock/pgrep/pkill/setsid/md5sum/timeout 全在"; fi
+          if [ -n "$miss" ]; then
+            echo "::warning title=runner 缺命令::仍然缺：${miss} ⇒ 用到它们的自检会以 rc!=0 收尾，那是环境问题不是代码问题"
+          else
+            echo "::notice title=runner 工具齐全::numactl/taskset/flock/pgrep/pkill/setsid/md5sum/timeout 全在"
+          fi
+          # CUDA 12.8：只为让 `selftest_repro_build_sass_1225.sh`（构建机前置门自检，0 编译）能真跑到
+          # 它要验的那一格；跑不了构建，也不需要跑。
+          if [ -x /usr/local/cuda-12.8/bin/nvcc ]; then
+            echo "::notice title=CUDA 12.8::runner 上已有 nvcc"
+          else
+            T=$(mktemp -d)
+            if curl -fsSL -m 150 -o "$T/keyring.deb" \
+                 https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb >/dev/null 2>&1; then
+              sudo dpkg -i "$T/keyring.deb" >/dev/null 2>&1 || true
+              sudo apt-get update -qq >/dev/null 2>&1 || true
+              sudo apt-get install -y -qq cuda-nvcc-12-8 >/dev/null 2>&1 || true
+            fi
+            if [ -x /usr/local/cuda-12.8/bin/nvcc ]; then
+              echo "::notice title=CUDA 12.8::nvcc 已装上 ⇒ 构建机前置门自检会真跑"
+            else
+              echo "::warning title=CUDA 12.8::nvcc 没装上 ⇒ selftest_repro_build_sass_1225.sh 显式 SKIP（它验的是构建机前置条件，本机不是构建机）"
+            fi
+          fi
           python3 -VV
+
       - name: 文档引用门（文档里写的仓库内路径必须存在）
         run: python3 opt/scripts/check_doc_refs.py
+
       - name: 离线自检全表（逐支跑，任一非 0 即红）
         run: |
           set -u
           fail=0; run=0; skip=0
-          # 唯一一支要连板/读板上档案的自检 ⇒ 明确跳过并说明，不静默放过
+          # SKIP 名单只放**跑不了的**，每条写清为什么跑不了；一条都不许静默。
+          #   selftest_replay_pguard_1225.sh —— 要连板卡/读板上档案，CI 里没有那块盘
           SKIP_LIST="opt/scripts/selftest_replay_pguard_1225.sh"
+          CUDA_SELF="opt/scripts/selftest_repro_build_sass_1225.sh"   # 需要 CUDA 12.8 的构建机前置
           for f in opt/scripts/selftest*; do
             base=$(basename "$f")
             case "$f" in *.py) runner=(python3 "$f");; *) runner=(bash "$f");; esac
+            why=""
             if printf '%s\n' "$SKIP_LIST" | grep -qx "$f"; then
-              echo "SKIP  $base  （要连板卡/读板上档案，CI 里没有那块盘）"; skip=$((skip+1)); continue
+              why="要连板卡/读板上档案，CI 里没有那块盘"
+            elif [ "$f" = "$CUDA_SELF" ] && [ ! -x /usr/local/cuda-12.8/bin/nvcc ]; then
+              why="本机不是构建机（无 /usr/local/cuda-12.8/bin/nvcc）⇒ 前置门那一格验不了"
+            fi
+            if [ -n "$why" ]; then
+              echo "::warning title=显式SKIP::${base} —— ${why}"
+              skip=$((skip+1)); continue
             fi
             out=$(mktemp)
             if timeout 600 "${runner[@]}" >"$out" 2>&1; then rc=0; else rc=$?; fi
             tail -3 "$out"
             if [ "$rc" -ne 0 ]; then
-              why=$(tail -6 "$out" | tr '\r' ' ' | tr '\n' '|' | cut -c1-420)
-              echo "::error title=自检失败::${base} rc=${rc} :: ${why}"
+              why2=$(tail -6 "$out" | tr '\r' ' ' | tr '\n' '|' | cut -c1-420)
+              echo "::error title=自检失败::${base} rc=${rc} :: ${why2}"
               fail=1
             fi
             run=$((run+1)); rm -f "$out"
           done
-          echo "::notice title=自检计数::跑了 ${run} 支，跳过 ${skip} 支"
+          echo "::notice title=自检计数::真跑了 ${run} 支，显式跳过 ${skip} 支"
           exit $fail
 
-  shallow-clone:
-    name: 复现配方的克隆形状（--depth 1）
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: 在"看不到别的分支"的克隆里重跑文档引用门
+      # —— 最后一步，故意放在所有会读 ref 的东西之后 ——
+      # 12-27 在 pristine clone（`git clone --depth 1 -b opt/cmcc-l20`，看不到别的分支）里抓到文档引用门
+      # 把臂支名报成 9 处假阳性（修法是 `opt/BRANCHES.txt`）。这里用**确定性**的方式重造那个形状：
+      # 把远端跟踪 ref 全删掉 ⇒ 臂支只能靠仓库里的清单豁免。不再用 clone-from-shallow（run #2 里它 rc=128）。
+      - name: 再验一次"看不到别的分支"的形状（删掉 refs/remotes 后重跑文档门）
         run: |
-          set -uo pipefail
-          # 不写死分支名：push / PR 两种事件里可 checkout 的 ref 形状不同，
-          # 而 `--depth 1` 不带 -b 直接克隆 HEAD 恰好是**最严**的形状（分支 ref 一个都没有）。
-          D="$RUNNER_TEMP/shallow"
-          git clone -q --depth 1 "file://$GITHUB_WORKSPACE" "$D" 2>"$RUNNER_TEMP/clone.err"
-          rc=$?
-          if [ "$rc" -ne 0 ]; then
-            echo "::error title=浅克隆失败::git clone --depth 1 file:// 退出 ${rc} :: $(tr '\n' '|' < "$RUNNER_TEMP/clone.err" | cut -c1-400)"
+          set -u
+          before=$(git for-each-ref --format='%(refname)' refs/remotes | wc -l)
+          git for-each-ref --format='%(refname)' refs/remotes | while read -r r; do git update-ref -d "$r"; done
+          after=$(git for-each-ref --format='%(refname)' refs/remotes | wc -l)
+          echo "::notice title=克隆形状模拟::远端跟踪 ref 从 ${before} 条删到 ${after} 条（臂支在本地已不可见）"
+          if ! python3 opt/scripts/check_doc_refs.py; then
+            echo "::error title=文档门在少 ref 的形状里失败::说明判定还依赖读者本地有哪些 ref，应回到 opt/BRANCHES.txt 那条路修"
             exit 1
           fi
-          cd "$D"
-          SHA=$(git rev-parse HEAD 2>/dev/null)
-          echo "== 被检 commit: ${SHA}（应等于 ${{ github.sha }}）"
-          echo "== 这次克隆里可见的 ref：$(git for-each-ref --format='%(refname)' | tr '\n' ' ')"
-          if [ "$SHA" != "${{ github.sha }}" ]; then
-            echo "::error title=克隆到错 commit::拿到 ${SHA}，被测应为 ${{ github.sha }}"
-            exit 1
-          fi
-          python3 opt/scripts/check_doc_refs.py 2>"$RUNNER_TEMP/gate.err"
-          grc=$?
-          if [ "$grc" -ne 0 ]; then
-            echo "::error title=浅克隆里文档门失败::rc=${grc} :: $(tail -6 "$RUNNER_TEMP/gate.err" | tr '\n' '|' | cut -c1-400)"
-          fi
-          exit $grc
