@@ -384,6 +384,47 @@ def main():
         cases.append(("（旁证）该形状均值偏离 %.2f%% < 1%% ⇒ 只看均值会漏" % (abs(mean_only - 1980) / 1980 * 100),
                       abs(mean_only - 1980) / 1980 * 100.0 < 1.0, ""))
 
+        # --- 12-27 补的口：`--require-clock-audit` 自己失效时不许静默通过 -------------
+        # 板上踩过：时钟切片缺表头 ⇒ rows_from_csv 解析出 0 行 ⇒ 硬门 D 关闭，而屏幕上
+        # 只剩一句"（本次没有时钟流水，硬门 D 未启用）"，rc 还是 0。要求了门却没执行门，
+        # 那个 rc=0 会被读成"过了硬门 D"⇒ 现在改成**拒绝评分**（rc=2，既非 PASS 也非 FAIL）。
+        rc, out = run([c_ok], extra=["--clocks-csv", os.path.join(root, "does_not_exist.csv"),
+                                     "--require-clock-audit"])
+        cases.append(("硬门 D：要求它但流水路径不存在 ⇒ 拒绝评分 rc=2",
+                      rc == 2 and "拒绝评分" in out and "不存在" in out, out))
+        NOHDR = os.path.join(root, "clk_nohdr.csv")
+        with io.open(NOHDR, "w", encoding="utf-8") as f:
+            f.write("2026-12-23 09:05:00,4,1980,6301,99,240.0,60,1\n"
+                    "2026-12-23 09:20:00,4,1980,6301,99,240.0,60,1\n"
+                    "2026-12-23 09:35:00,4,1980,6301,99,240.0,60,1\n")
+        rc, out = run([c_ok], extra=["--clocks-csv", NOHDR, "--require-clock-audit"])
+        cases.append(("硬门 D：要求它但切片缺表头（0 行）⇒ 拒绝评分 rc=2",
+                      rc == 2 and "拒绝评分" in out and "缺表头" in out, out))
+        # 同一切片，**不带** require ⇒ 老行为（缺省不许变：老档案旁边没有流水是常态）
+        rc, out = run([c_ok], extra=["--clocks-csv", NOHDR])
+        cases.append(("硬门 D：缺表头且未要求它 ⇒ 照旧 PASS，只把关闭原因说清楚",
+                      rc == 0 and " PASS " in out and "硬门 D 未启用" in out
+                      and "缺表头" in out, out))
+        rc, out = run([c_ok], extra=["--clocks-csv", csv_ok, "--require-clock-audit",
+                                     "--no-clock-audit"])
+        cases.append(("硬门 D：require 与 --no-clock-audit 叠加 ⇒ 矛盾，拒绝评分 rc=2",
+                      rc == 2 and "互相矛盾" in out, out))
+        # 流水在、窗口也覆盖了，但档案**没自述口径** ⇒ 实测值无处归属。老行为只 NOTE，
+        # 于是"这一枚跑在什么口径下"完全靠读者自觉 ⇒ require 下升成 NA（与 NOCOVER 同后果）。
+        c_unk = make_run(root, "clk_unknown", run_log="rc=0 mode=cap K=50 tag=t bench=82f41c66\n")
+        io.open(os.path.join(c_unk, "repo_provenance.txt"), "w", encoding="utf-8").write(
+            "started_utc=%s\n" % W0)
+        rc, out = run([c_unk], extra=["--clocks-csv", csv_ok, "--require-clock-audit"])
+        cases.append(("硬门 D：require + 档案没自述口径 ⇒ NA（不许只 NOTE 就记账）",
+                      rc == 1 and "不计入交付" in out and "没有自述频率口径" in out, out))
+        rc, out = run([c_unk], extra=["--clocks-csv", csv_ok])
+        cases.append(("硬门 D：没自述口径且未要求它 ⇒ 仍只 NOTE（老档案旁证不杀）",
+                      rc == 0 and " PASS " in out and "时钟口径无法核对" in out, out))
+        # 回归：require 加在**本来就合格**的轮上，不许误伤（这条挡住"收紧收过头"）
+        rc, out = run([c_ok], extra=["--clocks-csv", csv_ok, "--require-clock-audit"])
+        cases.append(("硬门 D：require + 实测对得上 ⇒ PASS 不受影响",
+                      rc == 0 and " PASS " in out and "一律 NA" in out, out))
+
         # 6) 真超预算 ⇒ FAIL（不是 NA）
         d = make_run(root, "late", margin=-40.0)
         rc, out = run([d])

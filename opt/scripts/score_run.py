@@ -115,7 +115,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 #   自述锁频 + 实测对不上 ⇒ **FAIL**（锁频口径下时钟本该钉死，偏出去就是自相矛盾，不是噪声）
 #   自述 boost + 实测有下沉 ⇒ **NOTE**（boost 口径本来就允许 DVFS 下沉，拿它当门会把
 #                              共享机上正常的轮全杀了——那是把判据改紧到另一种错）
-#   流水没覆盖 / 自述没写 ⇒ NOTE；要升成硬门用 `--require-clock-audit`
+#   流水没覆盖 / 自述没写 ⇒ NOTE（老档案旁边没有流水是常态，缺流水不等于造假）
+# `--require-clock-audit`（新档案的交付口径）把上面两条 NOTE 升成 NA，并且**流水本身不可用
+# 也算评分条件没满足**：12-27 撞到缺表头的切片让 rows_from_csv 解析出 0 行 ⇒ 硬门 D 静默
+# 关闭，而 `--require-clock-audit` 当时照样 rc=0（要求了门却没执行门）。现在这种情形直接
+# 拒绝评分（rc=2）——它既不是 PASS 也不是 FAIL。不带该 flag 的缺省行为一字未改。
+DSTAT = ""               # main() 填：on / off-missing / off-explicit，只为汇总行说实话
 CLOCKS = None            # main() 填：{"rows":[(ts,sm)…], "peak":int, "tol":f, "floor":f, "csv":path}
 _CW = None
 
@@ -522,6 +527,7 @@ def score(tag, rj, rundir, min_margin, allow):
     cstat, ctxt = clock_gate(rundir, ident.get("clock") or "未记")
     hard_fail = []
     disq_clock = False
+    disq_clock_why = ""
     if cstat == "MISMATCH":
         if (ident.get("clock") or "").startswith("lgc"):
             hard_fail.append("时钟自述与实测不符 ⇒ 这一枚不属于它自述的那个口径：" + ctxt)
@@ -533,12 +539,17 @@ def score(tag, rj, rundir, min_margin, allow):
         notes.append("时钟实测对得上自述（" + ctxt + "）")
     elif cstat in ("NOCOVER", "UNKNOWN"):
         notes.append(ctxt if cstat == "NOCOVER" else "时钟口径无法核对：" + ctxt)
-        disq_clock = bool(CLOCKS and CLOCKS.get("require") and cstat == "NOCOVER")
+        disq_clock = bool(CLOCKS and CLOCKS.get("require")
+                          and cstat in ("NOCOVER", "UNKNOWN"))
+        if disq_clock:
+            disq_clock_why = ("按时钟实测硬门（--require-clock-audit）：本轮窗口没有被时钟流水覆盖，"
+                              "时钟口径不可主张" if cstat == "NOCOVER" else
+                              "按时钟实测硬门（--require-clock-audit）：档案没有自述频率口径，"
+                              "实测值无法归属到任何口径 ⇒ 这一枚不能进同臂主张")
 
     disq = []
     if disq_clock:
-        disq.append("按时钟实测硬门（--require-clock-audit）：本轮窗口没有被时钟流水覆盖，"
-                    "时钟口径不可主张")
+        disq.append(disq_clock_why)
     if missing:
         disq.append("缺通道 " + "/".join(missing))
     if drift:
@@ -616,8 +627,14 @@ def main():
     ap.add_argument("--clock-boost-floor", type=float, default=97.0,
                     help="boost 口径要求的峰值占比（%%），低于它只 NOTE 不判死")
     ap.add_argument("--require-clock-audit", action="store_true",
-                    help="把『窗口没被流水覆盖』也升成 NA（新档案应当全覆盖；老档案别用）")
+                    help="把『窗口没被流水覆盖』『档案没自述口径』也升成 NA；且流水缺失、读不动、"
+                         "解析出 0 行时**拒绝评分**（rc=2），不再静默关掉这道门。"
+                         "新档案应当全覆盖；老档案别用")
     a = ap.parse_args()
+    if a.require_clock_audit and a.no_clock_audit:
+        print("--require-clock-audit 与 --no-clock-audit 互相矛盾（一枚要求硬门 D、一枚显式关掉）"
+              "⇒ 拒绝评分。复算老档案只留后者；按交付口径判只留前者。", file=sys.stderr)
+        return 2
     allow = set()
     if a.allow_any_n:
         allow.add("any_n")
@@ -634,23 +651,46 @@ def main():
     if not runs:
         print("没有可判定的档案", file=sys.stderr)
         return 2
-    global CLOCKS
+    global CLOCKS, DSTAT
+    DSTAT = "off-explicit" if a.no_clock_audit else "off-missing"
     if not a.no_clock_audit:
         csv_path = a.clocks_csv or find_clocks_csv(runs)
-        if csv_path:
+        rows = []
+        why = ""
+        if not csv_path:
+            why = (("--clocks-csv 指的 %s 不存在" % a.clocks_csv) if a.clocks_csv else
+                   "档案旁边和默认位置（~/wzong/workspace/airan/runs31/clocks/gpu4.csv）"
+                   "都没找到时钟流水")
+        elif not os.path.isfile(csv_path):
+            # rows_from_csv 对不存在的文件静默返回 []（它是给"追加写坏的尾行"设计的），
+            # 所以这里自己先认一遍，别让"路径打错"穿上一件"缺表头"的误导性外衣。
+            why = "--clocks-csv 指的 %s 不存在" % csv_path
+        else:
             try:
                 rows = _clockwin().rows_from_csv(csv_path)
             except Exception as e:                          # noqa: BLE001
-                rows = []
-                print("时钟流水读不动（%s）⇒ 硬门 D 关闭" % e, file=sys.stderr)
-            if rows:
-                CLOCKS = {"rows": rows, "peak": max(c for _, c in rows), "tol": a.clock_tol,
-                          "floor": a.clock_boost_floor, "csv": csv_path,
-                          "require": a.require_clock_audit}
-                print("   硬门 D 已启用：流水 %s（%d 采样，峰值 %dMHz，锁频容差 %.1f%%）"
-                      % (csv_path, len(rows), CLOCKS["peak"], a.clock_tol))
-        elif a.clocks_csv:
-            print("--clocks-csv 指的 %s 不存在 ⇒ 硬门 D 关闭" % a.clocks_csv, file=sys.stderr)
+                why = "时钟流水读不动（%s）" % e
+            if not why and not rows:
+                why = ("时钟流水 %s 解析出 0 行——多半缺表头（首行须是 "
+                       "ts_utc,gpu,sm_clock_MHz,…）或整档损坏" % csv_path)
+        if rows:
+            DSTAT = "on"
+            CLOCKS = {"rows": rows, "peak": max(c for _, c in rows), "tol": a.clock_tol,
+                      "floor": a.clock_boost_floor, "csv": csv_path,
+                      "require": a.require_clock_audit}
+            print("   硬门 D 已启用：流水 %s（%d 采样，峰值 %dMHz，锁频容差 %.1f%%）"
+                  % (csv_path, len(rows), CLOCKS["peak"], a.clock_tol))
+        elif a.require_clock_audit:
+            # 要求了这道门却没有可用的流水 = **评分条件没满足**，不是"某一轮不合格"。
+            # 老行为是打一行提示然后照常评分 ⇒ 缺表头的切片能把 --require-clock-audit
+            # 静默绕过（照样 rc=0），而那个 rc=0 不能叫"过了硬门 D"。
+            print("错误：要求硬门 D（--require-clock-audit）但时钟流水不可用：%s"
+                  " ⇒ 拒绝评分（既不是 PASS 也不是 FAIL）" % why, file=sys.stderr)
+            return 2
+        elif why:
+            # 没要求它 ⇒ 照旧放行（老档案旁边没有流水是常态），但把原因说明白
+            print("%s ⇒ 硬门 D 关闭（本次未要求它；加 --require-clock-audit 则这种情况直接拒绝评分）"
+                  % why, file=sys.stderr)
     tally = {"PASS": 0, "FAIL": 0, "NA": 0}
     results = []
     for tag, rj, rundir in runs:
@@ -662,7 +702,12 @@ def main():
           % (tally["PASS"], tally["FAIL"], tally["NA"], len(runs)))
     print("   硬门：四通道齐 + 样本数=28/4/4/4 + 逐 slot max + 最差余量 >= %.0fus + "
           "GPU 守卫(on_target>=1 且 other=[]) + 指纹齐 + 同一指纹凑 %d 轮%s"
-          % (a.min_margin, a.need, " + 时钟实测须与自述口径一致" if CLOCKS else "（本次没有时钟流水，硬门 D 未启用）"))
+          % (a.min_margin, a.need,
+             (" + 时钟实测须与自述口径一致"
+              + ("，窗口未覆盖或口径没自述的轮一律 NA" if a.require_clock_audit else ""))
+             if DSTAT == "on" else
+             ("（--no-clock-audit 显式关掉：本次**没有**审时钟实测）" if DSTAT == "off-explicit"
+              else "（本次没有可用的时钟流水，硬门 D 未启用，且本次没有要求它）")))
     if allow:
         print("   ⚠ 用了放宽开关：%s ⇒ 这不是交付口径，结论里必须写明放宽了什么"
               % ",".join(sorted(allow)), file=sys.stderr)

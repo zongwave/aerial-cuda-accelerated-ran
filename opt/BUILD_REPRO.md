@@ -588,7 +588,7 @@ gpu_guard on_target=63 other=[]
 | **A 样本数** | `n≠28/4/4/4` 只 `notes.append("…不符合预期")` ⇒ **`n=27` 照样能 PASS** | 判 **NA**（n 不符说明帧数/pattern/UC 混了，测的就不是这一档） |
 | **B GPU 守卫** | 只在 `summary.txt` 里搜 `GPU_GUARD_FAIL` 字样 ⇒ **守卫记录整条缺失的轮也能 PASS**；而且自研壳把守卫写在 `so_attr` 里，老脚本根本没读那份文件 | 必须同时满足 ① `summary.txt` 存在 ② 能抓到 `gpu_guard … on_target=N other=[…]` ③ `N>=1` ④ `other` 为空 ⑤ 无 `GPU_GUARD_FAIL`；任一不满足判 **NA** |
 | **C `--need` 的口径** | 只数 PASS 的**总个数**，"同一批轮必须同一组 `.so` + 同一颗 bench + 同一份 yaml"写在注释里靠人核对 | **按指纹分组** `(so md5 集合, bench md5, K, 配置 md5, GPU uuid, 跑分壳身份)`，只有**同一组**的轮数进分子；出现多组时打「多个指纹 ⇒ 不许合并计数」；指纹任一项没归档 ⇒ 该轮 NA（C-1 so/bench/K、C-2 配置、C-3 跑分壳） |
-| **D 时钟实测 vs 自述**（12-23 下午补） | 只看档案**自述**的 `clock=` ⇒ 一枚**实际跑在 boost** 的轮可以自称 `lgc1980` 并进同一臂（`zE50lk_r8` 实测均值 2385MHz，偏 20.5%） | 拿 15s 一采的时钟流水量本轮窗口：**自述锁频 + 实测对不上 ⇒ FAIL**；自述 boost 下沉只 NOTE；流水没覆盖 ⇒ NOTE（`--require-clock-audit` 才升 NA） |
+| **D 时钟实测 vs 自述**（12-23 下午补） | 只看档案**自述**的 `clock=` ⇒ 一枚**实际跑在 boost** 的轮可以自称 `lgc1980` 并进同一臂（`zE50lk_r8` 实测均值 2385MHz，偏 20.5%） | 拿 15s 一采的时钟流水量本轮窗口：**自述锁频 + 实测对不上 ⇒ FAIL**；自述 boost 下沉只 NOTE；流水没覆盖 ⇒ NOTE（`--require-clock-audit` 才升 NA）。**12-27 再补**：`clock=` 没自述（`UNKNOWN`）在 require 下同样升 NA；而**要求了 require 却没有可用流水**（缺表头／路径不存在／解析出 0 行）⇒ 不再静默关门，改为**拒绝评分 `rc=2`** |
 
 **指纹的每一项都得从档案里真读到**，而两种壳的落盘位置不一样，脚本两处都认（只认一种就会把自家硬门砸到仓库壳的轮上）：
 
@@ -640,6 +640,10 @@ cfg_md5=<32位md5> <配置文件绝对路径> <该文件mtime> <依据>
 * 后果换算：自述 `lgc*` + `MISMATCH` ⇒ **FAIL**（锁频口径下时钟本该钉死，偏出去是自相矛盾，不是噪声）；
   自述 `boost` + 实测下沉 ⇒ **只 NOTE**（boost 口径本来就允许 DVFS 下沉，拿它当门会把共享机上正常的轮全杀了
   ——那是把判据改紧成**另一种错**）；流水没覆盖 ⇒ NOTE，要升硬门用 `--require-clock-audit`。
+  > **12-27 更正（原文只到这里，留下过一个洞）**：老实现里 `--require-clock-audit` **不管流水本身在不在** ——
+  > 切片缺表头会让 `rows_from_csv()` 解析出 0 行 ⇒ 门 D 关闭，而 `rc` 仍是 0（要求了门却没执行门）。
+  > 现在这种情形**拒绝评分 `rc=2`**，`UNKNOWN`（档案没自述口径）也升 NA；
+  > 不带该 flag 的缺省行为一字未改。见 `opt/OPTIMIZATIONS.md` §5.5.82。
 > **锁频口径有两条腿，缺一条就漏（12-23 一天之内两条各有实证）**：
 > ① **均值**贴在 N（抓整轮口径不对，`zE50lk_r8` 均值 2385）；② 窗口内**每一个采样**都得在 N±tol
 > （抓**短暂逃逸**）。真锁频轮 `zE50lk_r3/r5/r6` 的实测是 `min=max=1980` 三个采样集全平；
@@ -654,6 +658,10 @@ cfg_md5=<32位md5> <配置文件绝对路径> <该文件mtime> <依据>
 * 新增 CLI：`--clocks-csv` / `--no-clock-audit` / `--clock-tol` / `--clock-boost-floor` / `--require-clock-audit`。
   缺省自动找档案旁 `clocks/gpu4.csv`，再退到 `runs31/clocks/gpu4.csv`；**找不到流水 = 门 D 关闭**
   ⇒ 复算历史档案的行为不变（12-23 之前的轮没有实测列，属**缺仪器**，不追溯杀轮）。
+  > 但**带着 `--require-clock-audit` 复算时请检查输出里有没有「硬门 D 已启用」那一行**：
+  > 12-27 之前它缺失也照样 `rc=0`。自己造的切片**必须带表头**
+  > （首行 `ts_utc,gpu,sm_clock_MHz,mem_clock_MHz,util_pct,power_W,temp_C,persistence`），
+  > 否则 `csv.DictReader` 按列名取值会整档读成 0 行。现在这种情况直接 `rc=2`。
 * **当天就抓到东西（如实记账）**：锁频臂 K=50 复算
   `zE50lk_r3` FAIL −281.7 / `r5` FAIL −290.6 / `r6` FAIL −450.0 / `r8` **FAIL（门 D）** ⇒ **PASS=0**。
   ⇒ 此前"lgc1980 臂有一枚 PASS"的说法**作废**；**`lgc1980` 口径下 K=50 至今没有任何一枚过硬门**，
