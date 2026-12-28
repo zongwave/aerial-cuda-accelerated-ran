@@ -9,6 +9,15 @@ CHK=$HERE/arm_registry_check_1228.sh
 CASES=(); PASS=0; FAIL=0
 ok()  { CASES+=("OK    $1"); PASS=$((PASS+1)); }
 bad() { CASES+=("FAIL  $1"); FAIL=$((FAIL+1)); }
+want_not() { # want_not 期望rc 实际rc 用例名 输出 禁用关键词 ⇒ 输出里**不许**出现那个词
+  if [ "$2" = "$1" ] && ! printf '%s' "$4" | grep -q -- "$5"; then
+    ok "$3（rc=$2，且未出现禁用词）"
+  else
+    bad "$3（期望 rc=$1 且不含禁用词；实得 rc=$2$(printf '%s' "$4" | grep -q -- "$5" && echo '，但输出里出现了它' || echo '')）"
+    printf '%s\n' "$4" | sed 's/^/        | /' | tail -3
+  fi
+}
+
 want() { # want 期望rc 实际rc 用例名 输出 关键词
   if [ "$2" = "$1" ] && { [ -z "$5" ] || printf '%s' "$4" | grep -q -- "$5"; }; then
     ok "$3（rc=$2）"
@@ -180,6 +189,16 @@ want 0 "$?" "T20 分支本地不可见但在清单里 ⇒ 那一维未审（不�
 printf '# 清单\narm/x\n' > "$TD/branches_nolist.txt"
 o=$(bash "$CHK" --repo "$R" --table "$TD/t_ghost.tsv" --branches-file "$TD/branches_nolist.txt" 2>&1)
 want 2 "$?" "T21 分支既不在本地也不在清单 ⇒ 表在撒谎" "$o" "既不在本地也不在"
+
+# T22/T22b/T22c 末行那句『有未审』必须**由实际印出的字决定**（12-28 复核意见点的那处：
+#      给了 --ref-root 且三件事全审到时，旧写法仍无条件喊『那一维本次没验』⇒ 读者以为这次什么都没验）
+git -C "$R" checkout -q arm/x
+mktab "$TAB3" A arm/x "$ANCHOR" "$M1" "$M2" libs_arm/A "§x"
+o=$(bash "$CHK" --repo "$R" --table "$TAB3" --ref-root "$R/../ref" 2>&1)
+want_not 0 "$?" "T22 三件事全审到 ⇒ 末行不许再喊本次没验" "$o" "本次没验"
+if printf '%s' "$o" | grep -q '都真审到了'; then ok "T22b 全审到时改印逐条真审到"; else bad "T22b 全审到时缺那句印出的话"; fi
+o=$(bash "$CHK" --repo "$R" --table "$TAB3" 2>&1)
+want 0 "$?" "T22c 不给 --ref-root ⇒ 末行必须点名几条臂带着未审" "$o" "1 条臂至少有一维只印了"
 
 # T19 表里的注释行不参与（缺省表有 5 行 # 注释，若被当数据行会当场 rc=2）
 grep -c '^[[:space:]]*#' "$REPO/opt/notes/arm_registry_1228.tsv" | grep -qv '^0$' && ok "T19 缺省表带注释行且不被当数据行（T2 已证 rc=0）" || bad "T19 缺省表没有注释行 ⇒ 这一格没验到"

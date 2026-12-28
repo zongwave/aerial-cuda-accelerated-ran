@@ -55,6 +55,7 @@ fi
 
 NFIELDS=7
 bad=0; prereq=0; rows=0; seen_any=0
+unaudited=0   # 本次有几条臂至少有一维只印了『未审』⇒ 末行的措辞由它决定，不许无条件喊
 declare -A seen_arm=()
 
 while IFS=$'\t' read -r arm branch anchor m1 m2 boarddir ref sec_rest || [ -n "${arm:-}" ]; do
@@ -139,7 +140,11 @@ while IFS=$'\t' read -r arm branch anchor m1 m2 boarddir ref sec_rest || [ -n "$
       idt="实档未审（$d 里没有那两枚 .so）"
     fi
   fi
-  say_ok "①②血统/构建树 $lineage · ③$idt · 逐指令核过：$ref"
+  out="①②血统/构建树 $lineage · ③$idt · 逐指令核过：$ref"
+  # 末行的措辞必须由**实际印出的字**决定，不能无条件喊『有未审』：
+  # 给了 --ref-root 且三件事都真审到时，那句提醒会让读者以为本次什么都没验（12-28 复核意见点过的小瑕疵）。
+  case "$out" in *未审*) unaudited=$((unaudited+1)) ;; esac
+  say_ok "$out"
 done < "$TABLE"
 
 if [ -n "$ONLY" ] && [ $seen_any -eq 0 ]; then
@@ -150,5 +155,9 @@ if [ $bad -eq 1 ]; then
   echo "⇒ 有臂的「clone 即复现」不成立或待重放 ⇒ 别引用它说交付库能从仓库编出来"
   exit 1
 fi
-echo "⇒ 在册 $rows 臂：没有一条血统/实档判据被打破。但**印了'未审'的那一维本次没验**（常见原因：这个 clone 看不见臂支、浅克隆取不出锚点、没给 --ref-root）⇒ 别读成已验。"
+if [ $unaudited -gt 0 ]; then
+  echo "⇒ 在册 $rows 臂：没有一条血统/实档判据被打破。但**本次有 ${unaudited} 条臂至少有一维只印了'未审'，那一维本次没验**（常见原因：这个 clone 看不见臂支、浅克隆取不出锚点、没给 --ref-root）⇒ 别读成已验。"
+else
+  echo "⇒ 在册 $rows 臂：没有一条血统/实档判据被打破，且**三件事（①血统 ②构建树继承 ③实档 md5）逐条都真审到了**（没有一维印'未审'）。仍不等于位级或性能通过——那不在本题口径内（位级判据见 BUILD_REPRO 与板上 [ref_check 50 cells]）。"
+fi
 exit 0
