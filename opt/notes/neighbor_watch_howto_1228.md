@@ -47,3 +47,19 @@ python3 tools/neighbor_report_1228.py runs31/<批名>_nbr/neighbor.txt --json-ou
 且仓库里的 `run31.sh` 到今天仍是那个形状 ⇒ 洞是真的、补的是真层。
 开发时踩到的两个坑记在文件头注释里：卡表要当 `printf` 的多个参数写（换行拼进 shell 会被当新命令）；
 "自家进程"的桩必须是真实存在的 pid，且**认亲要用整条 cmdline**（真 bench 的 vectors 路径常在 48 字之后）。
+
+## 5 启用清单（**下一批上板前照勾，缺一条就不许起批**）
+
+工装在仓库里躺着 ≠ 它在板上生效。12-28 04:2x 实测：`.31:~/wzong/workspace/airan/tools/` 里
+`ls | grep -c neighbor` = **0** ⇒ 那两支 py 从来没上过板，`c69k49_1228` 整批在这一点上仍是盲区。
+
+1. **先 push 该批预登记**，里面逐条写死：取样窗口（整批 / 逐轮）、`beats_body` 口径（去轮尾 3 拍）、
+   coverage 下限（低于它只能写"取样不足"，不许写"无邻居"）、以及**"只作解释不进判据"**那句话。
+2. **再 rsync 两支 py 上板并验 md5**（缺一份就 `exit 2`，不许"这轮先不管"）：
+   `neighbor_watch_1228.py` = `1a00a5f9…`、`neighbor_report_1228.py` = `52181ef7…`（正本 = 仓库 `opt/scripts/` 下同名件）；
+   同步后 `md5sum` 逐字对上再往批次壳里接线，并把这两枚 md5 抄进该批的 `provenance` 段。
+3. **接线只许旁挂**：`taskset -c 0,1`、`setsid nohup … </dev/null &`、**另起一条验活**；
+   `tools/run31.sh` 仍 `35c1b051` 一字不改。
+4. 收摊时 `neighbor.txt` + `report.json` + `watch.stderr` 三件一起入档，
+   并在结果笔记里按 §2 的三条口径措辞写，**不许**写成"已证明无邻居 / 宿主安静"。
+5. 起批前若发现 `run31.sh` 或取样器的 `taskset` 绑定有任一变动 ⇒ 先停下来对账，别用"应该没影响"过。
