@@ -58,10 +58,35 @@ log() { echo "$(date -u +%FT%TZ) [XPAIR] $*" | tee -a "$OUTLOG"; }
 . "$P/tools/nbr_ctl_1228.sh"
 md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
 others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
+# ── 门对称化（12-28，abort1228a 之后）────────────────────────────────────────
+# 预登记 §1 的开门口径写的是「目标卡显存空 + 无他人 bench + **load5 门**」，三件一起。
+# 但实现里 load5 门只长在仓库壳那条路上（cap_repoN_1223.sh 的 QMAX=26），wait_window 只查
+# "别人在不在"。后果不是理论问题，是 12-28 13:0x 那一棒实测撞到的：own1 在 load5=35.08 直接起跑，
+# 接棒的 repo1 被 <26 的门从 13:39 一直挡到 14:0x 仍未起（宿主 load 常年 33~46）
+# ⇒ 同一批里两壳的起跑环境本来就不同（own≈35 对 repo≈22），配对差 Δ 会把**负载差**读成**壳差**。
+# 这不是收紧判据，是让实现回到预登记已经写下的那句话：两壳同一道门、同一个阈值、同一个取样口径。
+# 代价先说清楚：own 那两发从此也要等空窗，四发凑齐的墙钟时间变长，可能撞上 Q5 的 90 分钟相邻线；
+# 那一条宁可整批作废，也不拿"两壳不同环境"的四发去出 Q2 的数。
+LOADMAX=${LOADMAX:-26}                    # 与 cap_repoN_1223.sh 的 QMAX 缺省同值：一个旋钮，两壳共用
+LOADSAY=0
+load5_now() { awk '{print $2}' /proc/loadavg; }
+load_ok() { awk -v l="$(load5_now)" -v q="$LOADMAX" 'BEGIN{exit !(l<q)}'; }
+# GATEONCE=1 ⇒ 只印一次门的结论然后退出（0=可开门，1=不开）；不跑分、不碰 GPU，供部署后自检
+if [ "${GATEONCE:-0}" = 1 ]; then
+  if others_busy; then echo "GATE 不开：在册编排仍在跑（others_busy 命中）"; exit 1; fi
+  if ! load_ok; then echo "GATE 不开：load5=$(load5_now) >= LOADMAX=$LOADMAX"; exit 1; fi
+  if flock -n "$LOCKF" -c true; then echo "GATE 可开：load5=$(load5_now) < LOADMAX=$LOADMAX，锁可得"; exit 0; fi
+  echo "GATE 不开：$LOCKF 锁在别人手里"; exit 1
+fi
 wait_window() {
   while :; do
     [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
     others_busy && { sleep 30; continue; }
+    if ! load_ok; then                      # 两壳同一道 load5 门（见上面门对称化那段）
+      LOADSAY=$((LOADSAY+1))
+      [ $((LOADSAY % 10)) -eq 1 ] && log "load5=$(load5_now) >= LOADMAX=$LOADMAX ⇒ 不开门（两壳同门，第 $LOADSAY 次等待）"
+      sleep 30; continue
+    fi
     local ok=1 _
     for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
     [ "$ok" = 1 ] && return 0
@@ -127,7 +152,7 @@ round_repo() { # round_repo <tag>   ← 走 cap_repoN_1223.sh（门、臂自足�
   AFF_T0=$(date +%s)
   aff_capture_loop "$tag" & local affpid=$!
   ( cd "$P" && taskset -c "$CPU_SET" env K="$K" RUNS=1 TAG="$tag" LIBDIR="$LIBDIR_REL" \
-      CONFIG="$REPO_E2/opt/configs/cmcc_tdd_k50.yaml" QMAX=${QMAX:-26} GPU_ID=$GPU_ID NUMA_ID=$NUMA_ID \
+      CONFIG="$REPO_E2/opt/configs/cmcc_tdd_k50.yaml" QMAX="$LOADMAX" GPU_ID=$GPU_ID NUMA_ID=$NUMA_ID \
       NOTLATER=$(( $(date +%s) + ${MAXWAIT_H:-10} * 3600 )) \
       bash tools/cap_repoN_1223.sh ) 2>&1 | tee -a "$OUTLOG"
   local rc=${PIPESTATUS[0]}
