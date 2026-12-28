@@ -78,7 +78,14 @@ fi
 wait_window() {
   while :; do
     [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
-    others_busy && { sleep 30; continue; }
+    if others_busy; then                    # 别人在跑分 = 扰动 ⇒ 安静计数归零（别拿他的收摊当我们的起跑）
+      if [ "$QUIET_SINCE" != 0 ]; then
+        QUIET_SINCE=0
+        LOADSAY=$((LOADSAY+1))
+        [ $((LOADSAY % 10)) -eq 1 ] && log "在册编排仍在跑 ⇒ 安静计数清零（第 $LOADSAY 次等待）"
+      fi
+      sleep 30; continue
+    fi
     if ! quiet_ready; then                  # 两壳同一道门 + 连续安静满 QUIET_MIN 分钟
       LOADSAY=$((LOADSAY+1))
       if [ $((LOADSAY % 10)) -eq 1 ]; then
@@ -93,7 +100,8 @@ wait_window() {
     local ok=1 _
     for _ in 1 2 3; do flock -n "$LOCKF" -c true || { ok=0; break; }; sleep 10; done
     [ "$ok" = 1 ] && return 0
-    log "锁还在别人手里（或余温未散）⇒ 再等 30s"; sleep 30
+    quiet_reset                             # 锁不可得也算扰动：下一轮从此刻重新数安静
+    log "锁还在别人手里（或余温未散）⇒ 安静计数清零，再等 30s"; sleep 30
   done
 }
 unlock() { wait_window || return 3; clock_gate || return $?; }

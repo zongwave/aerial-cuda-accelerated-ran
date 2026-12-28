@@ -54,6 +54,26 @@ if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
   ok "T4 破线后重新连续满 10min ⇒ 开门"
 else no T4 "归零点算错，重新安静满 10min 也不开"; fi
 
+# ── T10 外部扰动（别人在跑分 / 锁在别人手里）⇒ quiet_reset 归零 ────────────────
+# 没有这一条的后果：QUIET_SINCE 只跟 load5 走 ⇒ 别人连跑两小时分的那一刻，计数还停在两小时之前，
+# 他一收摊我们立刻开门，"连续安静"等于没等。这里直接测门件给的 quiet_reset。
+if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+             TS=$((8*60)); quiet_ready
+             quiet_reset
+             TS=$((9*60)); quiet_ready
+             TS=$((18*60)); quiet_ready"; then
+  no T10 "quiet_reset 没起作用：归零后又把归零之前的窗口累计进来了"
+else ok "T10 扰动后 quiet_reset ⇒ 计数从归零点重算（再安静 9min 仍不开门）"; fi
+# ── T10b 归零之后重新连续满 10 分钟 ⇒ 仍能开门（归零不许把门焊死）───────────────
+if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+             TS=$((8*60)); quiet_ready
+             quiet_reset
+             TS=$((9*60)); quiet_ready
+             TS=$((19*60)); quiet_ready"; then
+  ok "T10b 归零点之后重新连续满 10min ⇒ 开门"
+else no T10b "归零点算错，重新安静满 10min 也不开"; fi
+
+
 # ── T5 load5 恰等于阈值 ⇒ 不过（与仓库壳的 exit !(l<q) 同一条式子）─────────────
 if run_case "LOADV=26; LOADMAX=26; load_ok"; then no T5 "load5==阈值 被判成过"
 else ok "T5 load5 恰等于 LOADMAX ⇒ 严格小于才算过"; fi
