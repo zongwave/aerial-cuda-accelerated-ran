@@ -17,6 +17,8 @@
                  把 --evidence 指到一个不带未跟踪文件的干净工作区（git worktree），
                  同一把尺跑两遍就是**回归对照表**：判定该变的只有该变的那些。
 
+  * 分组统计的分母只数「能越线的行」（见 denom_pair 的 docstring）；旧口径同时印出，只为对账。
+
 口径纪律：
   * **不自己判分**：判分只有 score_run.py；本脚本 pool 模式连"池怎么取"都不复制，
     直接调 f13_k50_cell_ceiling_1227.load_vectors()（其内部就是 k50_tail_rate_1226.load_rounds）；
@@ -154,6 +156,27 @@ def arm_of(ev, reldir):
     return "-"
 
 
+def denom_pair(rowsx, margin_thr, cp):
+    """一组档案轮 ⇒ 越线率的**两个分母**，两个都印，防止被人互换（12-28）。
+
+    * `n_elig` = **合法分母**：只数「能越线的行」，即有轮 max 读数的容量轮。
+      golden/ref_check 轮与身份不全的 NA 行没有"这一轮会不会越线"的语义，
+      把它们算进试验次数只会让 CP 上界变小 ⇒ 是放宽，不是收紧。
+    * `n_all` = 旧口径（组内全部唯一轮名行），只留作与 12-28 之前的台账对账。
+    上下界一律具名字段，不按位置代端点（lessons ㊺）。
+    """
+    elig = [x for x in rowsx if x.get("margin") is not None]
+    bad = sum(1 for x in elig if x["margin"] < margin_thr)
+    n_e, n_a = len(elig), len(rowsx)
+    hi_e = cp(bad, n_e, 0.05)[1] if n_e else None
+    hi_a = cp(bad, n_a, 0.05)[1] if n_a else None
+    return {"bad": bad, "n_elig": n_e, "n_all": n_a,
+            "hi_elig": hi_e, "hi_all": hi_a,
+            "p6_elig": None if hi_e is None else (1.0 - hi_e) ** 6,
+            "p6_all": None if hi_a is None else (1.0 - hi_a) ** 6,
+            "dropped": sorted(str(x.get("tag", "?")) for x in rowsx if x.get("margin") is None)}
+
+
 def corpus_mode(a):
     import statistics as st
     ev = os.path.abspath(os.path.expanduser(a.evidence))
@@ -199,7 +222,7 @@ def corpus_mode(a):
                   % (batch, tag, v, arm, shell, "%.1f" % mx if mx else "—",
                      "%+.1f" % mg if mg is not None else "—", gate))
             n_entry += 1
-            uniq.setdefault(tag, {"verdict": v, "max": mx, "margin": mg,
+            uniq.setdefault(tag, {"tag": tag, "verdict": v, "max": mx, "margin": mg,
                                   "arm": arm, "shell": shell, "gate": gate})
     print("\n共 %d 条档案轮次（golden/探针/合成轮已按名字与样本数排除）；按轮名去重 %d 轮"
           % (n_entry, len(uniq)))
@@ -210,20 +233,36 @@ def corpus_mode(a):
         groups.setdefault((r["arm"], r["shell"], r["gate"]), []).append(r)
     print("\n按 臂/壳/硬门D 分组（唯一轮名口径；越线 = 余量 < %.0fµs，即轮 max > %.0fµs）"
           % (a.margin, a.budget - a.margin))
-    print("%-8s %-4s %-3s %4s %5s %5s %3s %-15s %7s %s"
-          % ("臂", "壳", "D", "n", "PASS", "FAIL", "NA", "轮max带", "中位", "越线与六连过下界"))
+    print("分母口径（12-28 起）：n = **能越线的行** = 有轮 max 读数的容量轮。"
+          "golden/ref_check 行与身份不全的 NA 行没有「这一轮会不会越线」的语义，")
+    print("      把它们计入试验次数只会把 Clopper–Pearson 上界压低 ⇒ 那是放宽不是收紧，所以不进分母；"
+          "括号里的旧口径把它们也算进去，**仅供与 12-28 之前的台账对账**。")
+    print("%-8s %-4s %-3s %4s %4s %5s %5s %3s %-15s %7s %s"
+          % ("臂", "壳", "D", "n", "旧n", "PASS", "FAIL", "NA", "轮max带", "中位",
+             "越线与六连过下界（旧口径）"))
     for (arm, shell, gate), rowsx in sorted(groups.items()):
         mx = [x["max"] for x in rowsx if x["max"]]
-        bad = sum(1 for x in rowsx if x["margin"] is not None and x["margin"] < a.margin)
-        hi = clopper_pearson(bad, len(rowsx), 0.05)[1]
-        print("%-8s %-4s %-3s %4d %5d %5d %3d %-15s %7s 越线 %d/%d CP95%%上界 %.1f%% ⇒ P(连续6轮全过)下界 %.0f%%"
-              % (arm, shell, gate, len(rowsx),
+        d = denom_pair(rowsx, a.margin, clopper_pearson)
+        dropped = "、".join(d["dropped"][:4]) + ("…" if len(d["dropped"]) > 4 else "")
+        if d["hi_elig"] is None:
+            tail = "无可计时的容量轮 ⇒ 不出百分数（别当 0%）"
+        else:
+            tail = ("越线 %d/%d CP95%%上界 %.1f%% ⇒ P(连续6轮全过)下界 %.1f%%"
+                    "（旧口径 %d/%d ⇒ %.1f%%/%.1f%%；剔除 %d 行：%s）"
+                    % (d["bad"], d["n_elig"], 100 * d["hi_elig"], 100 * d["p6_elig"],
+                       d["bad"], d["n_all"], 100 * d["hi_all"], 100 * d["p6_all"],
+                       len(d["dropped"]), dropped))
+        print("%-8s %-4s %-3s %4d %4d %5d %5d %3d %-15s %7s %s"
+              % (arm, shell, gate, d["n_elig"], d["n_all"],
                  sum(1 for x in rowsx if x["verdict"] == "PASS"),
                  sum(1 for x in rowsx if x["verdict"] == "FAIL"),
                  sum(1 for x in rowsx if x["verdict"] == "NA"),
                  "%.1f~%.1f" % (min(mx), max(mx)) if mx else "—",
                  "%.1f" % st.median(mx) if mx else "—",
-                 bad, len(rowsx), 100 * hi, 100 * (1 - hi) ** 6))
+                 tail))
+    print("\n注：本表的 n 是**全库该臂该壳能计时的唯一轮名**，与各批预登记的判读池分母不是同一个东西"
+          "（例：C69/own n=31 = 30 轮判读池 + 同窗锚点 zE50c69w_a1；"
+          "判读池那个数只认预登记，见 §5.5.90）。两边不许互换、不许取较优的那个。")
     return 0
 
 
@@ -250,4 +289,5 @@ def main():
     return corpus_mode(a)
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
