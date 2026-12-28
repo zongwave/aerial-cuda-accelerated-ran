@@ -4045,3 +4045,40 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
    （`optwork/judread_n18_recheck_1228{,_after}.txt`、`optwork/corpus_now_1228.txt` 与 `corpus_after_1228.txt`）；
    合并 7 轮真档案那一发从 `rc=1 拒绝出表` 变成 **`rc=0`、`读到的轮 n=25`（7 轮新档全部认成 `C69:K50:own`）**。
    ⇒ **没有任何在册读数、余量、`--need` 判定、位级 golden 被改动**；交付口径仍是 **K=49 boost + 臂 F13**。
+### 5.5.89 跑分批次的时钟门：还原调频失败也曾照跑，而日志写着"已还原（boost 口径）"（12-28 00:5x→01:5x UTC，`.30` 离线 + `.31` 只读回查与不碰 GPU 的 `DRY=1`，**0 GPU 实测轮 / 0 判分口径改动 / `run31.sh` 仍 `35c1b051` / 无任何 `--allow-*` 被放宽**）
+
+1. **来源不是我们自己撞上的，是复核意见**（GitHub issue #1，12-28 review，HEAD `2f42485` §3/§4）：
+   本仓库 K=49/K=50 两批跑分壳里的 `unlock()` "still suppresses the exit status of `sudo nvidia-smi -rgc`,
+   sleeps, logs that reset was requested, and unconditionally returns 0. A failed clock reset can therefore
+   allow the next run to proceed while the log implies the boost/reset transition succeeded." —— 意见成立。
+2. **旧形状**（`opt/scripts/c69k49_1228.sh` 与 `opt/scripts/k50swg_1227.sh` 两处逐字相同）：
+   `sudo -S -p '' nvidia-smi -i $GPU_ID -rgc >/dev/null 2>&1` → `sleep 3` → 打一行"已请求还原默认调频（-rgc）…（boost 口径）" → `return 0`。
+   三处漏洞：① `-rgc` 的 rc 被重定向吞掉；② 只看"请求过"，从不回查策略实际变成了什么；③ 无条件 `return 0`。
+3. **危害形状值得单独记**：它不把任何一轮跑崩，而是**让口径悄悄变了**——上一批留的锁频（`-lgc 1980,1980`）没被解掉，
+   这一批仍按 boost 记账，读数和台账口径差一截，而且**没有任何一轮会报错**，事后只能靠人翻档案发现。
+   与 §5.5.82 那条"硬门静默失效"是同一类：门还在，只是永远亮绿灯。
+4. **回查量要挑能区分两种状态的量**：`clocks.sm` 被负载带着走（空载 1500、跑分中 2475 都正常），**不能**用来判断策略；
+   实测可判的是 `Applications Clocks/Graphics` 与 `Default Applications Clocks/Graphics` 是否**相等**
+   （`.31` GPU#4 L20 未锁时两者都是 2520MHz，被 `-lgc` 锁住时前者变成锁值）。
+5. **修法（新增一件，两批共用）**：`opt/scripts/clock_gate_1228.sh` 提供 `clock_gate`，三段都得过——
+   `-rgc` 的 rc 必须为 0 **且**输出里有 `All done.`（否则 rc=4）；回查两者相等（不等 rc=5，还被锁着）；
+   **读不出来（N/A / 空 / 混进非数字）同样不过**（宁可不起批次，也不要用"看起来正常"顶替"确认过"）。
+   两个壳的 `unlock()` 改成 `wait_window || return 3; clock_gate || return $?`，并在开头挂
+   `opt/scripts/clock_gate_1228.sh`，**缺这个文件直接 `exit 2`**（时钟门不能没有）。
+6. **自检 `opt/scripts/selftest_clock_gate_1228.sh` 11/11**（**合成桩自检，不是 GPU 实测**）：
+   正常通过 / `-rgc` rc≠0 / rc=0 但没印 `All done.` / 还原后仍被锁 / Apps=N/A 五种形状各判各的码；
+   外加**负控**——把当年那段旧写法拿同一枚"仍被锁"的桩跑一遍，旧工装确实 rc=0 且日志写着 boost 口径（复核意见的洞可复现）。
+   自检还抓到本次新代码自己的错：`-q -d CLOCK` 那行结尾是 `: 2520 MHz`，用 `$NF` 剥非数字得到空串
+   ⇒ 回查永远读不出 Default ⇒ 门永远 rc=5 谁也起不了批；改成"取第一个纯数字字段"。
+7. **真机只读回查同步核过**（`.31` GPU#4，boost）：`Applications Clocks/Graphics = 2520`、
+   `Default Applications Clocks/Graphics = 2520` ⇒ 门不会误拦已在跑的 boost 口径批次。
+8. **在板上怎么生效的（0 数据影响）**：K=49 取证批当时**一轮都没跑**（停在等窗）⇒ 用 rsync（写临时文件再 rename，
+   对正在跑的壳安全）换 `tools/clock_gate_1228.sh` + `tools/c69k49_1228.sh`，`DRY=1` 复核身份门 rc=0，
+   再 kill 旧驱动（pid 1115440/1115442）并按原命令重启（新 pid 2487651，`START_ACK=C` 同一条）。
+   全过程记在 `opt/notes/c69k49_prereg_1228.md` §13。**当时在跑的 `c69k50n30_1227` 一行没动**——
+   正在跑的脚本绝不就地编辑，它的时钟门留到下一批。
+9. **同一条复核意见的后半句留作在册待修**：`opt/scripts/k50swg_1227.sh` 的 `golden_verdict()` 仍是弱判据
+   （接受 `[ref_check .* cells]` 通配、不逐条核三个子通道、不核运行时 `.so` 指纹）⇒ 那一批的结果只能靠人工核档。
+   那批已跑完且经人工核档，本轮不动它；**在册待修**，与 §5.5.89 一起构成"验收工具比数字更值得先修"的又一例。
+10. **边界**：只动工装，0 板窗实测轮、0 判分口径改动、无任何 `--allow-*` 放宽、`tools/run31.sh` 仍 `35c1b051`、
+    不改 CMCC 配置、不改任何在册读数。交付口径仍是 **K=49 boost + 臂 F13**。

@@ -51,6 +51,10 @@ DEADLINE=$(( $(date +%s) + ${MAXWAIT_H:-18} * 3600 ))
 # ⚠ 名单里不许出现本脚本自己的名字 c69k49_1228.sh（pgrep 自匹配，已踩过）；但**必须**列出在跑的在册编排。
 PATT_BUSY='lkqueue2_1223\.sh|f13chain_1224\.sh|f13k50_1224\.sh|f13k50quiet_1226\.sh|c69k50pow_1227\.sh|c69k50n30_1227\.sh|k50swg_1227\.sh|cap_repoN|ab_shell_1226|f13k50xsh_1226|c69k51xsh_1226|c16k50_1226|c16xsh_1226|k49repro_1225|k51chain_1225|k52probe_1225|c69k50cap_1225|nsys_f13_d6_1226|enqueue_1224|cubb_gpu_test_bench/cubb_gpu_test_bench|/ncu |/nsys '
 log() { echo "$(date -u +%FT%TZ) [K49C69] $*" | tee -a "$OUTLOG"; }
+# 12-28 新增：时钟门（-rgc 之后必须回查策略，读不出来就不起）；缺这个文件 ⇒ 不起批次
+[ -f "$P/tools/clock_gate_1228.sh" ] || { echo "缺 $P/tools/clock_gate_1228.sh ⇒ 不起（时钟门不能没有）"; exit 2; }
+. "$P/tools/clock_gate_1228.sh"
+
 q()    { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
 md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
 others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
@@ -67,12 +71,10 @@ wait_window() {
 }
 
 unlock() {
+  # 12-28 按时钟门修（issue #1 §3/§4）：旧写法把 -rgc 的 rc 丢进 /dev/null 且无条件 return 0，
+  # 于是"上一批留的锁频没解开"也能起下一轮，而日志写着"已还原（boost 口径）"。
   wait_window || return 3
-  local now=$(q)
-  printf '%s\n' "$PW" | sudo -S -p '' nvidia-smi -i "$GPU_ID" -rgc >/dev/null 2>&1
-  sleep 3
-  log "已请求还原默认调频（-rgc）；clocks.sm=${now}MHz → $(q)MHz（boost 口径）"
-  return 0
+  clock_gate || return $?
 }
 
 probe_start() { # probe_start <tag>
