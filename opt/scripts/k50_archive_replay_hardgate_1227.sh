@@ -13,10 +13,15 @@
 #   * --need 与当初判读用的轮数一致，分组按指纹（同 so/bench/K/卡/配置/壳/口径/亲和）——
 #     复审提的「多轮是否同一组二进制 + 同一份 YAML」由**分组**自动落实：不同壳必然不同 harness ⇒ 永远进不了同一组。
 #
+# 12-28 扩案（同一支脚本，**R1~R7 的期望一字未改**，只是往后追加）：12-27/12-28 新入库的四批档案
+#   （`c69k50n30_1227` 同指纹 12 轮、`k50swg_1227` 同窗位级批里的容量锚与 golden 轮、`c69k49_1228` K=49 八发）
+#   也纳入同一道门，并加了一条**负控 R12**：把 K=49 那八发（C69 六发 + F13 两发）混在一起要 `--need 8`
+#   ⇒ **必须判不过**，因为 `--need` 按指纹分组，两枚 `.so` 永远进不了同一组。这条是"分组不能被人凑数绕过"的正面证据。
+#
 # 用法：
 #   ARCHIVE_ROOT=<silicraft checkout>/airan/evidence/patches1226 \
 #     bash opt/scripts/k50_archive_replay_hardgate_1227.sh
-# 退出码：0 = 六个案子的 rc 与 FAIL 轮名全部与预期一致；1 = 有任何一项不符；2 = 档案根给错了。
+# 退出码：0 = 全部案子的 rc / FAIL 轮名 / 期望话术与预期一致；1 = 有任何一项不符；2 = 档案根给错了。
 set -uo pipefail
 
 : "${ARCHIVE_ROOT:?必须给 ARCHIVE_ROOT=…/evidence/patches1226}"
@@ -29,9 +34,11 @@ OUTDIR="${OUTDIR:-/tmp}"
 mkdir -p "$OUTDIR" || { echo "OUTDIR 建不出来：$OUTDIR" >&2; exit 2; }
 
 fails=0
+ncase=0
 # case <名字> <期望rc> <期望出现的判死轮名|-> <档案子目录> <轮次目录…>
 case_run() {
   local name="$1" want_rc="$2" want_fail="$3" sub="$4"; shift 4
+  ncase=$((ncase + 1))
   local dir="$ARCHIVE_ROOT/$sub" out rc
   if [[ ! -d "$dir" ]]; then
     printf '%-46s SKIP 档案子目录不存在 %s\n' "$name" "$sub"; fails=$((fails + 1)); return
@@ -44,6 +51,9 @@ case_run() {
   fi
   if [[ "$want_fail" == "-" ]] && grep -qE "^[A-Za-z0-9_]+ +FAIL" <<<"$out"; then
     ok=0; why="$why 冒出不该有的 FAIL"
+  fi
+  if [[ -n "${WANTPAT:-}" ]] && ! grep -qE -- "$WANTPAT" <<<"$out"; then
+    ok=0; why="$why 期望话术 <$WANTPAT> 没出现"
   fi
   local group; group="$(grep -o 'so=libcuphy\.so=[0-9a-f]*+libcuphy_ldpc\.so=[0-9a-f]*.*harness=[^ ]* clock=[a-z0-9]*' <<<"$out" | head -1 | cut -c1-96)"
   if [[ $ok == 1 ]]; then
@@ -88,10 +98,36 @@ RUNARGS=(--need 1 --clocks-csv clocks/gpu4.csv)
 case_run R7_abshell_abB2_stillFAIL 1 cloneRepo_abB2_r1 abshell_1226 zK50f13s_ab1 zK50f13s_ab2 \
   cloneRepo_abB1_r1 cloneRepo_abB2_r1
 
+# ------------------------------------------------------------------ 12-28 追加的四个案子
+# 8) C69@K=50 自研壳**再 12 轮**（批次 `c69k50n30_1227`）：同一指纹 12/12 PASS（在册 `score_need12_all12.txt` rc=0）
+RUNARGS=(--need 12 --require-clock-audit); WANTPAT=""
+case_run R8_c69n30_n12 0 - c69k50n30_1227 zE50c69n_b1 zE50c69n_b2 zE50c69n_b3 zE50c69n_b4 \
+  zE50c69n_b5 zE50c69n_b6 zE50c69n_b7 zE50c69n_b8 zE50c69n_b9 zE50c69n_b10 zE50c69n_b11 zE50c69n_b12
+
+# 9) 同窗位级批 `k50swg_1227` 里的**容量锚**两发各自 `--need 1`：必须 PASS（在册结果 §3 G2 两锚落带内）
+RUNARGS=(--need 1 --require-clock-audit); WANTPAT=""
+case_run R9a_k50swg_anchor_c69 0 - k50swg_1227 zE50c69w_a1
+case_run R9b_k50swg_anchor_f13 0 - k50swg_1227 zE50f13w_a1
+
+# 10) **同一批里的 golden 轮在容量口径必须是 NA**（位级只证位级，不许冒充容量轮 ⇒ 位级轮不进分母这条得自己会响）
+RUNARGS=(--need 1 --require-clock-audit); WANTPAT="无有效样本|NA"
+case_run R10_k50swg_golden_isNA_notPASS 1 - k50swg_1227 zG50c69w_g1
+
+# 11) K=49 取证批 `c69k49_1228`：C69 六发 `--need 6` 与 F13 两发 `--need 2` 各自成组 ⇒ 与在册"八发全 PASS"一致
+RUNARGS=(--need 6 --require-clock-audit); WANTPAT=""
+case_run R11a_k49_c69_n6 0 - c69k49_1228 zF49c69_b1 zF49c69_b2 zF49c69_b3 zF49c69_b4 zF49c69_b5 zF49c69_b6
+RUNARGS=(--need 2 --require-clock-audit); WANTPAT=""
+case_run R11b_k49_f13_n2 0 - c69k49_1228 zF49f13_a1 zF49f13_a2
+
+# 12) **负控**：同一批八发混在一起要 `--need 8` ⇒ 必须 rc=1（两枚 .so = 两组指纹，分组永不相加 ⇒ 凑不出来）
+RUNARGS=(--need 8 --require-clock-audit); WANTPAT="组"
+case_run R12_k49_mixed8_mustNotReach 1 - c69k49_1228 zF49c69_b1 zF49c69_b2 zF49c69_b3 zF49c69_b4 \
+  zF49c69_b5 zF49c69_b6 zF49f13_a1 zF49f13_a2
+
 echo
 echo "== 逐案输出已存到 $OUTDIR/R*.txt（复算全文，判读时引用它）"
 if [[ $fails == 0 ]]; then
-  echo "ALL OK —— 七个案子与在册判定逐条一致（硬门全开，0 放宽，0 板窗）"
+  echo "ALL OK —— ${ncase} 个案子与在册判定逐条一致（硬门全开，0 放宽，0 板窗）"
   exit 0
 fi
 echo "MISMATCH $fails 项 —— 不要改脚本迁就结论，先查档案"
