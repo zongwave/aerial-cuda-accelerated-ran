@@ -53,9 +53,28 @@ EOP
 )
 if [ -n "$p_new" ] && [ "$p_new" = "$p_old" ]; then ok "T1 影响产物的路径清单与 repro_anchor_check_1225.sh 逐字相同"; else bad "T1 两份 PATHS 清单不一致（新：${p_new:0:60}… 旧：${p_old:0:60}…）"; fi
 
-# T2 真仓 + 在册表 ⇒ rc=0
+# T2/T2b 真仓 + 在册表：rc 必须 0，且**审到的条数要和本机 clone 形状严格对齐**
+# （12-28 CI run #32 实测红过一次：旧写法在这里钉死期望词"构建树自锚点无改动"，而 CI 那条
+#   checkout 是浅克隆 + 只拉当前分支 ⇒ 臂支看不见 ⇒ 判定本身是对的（①②印"未审"、rc=0）却被判成红。
+#   判据不能取决于读者怎么 clone。但也不能反过来松成"未审一律放过"——那等于把这道门拆了：
+#   所以这里独立重算一遍"本机审得到几支"（branch 与 anchor 两个 commit 都取得出才算审得到），
+#   再要求工装印出的"通"的条数**正好等于**它，一条都不许多标未审偷懒。）
+TAB0=$REPO/opt/notes/arm_registry_1228.tsv
+n_arms=0; n_aud=0
+while IFS=$'\t' read -r arm branch anchor _r1 _r2 _r3 _r4; do
+  case "${arm:-}" in ''|'#'*) continue ;; esac
+  [ "$arm" = "arm" ] && continue
+  n_arms=$((n_arms+1))
+  tb=$(git -C "$REPO" rev-parse --verify -q "${branch}^{commit}")
+  ta=$(git -C "$REPO" rev-parse --verify -q "${anchor}^{commit}")
+  [ -n "$tb" ] && [ -n "$ta" ] && n_aud=$((n_aud+1))
+done < "$TAB0"
 o=$(bash "$CHK" 2>&1); r=$?
-want 0 "$r" "T2 真仓在册臂全通" "$o" "构建树自锚点无改动"
+n_pass=$(printf '%s\n' "$o" | grep -c '①②血统/构建树 通')
+n_unrev=$(printf '%s\n' "$o" | grep -c '①②血统/构建树 未审')
+want 0 "$r" "T2 真仓在册表 ⇒ rc=0（本机审得到 ${n_aud}/${n_arms} 支）" "$o" ""
+want 0 "$([ "$n_pass" = "$n_aud" ] && [ $((n_pass + n_unrev)) = "$n_arms" ] && echo 0 || echo 1)" \
+  "T2b 审到的条数=本机可见条数（通=${n_pass} 未审=${n_unrev} 审得到=${n_aud} 在册=${n_arms}）" "$o" ""
 
 # T3 臂名不存在 ⇒ rc=2
 o=$(bash "$CHK" --arm NOPE_ARM 2>&1); want 2 "$?" "T3 臂名不存在要判前置不满足" "$o" "臂名不存在"
