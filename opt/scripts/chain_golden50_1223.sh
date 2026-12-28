@@ -22,6 +22,11 @@ K=${K:-50}
 MAXH=${MAXH:-20}
 end=$(( $(date +%s) + MAXH*3600 ))
 log() { echo "$(date -u '+%F %T') [CHAIN50] $*" >&2; }
+# 位级判据（12-28 收紧，见 opt/notes/golden_gate2_prereg_1228.md）：原来这里是
+#   `has_pat "ref_check $K cells] PASS" && has_pat "other=[]"` —— 子通道与运行时 .so 一个字没核。
+GVR=$P/tools/golden_verdict_repo_1228.sh
+[ -f "$GVR" ] || { echo "缺 $GVR ⇒ 位级判据不能是通配，不起"; exit 2; }
+. "$GVR"
 queue_gone() {                 # 收摊 = 主进程没了 **且** 没有任何 capq 进程
   [ -d "/proc/$QPID" ] && return 1
   pgrep -f "capq1222[a-z]*\.sh" >/dev/null 2>&1 && return 1
@@ -49,17 +54,22 @@ while [ "$(date +%s)" -lt "$end" ]; do
 done
 log "golden RC=$rc —— 结论看 $P/runs31/cloneE2_golden_k$K/summary.txt"
 [ -f "$P/runs31/cloneE2_golden_k$K/summary.txt" ] && sed 's/^/    /' "$P/runs31/cloneE2_golden_k$K/summary.txt" >&2
-# 判定行可能在 summary.txt（走 fork 自带壳时），gpu_guard 也可能只在 so_attr 里（走 run31.sh 时）
-# ⇒ 两个文件一起认，别因为档案换了个落点就误报"没拿到"。
+# 判定 = 机械六件 R1~R6（`golden_verdict_repo_1228.sh`）。原来这两行 has_pat 是前缀匹配 +
+# 只看 other=[]，三条子通道和 provenance 里那两颗 .so 一个字都没核 ⇒ 已换掉，负控见
+# opt/scripts/selftest_golden_verdict_repo_1228.sh（同一枚桩喂旧判据确实放行）。
 D=$P/runs31/cloneE2_golden_k$K
-# ⚠ **set -o pipefail 会把这里判反**（12-23 00:32 实测踩过，见下面 else 分支那次假报）：
-#    golden 走的是仓库自带壳，结果目录里**没有 so_attr**（那是自研壳 run31.sh 才写的）
-#    ⇒ `cat 缺失文件` 退出码 1 ⇒ pipefail 让整条管道等于 1 ⇒ grep 命中也算失败。
-#    所以判据必须关掉本层的 pipefail 再取 grep 的结果。
-has_pat() { ( set +o pipefail; cat "$D/summary.txt" "$D/so_attr" 2>/dev/null | grep -q "$1" ); }
-if has_pat "ref_check $K cells] PASS" && has_pat "other=\[\]"; then
-  log "✅ 这次是**自洽的** K=$K 位级档案：PASS 且 other=[] ⇒ 可以进交付包（记得把 $D 落进 silicraft，md+pdf 同 commit）"
+if [ ! -d "$D" ]; then
+  log "⚠ 轮目录压根不存在（$D）⇒ 没有档案可判，别报成功"; [ "$rc" = 0 ] && rc=8
 else
-  log "⚠ 没同时拿到 [ref_check $K cells] PASS 与 other=[] ⇒ 别当交付级证据，看 $D/run.log"
+GVR_RC=0
+golden_verdict_repo "$D" "${WANT_CLONE_SO:--}" "$K" "${WANT_CLONE_HEAD:-}" "${WANT_CLONE_BENCH:-}" \
+  >> "$D/verdict_golden.txt" 2>&1 || GVR_RC=$?
+sed 's/^/    /' "$D/verdict_golden.txt" >&2
+case $GVR_RC in
+  0) log "✅ 这次是**自洽的** K=$K 位级档案（R1~R6 全过）⇒ 可以进交付包（记得把 $D 落进 silicraft，md+pdf 同 commit）" ;;
+  6) log "⚠ 位级跑通但**身份未定**（没给 WANT_CLONE_SO）⇒ 别写进交付包，先补在册臂指纹再判一次" ;;
+  *) log "⚠ 位级门不过（rc=$GVR_RC）⇒ 别当交付级证据，看 $D/verdict_golden.txt 与 $D/run.log"
+     [ "$rc" = 0 ] && rc=8 ;;
+esac
 fi
 exit $rc

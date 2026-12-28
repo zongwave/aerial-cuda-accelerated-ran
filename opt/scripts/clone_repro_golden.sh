@@ -27,6 +27,12 @@ TAG=${TAG:-cloneE2_golden_k${K}}
 # 位级照样过（配额不改数值）但**档案口径是错的**，事后没人看得出来。
 CFGREL="opt/configs/cmcc_tdd_k${K}.yaml"
 OUT=${OUT:-$P/runs31/$TAG}
+# 位级判据（12-28 收紧，见 opt/notes/golden_gate2_prereg_1228.md）：这里原来是
+#   `grep -q "ref_check $K cells] PASS" summary.txt` —— 前缀匹配、不核三条子通道、不核 provenance
+#   里那两颗 .so ⇒ "裸 clone 复现"可以其实是别的二进制跑出来的。**缺工装就直接不起**。
+GVR=$P/tools/golden_verdict_repo_1228.sh
+[ -f "$GVR" ] || { echo "缺 $GVR ⇒ 位级判据不能是通配，不起"; exit 2; }
+. "$GVR"
 log() { echo "$(date -u +%H:%M:%S) [CLONE-REPRO] $*" >&2; }
 
 # ① 裸源树
@@ -103,7 +109,20 @@ LOCK=/tmp/gpu$GPU_ID.lock OUT=$OUT \
 RC=$?
 log "run_cmcc_bench.sh RC=$RC"
 echo "=== summary.txt ==="; cat "$OUT/summary.txt" 2>/dev/null
-grep -q "ref_check $K cells] PASS" "$OUT/summary.txt" 2>/dev/null \
-  && log "✅ 位级门：[ref_check $K cells] PASS —— 裸 clone + 仓库默认值 + 仓库自带壳 复现成功" \
-  || log "❌ 没看到 [ref_check $K cells] PASS，别记账；先看 $OUT/run.log"
+# 位级门 = 机械六件 R1~R6（判定权在这里，不再是一句 grep）。判定同时落到 $OUT/verdict_golden.txt，
+# 让档案自带结论，不必回头翻日志。
+# 在册身份从环境给（换了重建就得换值 ⇒ 宁缺毋滥）：
+#   WANT_CLONE_SO=89e1ff7c+7206838a 或整串 md5+整串 md5；WANT_CLONE_HEAD=<e2_head 前缀>；WANT_CLONE_BENCH=<bench 前缀>
+# 没给 WANT_CLONE_SO ⇒ 判据停在 rc=6「位级跑通但身份未定」，**不给**"复现成功"这句话。
+GVR_RC=0
+golden_verdict_repo "$OUT" "${WANT_CLONE_SO:--}" "$K" "${WANT_CLONE_HEAD:-}" "${WANT_CLONE_BENCH:-}" \
+  > "$OUT/verdict_golden.txt" 2>&1 || GVR_RC=$?
+sed 's/^/    /' "$OUT/verdict_golden.txt" >&2
+case $GVR_RC in
+  0) log "✅ 位级门 R1~R6 全过（机械判据）—— 裸 clone + 仓库默认值 + 仓库自带壳 复现成功" ;;
+  6) log "⚠ 位级跑通但**身份未定**（没给 WANT_CLONE_SO）⇒ 这句不许写进交付包；要记账先补在册臂指纹" ;;
+  *) log "❌ 位级门不过（rc=$GVR_RC）⇒ 这份档案不能当交付级位级证据，看 $OUT/verdict_golden.txt"
+     # 收紧退出码：bench 自己 0 但位级门不过 ⇒ 不再对外报 0（原来这里 exit 0 = fail-open）
+     [ "$RC" = 0 ] && RC=8 ;;
+esac
 exit $RC
