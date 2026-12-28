@@ -16,6 +16,13 @@ PAIR=89e1ff7c+7206838a
 C69=/home/ft/wzong/workspace/airan/libs_arm/C69onf13
 F13=/home/ft/wzong/workspace/airan/libs/F13
 
+# 旧**取值**写法原样搬来（`grep … | head -1`：对的那行排在前面就放行），只作负控用
+old_head1_so() { # old_head1_so <rundir> <在册前缀> ⇒ 0 = 旧写法会认这条库记录
+  local sa="$1/so_attr" want=$2 line
+  line=$(grep -E "^$want [^[:space:]]*/libcuphy\.so([[:space:]]|$)" "$sa" | head -1)
+  [ -n "$line" ]
+}
+
 # 旧判据原样搬来（issue #1 §4 点名的那两行），只作负控用
 old_verdict() { local sa="$1/so_attr"
   [ -f "$sa" ] || return 1
@@ -29,9 +36,20 @@ mk() { # mk <用例名=目录名=破坏模式> [期望 K]  ⇒ 造 rundir，回�
     case $mode in
       sowrong) echo "81814e3a $F13/libcuphy.so";  echo "fb83ddf9 $F13/libcuphy_ldpc.so" ;;
       solost)  echo "89e1ff7c $C69/libcuphy.so" ;;                       # 缺 ldpc 那一行
+      sodup)   echo "89e1ff7c $C69/libcuphy.so"                          # 同名库两条**互异** md5
+                 echo "deadbeef $C69/libcuphy.so"
+                 echo "7206838a $C69/libcuphy_ldpc.so" ;;
+      sodupsame) echo "89e1ff7c $C69/libcuphy.so"                        # 同名库两条**相同**（不算歧义）
+                 echo "89e1ff7c $C69/libcuphy.so"
+                 echo "7206838a $C69/libcuphy_ldpc.so" ;;
+      rcboth)  : ;;                                                      # 见下面 rc 行那段
       *)       echo "89e1ff7c $C69/libcuphy.so";  echo "7206838a $C69/libcuphy_ldpc.so" ;;
     esac
-    echo "rc=0 mode=golden K=$k tag=$name bench=82f41c66"
+    case $mode in
+      rcboth)  echo "rc=0 mode=golden K=$k tag=$name bench=82f41c66"      # 两条互异的本轮 rc 行
+               echo "rc=1 mode=golden K=$k tag=$name bench=deadbeef" ;;
+      *)       echo "rc=0 mode=golden K=$k tag=$name bench=82f41c66" ;;
+    esac
     echo "WARNING: --enable_ref_check is enabled. Reference checks will skew latency results"
     case $mode in
       cells49)   echo "[ref_check 49 cells] PASS (PDSCH: PASS, PUSCH: PASS, PRACH: PASS)" ;;
@@ -81,6 +99,16 @@ D=$(mk mixed);           want_rc 3 "混排：同档一行 PASS 一行 FAIL" "$D"
 D=$(mk sowrong);         want_rc 3 "错臂：so_attr 记的是 F13 那臂的两颗 so" "$D"
 oldsay 0 "负控 C：错臂档案在旧判据下确实被放行（洞 ③ 真实存在）" "$D"
 D=$(mk solost);          want_rc 3 "so 只有一行：缺 libcuphy_ldpc.so" "$D"
+# ── 反向：**同名条目两条互不相同的记录**（12-28 issue #1 §4 点名的最后一条口子）
+D=$(mk sodup);           want_rc 3 "so_attr 里 libcuphy.so 两条互异 md5（正品在前）⇒ 歧义不过" "$D"
+D=$(mk rcboth);          want_rc 3 "so_attr 里两条互不相同的本轮 rc 行 ⇒ 哪一发算数说不清" "$D"
+D=$(mk sodupsame);       want_rc 0 "正向对照：同名库两条**完全相同** ⇒ 去重后一条，不算歧义" "$D"
+oldsay 0 "负控前置：sodup 桩在旧 rc+通配判据下本来会过（说明这格靠的是新加的取值门）" "$(mk sodup)"
+#   旧**取值**写法的负控：拿"正品那行"当第一条去 grep ⇒ 旧写法认，新工装拦 ⇒ 洞是真的
+D=$(mk sodup)
+if old_head1_so "$D" 89e1ff7c; then ok "负控 D：旧「head -1 取第一条」在 sodup 桩上确实取到了正品那行（放行）"
+else badc "负控 D 不成立：旧写法也没取到正品行 ⇒ 这格证明不了新旧差异"; fi
+
 # ── 反向：守卫四种坏法
 D=$(mk otherbad);        want_rc 3 "守卫：other=[别的卡]" "$D"
 D=$(mk onzero);          want_rc 3 "守卫：on_target=0" "$D"

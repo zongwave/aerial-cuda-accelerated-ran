@@ -34,6 +34,8 @@ mk() { # mk <用例名=破坏模式> [期望 K]
   case $mode in
     tagswap) rcline="rc=0 mode=golden K=$k tag=别的目录名 gpu=4($GPU) numa=4 bench=82f41c66" ;;
     nouuid)  rcline="rc=0 mode=golden K=$k numa=4 bench=82f41c66" ;;
+    rcdup)   rcline="rc=0 mode=golden K=$k gpu=4($GPU) numa=4 bench=82f41c66
+rc=1 mode=golden K=$k gpu=4($GPU) numa=4 bench=82f41c66" ;;   # 两条互异 ⇒ 歧义
   esac
   {
     echo "$rcline"
@@ -48,6 +50,8 @@ mk() { # mk <用例名=破坏模式> [期望 K]
       guardfail) echo "gpu_guard on_target=36 other=[]"
                  echo "!!! GPU_GUARD_FAIL 有进程不在 GPU#4 上，本轮作废" ;;
       noguard)   : ;;
+      guarddup)  echo "gpu_guard on_target=36 other=[]"
+                 echo "gpu_guard on_target=12 other=[GPU-55521753-b2de-a975-ef2d-9111e78c8c3e]" ;;
       *)         echo "gpu_guard on_target=36 other=[]" ;;
     esac
     echo "WARNING: --enable_ref_check is enabled. Reference checks will skew latency results; do not use for latency measurements."
@@ -76,6 +80,20 @@ mk() { # mk <用例名=破坏模式> [期望 K]
     headbad)   printf '%s\n' \
                  "e2_head=0000000000000000000000000000000000000000" \
                  "639ca66aebf24881471e54f963adeb96  /home/ft/wzong/workspace/airan/libs/E/libcuphy.so" \
+                 "e5db91eab85ac1d8b2eba0466a3213e4  /home/ft/wzong/workspace/airan/libs/E/libcuphy_ldpc.so" \
+                 > "$TD/$mode/provenance.txt" ;;
+    sodupconf) printf '%s\n' \
+                 "e2_head=$HEAD" \
+                 "$BENCH  /home/ft/wzong/workspace/airan/bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench" \
+                 "639ca66aebf24812371e54f963adeb96  /home/ft/wzong/workspace/airan/libs/E/libcuphy.so" \
+                 "aaaaaaaa111122223333444455556666  /home/ft/wzong/workspace/airan/libs/E/libcuphy.so" \
+                 "e5db91eab85ac1d8b2eba0466a3213e4  /home/ft/wzong/workspace/airan/libs/E/libcuphy_ldpc.so" \
+                 > "$TD/$mode/provenance.txt" ;;
+    sodupsame) printf '%s\n' \
+                 "e2_head=$HEAD" \
+                 "$BENCH  /home/ft/wzong/workspace/airan/bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench" \
+                 "639ca66aebf24812371e54f963adeb96  /home/ft/wzong/workspace/airan/libs/E/libcuphy.so" \
+                 "639ca66aebf24812371e54f963adeb96  /home/ft/wzong/workspace/airan/libs/E/libcuphy.so" \
                  "e5db91eab85ac1d8b2eba0466a3213e4  /home/ft/wzong/workspace/airan/libs/E/libcuphy_ldpc.so" \
                  > "$TD/$mode/provenance.txt" ;;
     *)         printf '%s\n' \
@@ -140,6 +158,12 @@ D=$(mk noclk);     want_rc 3 "口径：压根没有 lock_clocks 行" "$D"
 D=$(mk nouuid);    want_rc 3 "跑分卡：summary 读不出 uuid" "$D"
 WANT_GPU=GPU-00000000-1111-2222-3333-444444444444 bash "$GV" "$D" "$PAIR" 50 >/dev/null 2>&1 \
   && badc "换卡：在册 uuid 对不上时必须拦" || ok "换卡：在册 uuid 对不上时被拦（rc≠0）"
+# ── 反向：**同名条目两条互不相同的记录**（12-28 issue #1 §4 点名的最后一条口子）
+#   旧写法 `grep … | head -1`：正品那行排在前面就放行 ⇒ 这四格在旧版上必然全过。
+D=$(mk sodupconf); want_rc 3 "provenance 里 libcuphy.so 两条互异 md5（正品在前）⇒ 歧义不过" "$D" "$PAIR" 50
+D=$(mk rcdup);     want_rc 3 "summary 里两条互不相同的 rc/mode=golden 行 ⇒ 哪一发算数说不清" "$D"
+D=$(mk guarddup);  want_rc 3 "summary 里两条互不相同的 gpu_guard 行 ⇒ 歧义不过" "$D"
+D=$(mk sodupsame); want_rc 0 "正向对照：同名库两条**完全相同**的记录 ⇒ 去重后一条，不算歧义" "$D" "$PAIR" 50
 # ── 历史档案离线重放（不是新实测；缺档案仓就显式 SKIP，不静默）
 REAL=${MIG31_ARCH:-$HOME/wzong/workspace/silicraft/airan/evidence/patches_mig31}
 if [ -f "$REAL/cloneE2_golden_k49/summary.txt" ] && [ -f "$REAL/k50E_1223/cloneE2_golden_k50/summary.txt" ]; then

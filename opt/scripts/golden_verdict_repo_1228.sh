@@ -30,6 +30,33 @@
 #   bash golden_verdict_repo_1228.sh <rundir> <want_pair 形如 639ca66a+e5db91ea> [K=50] [want_head] [want_bench]
 # 注：`want_pair`/`want_head`/`want_bench` 写 8 位（在册记法）或整串 md5 都行 —— 一律前缀比。
 
+# ── 12-28 issue #1 §4 追补：同名条目出现**互不相同**的记录 ⇒ 一律不过（fail-closed）
+#   旧写法一律 `grep … | head -1`：只要“对的那行”排在前面，后面再跟一条不同 md5 也照样放行。
+#   取值先去重：0 条 = 读不出来 = 不过｜>=2 条互异 = 歧义 = 不过｜恰好 1 条才继续比值。
+gv_unique_records() { printf '%s\n' "$1" | grep '[0-9a-zA-Z]' | sort -u; }
+
+gv_record_verdict() {  # <取值多行> <在册值> <要件号> <名称> <exact|prefix>
+  local raw=$1 want=$2 id=$3 nm=$4 how=${5:-prefix} vals n got
+  vals=$(gv_unique_records "$raw"); n=$(printf '%s\n' "$vals" | grep -c .)
+  if [ "$n" -ge 2 ]; then
+    echo "✗ $id 同一档里 $nm 有 $n 条**互不相同**的记录（$(printf '%s ' $vals)）⇒ 身份有歧义，fail-closed"
+    echo "    （旧 `head -1` 取第一条：对的那行排在前面就放行 —— 12-28 issue #1 §4 点名的口子）"
+    return 1
+  fi
+  if [ "$n" = 0 ]; then
+    echo "✗ $id 档案里读不出 $nm 的记录 ⇒ 读不出来 = 不过"
+    return 1
+  fi
+  got=$vals
+  if { [ "$how" = exact ] && [ "$got" = "$want" ]; } \
+     || { [ "$how" = prefix ] && [ "${got:0:${#want}}" = "$want" ]; }; then
+    echo "✓ $id $nm = ${got:0:8}"
+    return 0
+  fi
+  echo "✗ $id $nm = ${got:0:8} ≠ 在册 $want ⇒ 位级证据不屬於这臂"
+  return 1
+}
+
 golden_verdict_repo() {   # <rundir> <want_pair> [want_k] [want_head] [want_bench]
   local rd=${1:-} want=${2:-} k=${3:-50} whead=${4:-} wbench=${5:-}
   local want_gpu=${WANT_GPU:-GPU-98ff209b-feda-e5d4-2a06-fe29f5ae3648}
@@ -57,18 +84,30 @@ golden_verdict_repo() {   # <rundir> <want_pair> [want_k] [want_head] [want_benc
   fi
 
   # ---- R1：这一发是不是「本轮、golden、K=<K>、rc=0」
-  line=$(grep -E "^rc=0 mode=golden K=$k([[:space:]]|$)" "$sm" | head -1)
-  if [ -z "$line" ]; then
+  #   ⚠ 12-28 issue #1 §4：同档出现多条**互不相同**的 rc 行 = 歧义 ⇒ 不过（旧 `head -1` 取第一条）
+  local r1uniq r1n ltag
+  r1uniq=$(grep -E "^rc=[0-9]+ +mode=golden K=$k([[:space:]]|$)" "$sm" | sort -u)
+  r1n=$(printf '%s\n' "$r1uniq" | grep -c '^rc=')
+  if [ "$r1n" -ge 2 ]; then
+    echo "✗ R1 同一档里有 $r1n 条**互不相同**的 mode=golden K=$k 记录 ⇒ 哪一发算数说不清，fail-closed"
+    printf '%s\n' "$r1uniq" | sed 's/^/    | /'
+    bad=1
+  elif [ "$r1n" != 1 ]; then
     echo "✗ R1 没有 rc=0 mode=golden K=$k 这行 ⇒ 身份对不上（rc≠0 / 非 golden / K 不符）"
     echo "    实测 rc 行：$(grep -E '^rc=' "$sm" | head -1 || echo '(无)')"
     bad=1
-  elif printf '%s' "$line" | grep -q 'tag=' ; then
-    local ltag=$(printf '%s' "$line" | sed -n 's/.*tag=\([^[:space:]]*\).*/\1/p')
-    if [ "$ltag" = "$tag" ]; then echo "✓ R1 ${line}"; else
-      echo "✗ R1 档案自述 tag=$ltag 但目录名是 $tag ⇒ 拿错目录，不过"; bad=1
-    fi
+  elif ! printf '%s\n' "$r1uniq" | grep -q '^rc=0'; then
+    echo "✗ R1 那一行是 $(printf '%s' "$r1uniq" | awk '{print $1}')，不是 rc=0 ⇒ 不过"; bad=1
   else
-    echo "✓ R1 ${line}"
+    line=$r1uniq
+    if printf '%s' "$line" | grep -q 'tag=' ; then
+      ltag=$(printf '%s' "$line" | sed -n 's/.*tag=\([^[:space:]]*\).*/\1/p')
+      if [ "$ltag" = "$tag" ]; then echo "✓ R1 ${line}"; else
+        echo "✗ R1 档案自述 tag=$ltag 但目录名是 $tag ⇒ 拿错目录，不过"; bad=1
+      fi
+    else
+      echo "✓ R1 ${line}"
+    fi
   fi
 
   # ---- R2：恰好 K 格 + 三条子通道逐条 PASS（洞 ①）
@@ -91,43 +130,31 @@ golden_verdict_repo() {   # <rundir> <want_pair> [want_k] [want_head] [want_benc
     echo "    provenance 实测：$(grep -hE 'libcuphy(_ldpc)?\.so' "$pv" | awk '{printf "%s ", substr($1,1,8)}')"
   else
     local wa=${want%%+*} wb=${want##*+}
-    line=$(grep -E "^[0-9a-f]+ +[^[:space:]]*/libcuphy\.so([[:space:]]|$)" "$pv" | head -1)
-    got=$(printf '%s\n' "$line" | awk '{print $1}')
-    if [ -n "$got" ] && [ "${got:0:${#wa}}" = "$wa" ]; then
-      echo "✓ R3a libcuphy.so = ${got:0:8}"
-    else
-      echo "✗ R3a 运行时 libcuphy.so=${got:0:8} ≠ 在册 $wa${got:+（该行有，前缀不符）}${got:-（无该行）}"; bad=1
-    fi
-    line=$(grep -E "^[0-9a-f]+ +[^[:space:]]*/libcuphy_ldpc\.so([[:space:]]|$)" "$pv" | head -1)
-    got=$(printf '%s\n' "$line" | awk '{print $1}')
-    if [ -n "$got" ] && [ "${got:0:${#wb}}" = "$wb" ]; then
-      echo "✓ R3b libcuphy_ldpc.so = ${got:0:8}"
-    else
-      echo "✗ R3b 运行时 libcuphy_ldpc.so=${got:0:8} ≠ 在册 $wb${got:+（该行有，前缀不符）}${got:-（无该行）}"; bad=1
-    fi
+    gv_record_verdict "$(grep -E '^[0-9a-f]+ +[^[:space:]]*/libcuphy\.so([[:space:]]|$)' "$pv" | awk '{print $1}')" \
+      "$wa" R3a "运行时 libcuphy.so" prefix || bad=1
+    gv_record_verdict "$(grep -E '^[0-9a-f]+ +[^[:space:]]*/libcuphy_ldpc\.so([[:space:]]|$)' "$pv" | awk '{print $1}')" \
+      "$wb" R3b "运行时 libcuphy_ldpc.so" prefix || bad=1
     if [ -n "$whead" ]; then
-      got=$(sed -n 's/^e2_head=\([0-9a-f]*\).*/\1/p' "$pv" | head -1)
-      if [ -n "$got" ] && [ "${got:0:${#whead}}" = "$whead" ]; then
-        echo "✓ R3c e2_head=${got:0:7}"
-      else
-        echo "✗ R3c 源树 e2_head=${got:0:7} ≠ 在册 $whead${got:+（有该键，前缀不符）}${got:-（无该键）}"; bad=1
-      fi
+      gv_record_verdict "$(sed -n 's/^e2_head=\([0-9a-f]*\).*/\1/p' "$pv")" \
+        "$whead" R3c "源树 e2_head" prefix || bad=1
     fi
     if [ -n "$wbench" ]; then
-      got=$(grep -E "^[0-9a-f]+ +[^[:space:]]*/cubb_gpu_test_bench$" "$pv" | head -1 | awk '{print $1}')
-      if [ -n "$got" ] && [ "${got:0:${#wbench}}" = "$wbench" ]; then
-        echo "✓ R3d bench = ${got:0:8}"
-      else
-        echo "✗ R3d bench=${got:0:8} ≠ 在册 $wbench${got:+（该行有，前缀不符）}${got:-（无该行）}"; bad=1
-      fi
+      gv_record_verdict "$(grep -E '^[0-9a-f]+ +[^[:space:]]*/cubb_gpu_test_bench$' "$pv" | awk '{print $1}')" \
+        "$wbench" R3d "bench" prefix || bad=1
     fi
   fi
 
   # ---- R4：守卫
-  line=$(grep -E '^gpu_guard\b' "$sm" | tail -1)
-  if [ -z "$line" ]; then
+  local r4uniq r4n
+  r4uniq=$(grep -E '^gpu_guard\b' "$sm" | sort -u); r4n=$(printf '%s\n' "$r4uniq" | grep -c '^gpu_guard')
+  if [ "$r4n" -ge 2 ]; then
+    echo "✗ R4 同一档里有 $r4n 条**互不相同**的 gpu_guard 记录 ⇒ 哪一条算数说不清，fail-closed"
+    printf '%s\n' "$r4uniq" | sed 's/^/    | /'
+    bad=1
+  elif [ -z "$r4uniq" ]; then
     echo "✗ R4 抓不到 gpu_guard 记录 ⇒ on_target/other 无从核对（读不出来 = 不过）"; bad=1
   else
+    line=$r4uniq
     on=$(printf '%s\n' "$line" | sed -n 's/.*on_target=\([0-9][0-9]*\).*/\1/p')
     other=$(printf '%s\n' "$line" | sed -n 's/.*other=\[\([^]]*\)\].*/\1/p')
     if [ "${on:-0}" -ge 1 ] 2>/dev/null && [ -z "${other// /}" ] \
@@ -147,13 +174,16 @@ golden_verdict_repo() {   # <rundir> <want_pair> [want_k] [want_head] [want_benc
   fi
 
   # ---- R6：跑分卡
-  uuid=$(grep -Eo 'GPU-[0-9a-f-]{8,}' "$sm" | head -1)
-  if [ -z "$uuid" ]; then
+  local uuidv nuuid
+  uuidv=$(grep -Eo 'GPU-[0-9a-f-]{8,}' "$sm" | sort -u); nuuid=$(printf '%s\n' "$uuidv" | grep -c 'GPU-')
+  if [ "$nuuid" -ge 2 ]; then
+    echo "✗ R6 summary 里出现 $nuuid 个**互不相同**的 uuid（$(printf '%s ' $uuidv)）⇒ 跑分卡有歧义，fail-closed"; bad=1
+  elif [ "$nuuid" = 0 ]; then
     echo "✗ R6 summary 里读不出跑分卡 uuid ⇒ 单卡这条证不了（读不出来 = 不过）"; bad=1
-  elif [ "$uuid" = "$want_gpu" ]; then
-    echo "✓ R6 跑分卡 = $uuid"
+  elif [ "$uuidv" = "$want_gpu" ]; then
+    echo "✓ R6 跑分卡 = $uuidv"
   else
-    echo "✗ R6 跑分卡 $uuid ≠ 在册 $want_gpu ⇒ 不是那张单卡（确属换卡请显式给 WANT_GPU，别改档案）"; bad=1
+    echo "✗ R6 跑分卡 $uuidv ≠ 在册 $want_gpu ⇒ 不是那张单卡（确属换卡请显式给 WANT_GPU，别改档案）"; bad=1
   fi
 
   [ "$bad" = 0 ] || { echo "⇒ 位级门不过：$tag（上面带 ✗ 的每一件都得由人读档案后才能改口）"; return 3; }

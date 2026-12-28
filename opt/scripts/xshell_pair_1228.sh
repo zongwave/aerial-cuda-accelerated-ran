@@ -52,6 +52,10 @@ PATT_BUSY='c69k49_1228\.sh|c69k50n30_1227\.sh|k50swg_1227\.sh|cap_repoN|f13k50xs
 log() { echo "$(date -u +%FT%TZ) [XPAIR] $*" | tee -a "$OUTLOG"; }
 [ -f "$P/tools/clock_gate_1228.sh" ] || { echo "缺 $P/tools/clock_gate_1228.sh ⇒ 不起（时钟门不能没有）"; exit 2; }
 . "$P/tools/clock_gate_1228.sh"
+# 邻居取样器的**起跑时机/时长/覆盖率记账**单独成工装（issue #1 §5）；缺 ⇒ 不起，
+# 因为"覆盖到底有没有"这件事不能靠人回忆，必须由 nbr_ctl 出话。
+[ -f "$P/tools/nbr_ctl_1228.sh" ] || { echo "缺 $P/tools/nbr_ctl_1228.sh ⇒ 不起（邻居覆盖率的记账不能没有）"; exit 2; }
+. "$P/tools/nbr_ctl_1228.sh"
 md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
 others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
 wait_window() {
@@ -66,23 +70,34 @@ wait_window() {
 }
 unlock() { wait_window || return 3; clock_gate || return $?; }
 
-nbr_start() {   # 整批一份，taskset 0,1，绝不与跑分抢 node4 那 16 个核
-  local od=$P/runs31/${TAGPFX}_nbr
-  [ "$NBR" = 1 ] || return 0
-  [ -f "$P/tools/neighbor_watch_1228.py" ] || { log "缺 tools/neighbor_watch_1228.py ⇒ 本批不取邻居档案（Q7 只能写未取证）"; return 1; }
-  mkdir -p "$od"
+NBR_OD=$P/runs31/${TAGPFX}_nbr            # 整批一份，落在批目录旁边
+nbr_note() { log "$*"; }
+nbr_spawn() {   # 真正拉起来：taskset 0,1，绝不与跑分抢 node4 那 16 个核；时长由 nbr_ctl 给
+  local dur=${1:-3600}
+  mkdir -p "$NBR_OD"
   setsid nohup taskset -c 0,1 python3 "$P/tools/neighbor_watch_1228.py" \
-    --out "$od/neighbor.txt" --duration 14400 --interval 5 </dev/null >>"$od/watch.stderr" 2>&1 &
+    --out "$NBR_OD/neighbor.txt" --duration "$dur" --interval 5 </dev/null >>"$NBR_OD/watch.stderr" 2>&1 &
   sleep 1
-  pgrep -f "neighbor_watch_1228\.py --out $od/neighbor.txt" >/dev/null \
-    && log "邻居取样器已起（taskset 0,1；out=${TAGPFX}_nbr）" \
-    || log "⚠ 邻居取样器没起来（查 ${TAGPFX}_nbr/watch.stderr）⇒ 照实写未取证"
+  pgrep -f "neighbor_watch_1228\.py --out $NBR_OD/neighbor.txt" >/dev/null \
+    && log "取样器进程已确认在跑（out=${TAGPFX}_nbr）" \
+    || { log "⚠ 取样器没起来（查 ${TAGPFX}_nbr/watch.stderr）"; return 1; }
 }
+nbr_probe() { pgrep -f "neighbor_watch_1228\.py --out $NBR_OD/neighbor.txt" >/dev/null; }
+
 nbr_stop() {
-  local od=$P/runs31/${TAGPFX}_nbr
+  local od=$NBR_OD cov
   [ "$NBR" = 1 ] || return 0
   pkill -f "neighbor_watch_1228\.py --out $od/neighbor.txt" 2>/dev/null || true
   sleep 2
+  mkdir -p "$od"
+  {
+    echo "# neighbor_coverage —— $(date -u +%FT%TZ)"
+    echo "NBR=$NBR started=$NBR_STARTED start_ts=$NBR_START_TS lost=$NBR_LOST dur=${NBR_DUR:-<按截止线推>}"
+    nbr_ctl_coverage 2>&1 | sed 's/^/  /'
+    echo "判读口径：lost=1 或未起 ⇒ 本批 Q7 只能写**未取证**；没档案不等于整机干净（issue #1 §5 最后一句）"
+  } > "$od/neighbor_coverage.txt" 2>&1
+  cov=$(sed -n 's/.*邻居覆盖：//p' "$od/neighbor_coverage.txt" | head -1)
+  log "邻居覆盖结论：${cov:-<空>}（详见 ${TAGPFX}_nbr/neighbor_coverage.txt）"
   [ -f "$P/tools/neighbor_report_1228.py" ] && \
     python3 "$P/tools/neighbor_report_1228.py" "$od/neighbor.txt" --json-out "$od/report.json" 2>&1 | tail -3 | sed 's/^/   /' | tee -a "$OUTLOG"
 }
@@ -144,6 +159,8 @@ if [ "${DRY:-0}" = 1 ]; then
   echo "[DRY] 臂 $ARM=$CUR_ARM（$ARMDIR）｜仓库壳 LIBDIR=$LIBDIR_REL｜K=$K 口径=boost"
   echo "[DRY] cfg=$(basename "$YAML")($CUR_CFG) run31=$CUR_H bench=$CUR_B 卡=GPU#$GPU_ID 绑定=taskset $CPU_SET（两壳同一个）"
   echo "[DRY] 邻居取样=$( [ "$NBR" = 1 ] && echo "开（$CUR_NW/$CUR_NR，taskset 0,1）" || echo 关 )"
+  echo "[DRY]   起跑时机=第一次等到窗之后（幂等）；duration=${NBR_DUR:-$(nbr_ctl_default_dur)}s（截止线余量 ${NBR_MARGIN}s，不再写死 14400）"
+  echo "[DRY]   收尾出 ${TAGPFX}_nbr/neighbor_coverage.txt：started/lost 一目了然，掉了就写未取证"
   echo "[DRY] 轮序 $PLAN ⇒ 标签 ${TAGPFX}_own1 ${TAGPFX}_repo1 ${TAGPFX}_own2 ${TAGPFX}_repo2"
   echo "[DRY] 注意 cap_repoN 会把仓库壳那两发落成 ${TAGPFX}_repo1_r1 / _repo2_r1（判读器认这个后缀）"
   echo "[DRY] 判定 = tools/score_run.py --need 2 两个指纹组分开（绝不合并）→ xshell_pair_judread_1228.py 出 Q2/Q3"
@@ -153,10 +170,13 @@ fi
 [ "${START_ACK:-}" = "C" ] || { echo "预登记 §3：用户点头才准起。当前 START_ACK=${START_ACK:-<未给>} ⇒ 拒绝起跑。"; exit 3; }
 
 log "开跑：$ARM=$CUR_ARM K=$K 绑定=$CPU_SET 邻居=$NBR 判据=score_run + 配对判读（xshell_pair_prereg_1228.md）"
-nbr_start
+# ⚠ 取样器**不在这里起**（12-28 issue #1 §5）：等窗可能远超任何固定时长，先起就会在第一发之前自己退出。
+#   正确顺序 = unlock 拿到窗 ⇒ nbr_ctl_start（幂等，只起一次）⇒ nbr_ctl_ensure 确认还活着 ⇒ 才跑分。
 for step in $PLAN; do
   TAG=${TAGPFX}_${step}
   unlock || { log "放弃：等不到空窗（停在 $step 之前）"; nbr_stop; exit 3; }
+  nbr_ctl_start
+  nbr_ctl_ensure "$step" || log "注意：$step 这一发将缺少邻居覆盖 ⇒ 判读时按未取证处理"
   log "第发 $step（$TAG，壳=$( [ "${step:0:3}" = own ] && echo own || echo repo )）起跑 load5=$(awk '{print $2}' /proc/loadavg)"
   if [ "${step:0:3}" = own ]; then round_own "$TAG"; else round_repo "$TAG"; fi
   rc=$?

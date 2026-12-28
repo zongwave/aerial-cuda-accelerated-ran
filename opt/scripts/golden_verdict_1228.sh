@@ -14,7 +14,8 @@
 #   C1 `so_attr` 里有 `rc=0 mode=golden K=<K> tag=<本轮目录名>`（tag 从目录名取 ⇒ 拿错目录也算不过）
 #   C2 有一行**恰好** `[ref_check <K> cells] PASS (PDSCH: PASS, PUSCH: PASS, PRACH: PASS)`；
 #      同一文件里出现任何 `ref_check … FAIL` ⇒ 直接不过（防一行 PASS 一行 FAIL 混排）
-#   C3 运行时两行 `<md5> …/libcuphy.so`、`<md5> …/libcuphy_ldpc.so` 与**指定那臂**的在册指纹相等
+#   C3 运行时两行 `<md5> …/libcuphy.so`、`<md5> …/libcuphy_ldpc.so` 与**指定那臂**的在册指纹相等；
+#      同名库出现多条**互不相同**的记录 = 歧义 ⇒ 也不过（不再 `head -1` 取第一条）
 #   C4 守卫 `on_target>=1` 且 `other=[]` 且没有 `GPU_GUARD_FAIL`
 # 退出码：0 四件齐｜2 档案缺失/读不出来｜3 任一要件不过（打印到底是哪件）
 #
@@ -26,6 +27,34 @@
 #     bash golden_verdict_1228.sh <rundir> <want_pair 形如 89e1ff7c+7206838a> [K=50]
 # ⚠ 这里比的是 so_attr 里记的 **8 位 md5 前缀**（run31.sh 的记法），不是整串 md5；
 #   同机诱饵目录（`libs_arm/_probe_broken_1226/`）走的是**起轮前的身份门**，不在本判据职责内。
+
+# ── 12-28 issue #1 §4 追补：同一档里同名条目出现**互不相同**的记录 ⇒ 一律不过（fail-closed）
+#   旧写法一律 `grep … | head -1`：只要“对的那行”排在前面，后面再跟一条不同 md5 也照样放行。
+#   在册口径本来就写着“歧义/冲突必须不过”，这里把它变成机械判据。
+#   取值先去重：0 条 = 读不出来 = 不过｜>=2 条互异 = 歧义 = 不过｜恰好 1 条才继续比值。
+gv_unique_records() { printf '%s\n' "$1" | grep '[0-9a-zA-Z]' | sort -u; }
+
+gv_record_verdict() {  # gv_record_verdict <取值多行> <在册值> <要件号> <名称> <exact|prefix>
+  local raw=$1 want=$2 id=$3 nm=$4 how=${5:-exact} vals n got
+  vals=$(gv_unique_records "$raw"); n=$(printf '%s\n' "$vals" | grep -c .)
+  if [ "$n" -ge 2 ]; then
+    echo "✗ $id 同一档里 $nm 有 $n 条**互不相同**的记录（$(printf '%s ' $vals)）⇒ 身份有歧义，fail-closed"
+    echo "    （旧 `head -1` 取第一条：对的那行排在前面就放行 —— 12-28 issue #1 §4 点名的口子）"
+    return 1
+  fi
+  if [ "$n" = 0 ]; then
+    echo "✗ $id 档案里读不出 $nm 的记录 ⇒ 读不出来 = 不过"
+    return 1
+  fi
+  got=$vals
+  if { [ "$how" = exact ] && [ "$got" = "$want" ]; } \
+     || { [ "$how" = prefix ] && [ "${got:0:${#want}}" = "$want" ]; }; then
+    echo "✓ $id $nm = ${got:0:8}"
+    return 0
+  fi
+  echo "✗ $id $nm = ${got:0:8} ≠ 在册 $want ⇒ 位级证据不屬於这臂"
+  return 1
+}
 
 golden_verdict() {   # golden_verdict <rundir> <want_pair> [want_k]
   local rd=${1:-} want=${2:-} k=${3:-50}
@@ -41,9 +70,15 @@ golden_verdict() {   # golden_verdict <rundir> <want_pair> [want_k]
   esac
 
   # ---- C1：这一发到底是不是"本轮、golden、K=<K>、rc=0"
-  line=$(grep -E "^rc=0 mode=golden K=$k tag=$tag([[:space:]]|$)" "$sa" | head -1)
-  if [ -n "$line" ]; then
-    echo "✓ C1 ${line%% *} ${line##*mode=}"
+  local c1uniq c1n
+  c1uniq=$(grep -E "^rc=[0-9]+ +mode=golden K=$k tag=$tag([[:space:]]|$)" "$sa" | sort -u)
+  c1n=$(printf '%s\n' "$c1uniq" | grep -c '^rc=')
+  if [ "$c1n" -ge 2 ]; then
+    echo "✗ C1 同一档里有 $c1n 条**互不相同**的本轮 rc 行 ⇒ 哪一发算数说不清，fail-closed"
+    printf '%s\n' "$c1uniq" | sed 's/^/    | /'
+    bad=1
+  elif [ "$c1n" = 1 ] && printf '%s' "$c1uniq" | grep -q '^rc=0'; then
+    echo "✓ C1 ${c1uniq%% *} ${c1uniq##*mode=}"
   else
     echo "✗ C1 没有 rc=0 mode=golden K=$k tag=$tag 这行 ⇒ 身份对不上（rc≠0 / 非 golden / K 不符 / 拿错目录）"
     echo "    实测 rc 行：$(grep -E '^rc=' "$sa" | head -1 || echo '(无)')"
@@ -65,18 +100,10 @@ golden_verdict() {   # golden_verdict <rundir> <want_pair> [want_k]
 
   # ---- C3：运行时 .so = 指定那臂（旧判据的 ③）
   local c3=0
-  line=$(grep -E "^$want_a [^[:space:]]*/libcuphy\.so([[:space:]]|$)" "$sa" | head -1)
-  if [ -n "$line" ]; then echo "✓ C3a 运行时 libcuphy.so = $want_a"; else
-    echo "✗ C3a 运行时 libcuphy.so ≠ 在册 $want_a ⇒ 位级证据不屬於这臂"
-    echo "    实测：$(grep -E '^[0-9a-f]+ .*/libcuphy\.so' "$sa" | head -1 || echo '(无该行)')"
-    c3=1
-  fi
-  line=$(grep -E "^$want_b [^[:space:]]*/libcuphy_ldpc\.so([[:space:]]|$)" "$sa" | head -1)
-  if [ -n "$line" ]; then echo "✓ C3b 运行时 libcuphy_ldpc.so = $want_b"; else
-    echo "✗ C3b 运行时 libcuphy_ldpc.so ≠ 在册 $want_b ⇒ 位级证据不屬於这臂"
-    echo "    实测：$(grep -E '^[0-9a-f]+ .*/libcuphy_ldpc\.so' "$sa" | head -1 || echo '(无该行)')"
-    c3=1
-  fi
+  gv_record_verdict "$(grep -E '^[0-9a-f]+ +[^[:space:]]*/libcuphy\.so([[:space:]]|$)' "$sa" | awk '{print $1}')" \
+    "$want_a" C3a "运行时 libcuphy.so" exact || c3=1
+  gv_record_verdict "$(grep -E '^[0-9a-f]+ +[^[:space:]]*/libcuphy_ldpc\.so([[:space:]]|$)' "$sa" | awk '{print $1}')" \
+    "$want_b" C3b "运行时 libcuphy_ldpc.so" exact || c3=1
   [ "$c3" = 0 ] || bad=1
 
   # ---- C4：守卫（与 score_run.py 同向，只收紧不放宽）
