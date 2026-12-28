@@ -129,6 +129,15 @@ def main():
         check("T8 在册那 3.7µs 级上行偏移必须被本工具抓到",
               "仓库壳在这一通道读得更快" in out, out)
 
+        # 9) 仓库壳目录带 _r1 后缀（cap_repoN 的真实落盘形状）也要认
+        d9 = os.path.join(tmp, "t9")
+        os.makedirs(d9)
+        four(d9, line("own1", **base), line("repo1", **base), line("own2", **base), line("repo2", **base))
+        os.rename(os.path.join(d9, "xpair_C69_k51_repo1"),
+                  os.path.join(d9, "xpair_C69_k51_repo1_r1"))
+        rc, out = run(d9)
+        check("T9 仓库壳目录 _r1 后缀认得", rc == 0 and "repo1_r1" in out, f"rc={rc} {out}")
+
         print(f"\n自检 {PASS}/{PASS + FAIL} 合预期（**合成档案自检，不是 GPU 实测**）")
         return 0 if FAIL == 0 else 1
     finally:

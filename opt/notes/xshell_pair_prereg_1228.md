@@ -30,11 +30,28 @@
 | 配置 | 冻结件 `109695bd`（**有效 `d50a4ff0`**），**K 只由命令行给**，不造新配置 |
 | 臂 | **等 K=49 取证批判完再定**（`ARM=C69|F13` 由脚本参数给，两臂各自的库/指纹在脚本里写死并逐轮实测 md5，串臂直接 `exit 2`）⇒ 本预登记对两臂同一条判据成立，**换臂不需要另写判据** |
 | 卡 / 口径 | `.31` GPU#4（`GPU-98ff209b-feda-e5d4-2a06-fe29f5ae3648`）单张 L20，**boost 不锁频**，numa 4 |
-| 亲和性 | 两壳都在**批次壳里** `taskset -c 64-79` 起 bench，并各自落 `effective_affinity.txt`（仓库壳自己不写这一件 ⇒ 由旁挂补，`score_run.py` 的 `aff` 这一维这次不再是「未记」） |
+| 亲和性 | 两壳都在**批次壳里** `taskset -c 64-79` 起 bench，并各自落 `effective_affinity.txt`（仓库壳自己不写这一件 ⇒ 由旁挂 `aff_capture_1225.sh` 补）。⚠ 这只补**取证**，不是补"绑定差异"——绑定本来就两边一致，见 §1.5 |
 | 时钟 | `tools/clocklog31.sh` 常驻流水在册（12-28 05:12 实测在写）⇒ `score_run.py --clocks-csv --require-clock-audit` 这次**两壳都开**（12-26 那三发没有流水，硬门 D 未启用） |
 | 邻居取样 | 按 `opt/notes/neighbor_watch_howto_1228.md` §5 全套：先 push 本预登记 → rsync 两支 py 上板并验 md5（`1a00a5f9…` / `52181ef7…`）→ `taskset -c 0,1` 旁挂 → `neighbor.txt`+`report.json`+`watch.stderr` 三件入档。**coverage 下限 0.90**，低于它本轮邻居读数只写「取样不足」；**只作解释，不进判据** |
 | 标签 | `xpair_<臂>_k<K>_own1/repo1/own2/repo2` |
 | 不做 | 不跑 golden（位级已在册）；不锁频；不补轮；不动 `run31.sh` |
+
+## 1.5 起跑前已核到的两壳静态差异（12-28 05:4x UTC，**读代码 + 读在册档案**，0 实测）
+
+写在这里是为了让下一棒不必重新猜，也为了把"已经排掉的解释"标出来：
+
+| 维度 | own 壳 `opt/scripts/run31.sh` | 仓库壳 `opt/scripts/run_cmcc_bench.sh` | 本批怎么处理 |
+|---|---|---|---|
+| **CPU/NUMA 绑定** | `--numa "$NUMA_ID"`（缺省 4），另有 AFF-HOOK 落 `effective_affinity.txt` | `NUMA=auto` ⇒ 从 `nvidia-smi topo -m` 取该卡节点（本卡 = 4），再 `--numa 4` | **不是差异**：两壳传给 bench 的 numa 都是 4；在册 K=51 那三发的 `aff=未记` 是**没有取证档案**，不是"没绑"。⇒ 「上行偏快是绑核差异」这条**不成立**，别再当新猜测 |
+| 绑核取证 | 有（3 份样本） | **没有** | 批次壳里给仓库壳那两发补 `aff_capture_1225.sh`（旁挂循环，改不到壳本体） |
+| 外层绑定 | 实测 bench pid = `64-79` | 未记录 | 批次壳对**两壳同一个** `taskset -c 64-79`（`xshell_pair_1228.sh` 的 `CPU_SET`）⇒ 把这一维按住 |
+| `so_attr`/`cfg_provenance` | 写 | **不写**（P6 已知） | 继续用 `repo_provenance.txt` 的三行 md5 核，引用时带上这句 |
+| 同卡互斥 | 壳内 `flock /tmp/gpu4.lock` | 由 `cap_repoN_1223.sh` 的门负责 | 批次壳每发起前先过 `wait_window`+`clock_gate` |
+| 落盘目录名 | `runs31/<tag>` | `runs31/<tag>_r1`（`${TAG}_r<i>`） | 判读器两种都认（`selftest_xshell_pair_1228.py` T9 钉住） |
+
+⇒ 剩下的差异只有**壳本体那几百行**（harness 与 `libcuphy_channels.a` 静态进 bench 的那部分）与**取证件**，
+所以"配对差 ≠ 0"若成立，可归因面已经很小；"配对差 ≈ 0"则说明 §5.5.62 那个 3~5µs 是**窗**不是壳。
+批次壳 = `opt/scripts/xshell_pair_1228.sh`（身份门五枚 + `START_ACK=C`，缺省不起跑；`DRY=1` 可空跑核对）。
 
 ## 2 预登记判据（**出数之前**写死；执行器 `opt/scripts/xshell_pair_judread_1228.py`）
 

@@ -63,9 +63,12 @@ def collect(root: str, arm: str, k: int, pairs: int) -> list:
     for i in range(1, pairs + 1):
         for role in ROLES:
             tag = f"xpair_{arm}_k{k}_{role}{i}"
-            d = os.path.join(root, tag)
-            if not os.path.isdir(d):
-                die(f"缺第 {i} 对的 {role} 发档案：{tag}")
+            # 仓库壳那两发的目录带 cap_repoN 的 `_r1` 后缀（它按 ${TAG}_r<i> 落盘，
+            # 见 xshell_pair_1228.sh 的 [DRY] 提示）⇒ 两种目录名都认，但**只认这两个**，不猜第三个。
+            cand = [os.path.join(root, tag), os.path.join(root, tag + "_r1")]
+            d = next((c for c in cand if os.path.isdir(c)), None)
+            if d is None:
+                die(f"缺第 {i} 对的 {role} 发档案：{tag}（也没找到 {tag}_r1）")
             rows.append((i, role, parse_round(d)))
     return rows
 
