@@ -4705,3 +4705,14 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
    15:02:12Z 用门件重排：`ARM=C69 K=50 START_ACK=C MAXWAIT_H=12`，四发交错 `own1 repo1 own2 repo2`，
    截止 03:02Z。授权口径沿用 §5.5.107 的 `START_ACK=C`，本棒没有新增任何授权。
    这一棒到此为止**仍是 0 新增 PASS、0 在册读数改动**。
+10. **CI 取数与"从 GitHub 那份 clone 里也能跑"各补一条**：`1a5794e` 触发的 run `52322123086`
+    （run #41，`offline-gates`）15:06:37Z 起、15:11:35Z `completed / success`，job `161819273359` 的 11 个步骤
+    全为 success/skipped（步骤 7 "离线自检全表" 是 `for f in opt/scripts/selftest*` 通配的，
+    所以新加的 `selftest_xshell_gate_1228.sh` 自动进表，不需要往 workflow 里点名）。
+    ⚠ 这次的 `/actions/runs/52322123086/annotations` 返回**空数组**（上一棒那次同一接口有内容）
+    ⇒ 本条只写"步骤结论全绿"，**不**沿用上一棒那句"真跑了 46 支"的 annotation 话术。
+    回执 `optwork/ci40_runs.json` / `ci40_jobs.json` / `ci40_annotations.json`。
+    ⚠ 这条 workflow 只跑离线门 ⇒ 绿了不等于性能或位级被验过。
+    另在 `optwork/clone_ci_1228m/repo`（走 `gh-proxy.com` 从 GitHub 拉的那份，用来代表"第三方拿到的东西"）
+    `fetch` 到 `1a5794e` 后实测：门件与自检 md5 与正本逐字节一致（`24618421` / `2a4104b1`）、
+    门件自检 **11/11**、`score_run.py` 仍是正本 `31797b94`。
