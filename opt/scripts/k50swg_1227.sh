@@ -51,6 +51,10 @@ log() { echo "$(date -u +%FT%TZ) [K50SWG] $*" | tee -a "$OUTLOG"; }
 # 12-28 新增：时钟门（-rgc 之后必须回查策略，读不出来就不起）；缺这个文件 ⇒ 不起批次
 [ -f "$P/tools/clock_gate_1228.sh" ] || { echo "缺 $P/tools/clock_gate_1228.sh ⇒ 不起（时钟门不能没有）"; exit 2; }
 . "$P/tools/clock_gate_1228.sh"
+# 12-28 新增：golden 位级判据的**机械可判版**（缺这个文件 ⇒ 不起批次；旧的内联 `golden_verdict()`
+# 用 `[ref_check .* cells]` 通配、不核三子通道、不核运行时 so ⇒ 已被本工装替换，见该文件头注释）
+[ -f "$P/tools/golden_verdict_1228.sh" ] || { echo "缺 $P/tools/golden_verdict_1228.sh ⇒ 不起（位级判据不能是通配）"; exit 2; }
+. "$P/tools/golden_verdict_1228.sh"
 
 q()    { nvidia-smi -i "$GPU_ID" --query-gpu=clocks.sm --format=csv,noheader,nounits; }
 md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
@@ -109,14 +113,11 @@ round() { # round <mode> <K> <tag> <libdir>
   return "${PIPESTATUS[0]}"
 }
 
-golden_verdict() { # golden_verdict <tag>  ⇒ 打印 rc= / ref_check 两行，供 §4 G1 对账
-  local tag=$1 sa="$P/runs31/$1/so_attr"
-  [ -f "$sa" ] || { log "⚠ $tag 缺 so_attr ⇒ G1 三件之一不满足"; return 1; }
-  grep -E '^rc=0 ' "$sa" | head -1
-  grep -E '\[ref_check .* cells\] PASS' "$sa" | head -1
-  grep -E 'gpu_guard' "$sa" | head -1
-  grep -qE '^rc=0 ' "$sa" && grep -qE '\[ref_check .* cells\] PASS' "$sa"
-}
+# golden 位级判据 = opt/scripts/golden_verdict_1228.sh 的 golden_verdict <rundir> <臂指纹对> <K>
+# （12-28 替换：原来这里是 8 行内联版，通配 + 只看 rc，被 issue #1 §4 点名为"能接受人工复核过的结果，
+#   但壳自己没法强制 G1 契约"。现在四件齐才算位级过：rc/mode/K/tag、恰好 K 格 + 三子通道逐条 PASS、
+#   运行时两颗 so = 本臂在册、守卫 on_target>=1 且 other=[]；读不出来一律不过。）
+
 
 # ── 身份门（出数之前先把"是不是同一把尺"钉死；两臂各查一遍）─────────────────
 [ -f "$ARM_C69/libcuphy.so" ] && [ -f "$ARM_C69/libcuphy_ldpc.so" ] || { echo "缺 $ARM_C69 的两颗 so ⇒ 不起"; exit 2; }
@@ -140,7 +141,7 @@ if [ "${DRY:-0}" = 1 ]; then
   echo "[DRY] K=50 口径=boost cfg=$(basename "$YAML")($CUR_CFG) 壳=$CUR_H bench=$CUR_B 时钟流水=$CLOCKCSV"
   echo "[DRY] 轮序 zG50c69w_g1(golden·C69) → zE50c69w_a1(cap·C69) → zG50f13w_g1(golden·F13) → zE50f13w_a1(cap·F13)"
   if [ "$PROBE" = 1 ]; then echo "[DRY] 每发旁挂 1s 探针 → runs31/<tag>_probe1s/window_probe1s.txt（taskset 0,1，不进 rundir）"; else echo "[DRY] 探针关闭"; fi
-  echo "[DRY] golden 证据 = so_attr 的 rc=0 + [ref_check 50 cells] PASS + 臂指纹（§4 G1）"
+  echo "[DRY] golden 证据 = golden_verdict_1228.sh 四件齐：rc=0 mode=golden K=50 tag=本轮 ｜ 恰好 [ref_check 50 cells] PASS 且 PDSCH/PUSCH/PRACH 逐条 PASS ｜ 运行时两颗 so=本臂在册 ｜ 守卫 on_target>=1 且 other=[]（§4 G1）"
   echo "[DRY] 容量锚判分 = python3 tools/score_run.py --need 1 --clocks-csv $CLOCKCSV --require-clock-audit <锚轮目录>（§4 G2；**只列不折**）"
   echo "[DRY] 预登记 §3：第一发 golden 不过 ⇒ 立即停跑；§4 判读表出数前定死"
   exit 0
@@ -163,9 +164,10 @@ log "开跑：C69=$CUR_C69（$ARM_C69）F13=$CUR_F13（$ARM_F13）K=50 口径=bo
 MODES=(golden cap golden cap)
 TAGS=(zG50c69w_g1 zE50c69w_a1 zG50f13w_g1 zE50f13w_a1)
 ARMS=("$ARM_C69" "$ARM_C69" "$ARM_F13" "$ARM_F13")
+PAIRS=("$WANT_C69" "$WANT_C69" "$WANT_F13" "$WANT_F13")   # 位级判据要按"这一发该是哪臂"来核 so
 
 for i in 0 1 2 3; do
-  M=${MODES[$i]}; T=${TAGS[$i]}; A=${ARMS[$i]}
+  M=${MODES[$i]}; T=${TAGS[$i]}; A=${ARMS[$i]}; W=${PAIRS[$i]}
   unlock || { log "放弃：等不到空窗（停在 $T 之前）"; break; }
   log "第 $((i+1))/4 发 $T（mode=$M 臂=$(basename "$A")）起跑（load5=$(awk '{print $2}' /proc/loadavg)）"
   probe_start "$T"
@@ -174,9 +176,9 @@ for i in 0 1 2 3; do
   probe_stop "$T"
   [ "$RC" != 0 ] && log "⚠ run31.sh rc=$RC（按 §3 记「档案不合格」；档案保留不删）"
   if [ "$M" = golden ]; then
-    log "$T ⇒ G1 取证（so_attr 原文三行）："
+    log "$T ⇒ G1 取证（工装四项逐条打印，期望臂指纹 $W）："
     # trap: $? after a pipe is tee's code => store the function code in a var first
-    GV=$(golden_verdict "$T" 2>&1); GVR=$?
+    GV=$(golden_verdict "$P/runs31/$T" "$W" 50 2>&1); GVR=$?
     printf '%s\n' "$GV" | tee -a "$OUTLOG"
     if [ "$GVR" != 0 ]; then
       if [ "$i" = 0 ]; then
