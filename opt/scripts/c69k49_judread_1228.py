@@ -48,6 +48,20 @@ def ldpc_md5(root, tag):
     return m.group(1) if m else None
 
 
+def six_pass_bounds(p_hat, lo, hi, need):
+    """P(同一指纹连续 need 轮全过) = (1−p)^need 的点估与上下界。
+
+    ⚠ 12-28 抓到的一处自伤（§5.5.94）：把 CP 区间端点按大小顺序代进来是**错的方向**。
+    (1−p)^need 在 p 上单调**递减** ⇒ 越线率的**上界** hi 给出的才是通过率的**下界**。
+    旧写法是 `p_all = [(1-q)^need for q in (p_hat, lo, hi)]` 再按位打成"点估/下界/上界"，
+    于是 6/6 全过那一格屏幕会印 **"下界 100.0%"** —— 正是预登记 §4 明令不许说的话，
+    而真下界 2.5% 被标成了"上界"。当时自检只断言话术里的 45.9%/2.5%，没指着这行数字断 ⇒ 漏过。
+    这里改成返回具名字段 + min/max 兜底：**位置错也没法把上下界写反**。
+    """
+    cand = [(1.0 - q) ** need for q in (p_hat, lo, hi)]
+    return {"point": (1.0 - p_hat) ** need, "low": min(cand), "high": max(cand)}
+
+
 def merge(roots, arm, prefixes):
     """跨根取该臂的轮：**轮名说它是哪臂 + so_attr 说它是哪臂，两样都得对得上**。
 
@@ -121,17 +135,18 @@ def main():
     x = len(thin)
     lo, hi = clopper_pearson(x, n)
     p_hat = x / float(n)
-    p_all = [(1.0 - q) ** NEED for q in (p_hat, lo, hi)]
+    p6 = six_pass_bounds(p_hat, lo, hi, NEED)
     print("   读到的 C69 轮 n=%d；余量不足 %gµs 的轮数 x=%d%s"
           % (n, MARGIN, x, ("（" + " ".join(r["tag"] for r in thin) + "）") if thin else ""))
     print("   Clopper–Pearson 双侧 95%%：p̂ %.1f%% 区间 [%s, %s]"
           % (100 * p_hat, "%.1f%%" % (100 * lo), "%.1f%%" % (100 * hi)))
     print("   P(同指纹 %d 连过)：点估 %.1f%%，下界 **%.1f%%**，上界 %.1f%%"
-          % (NEED, 100 * p_all[0], 100 * p_all[1], 100 * p_all[2]))
+          % (NEED, 100 * p6["point"], 100 * p6["low"], 100 * p6["high"]))
     if n == NEED and x == 0:
+        # ⚠ 这句**没有** % 实参 ⇒ 百分号写单个（写 %% 会原样印进 readout_verdict.txt，12-28 就是这么翻车的）
         print("   ⇒ 落 §4 第 1 行，只能这么写：记「交付档 K=49 在候选臂 C69 上有当代实测 6/6」，"
-              "**并同段带上 §5 的通过率上限**：n=6 且 0 越线只能把越线率压到 CP 95%% 上界 **45.9%%**，"
-              "P(同指纹 6 连过) 下界只有 **2.5%%** ⇒ 这批**买不到通过率**，买的是「这一格不再是空的」。")
+              "**并同段带上 §5 的通过率上限**：n=6 且 0 越线只能把越线率压到 CP 95% 上界 **45.9%**，"
+              "P(同指纹 6 连过) 下界只有 **2.5%** ⇒ 这批**买不到通过率**，买的是「这一格不再是空的」。")
     elif x >= 1:
         print("   ⇒ 落 §4 第 2 行，只能这么写：记「候选臂在交付档上出现了交付臂没有的失败」，"
               "**不许**先归因于窗噪：除非同窗 F13 对照也 FAIL（那属于整窗事件，按 §6 作废判据处理）。")

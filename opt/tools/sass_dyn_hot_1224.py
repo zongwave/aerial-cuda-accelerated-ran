@@ -39,7 +39,7 @@ tot = sum(r[2] for r in rows)
 print("行数(静态) = %d    动态 inst_executed 合计 = %.6g    （metric 对照 %.6g ⇒ 差 %.2f%%）"
       % (len(rows), tot, a.metric, 100.0 * (tot - a.metric) / a.metric))
 if abs(tot - a.metric) / a.metric > 0.02:
-    print("⚠ 与 metric 差 >2%% ⇒ 这份档案可能不是同一次采集，下面的百分比先别引用")
+    print("⚠ 与 metric 差 >2% ⇒ 这份档案可能不是同一次采集，下面的百分比先别引用")
 
 addrs = sorted(r[0] for r in rows)
 byaddr = {r[0]: r for r in rows}

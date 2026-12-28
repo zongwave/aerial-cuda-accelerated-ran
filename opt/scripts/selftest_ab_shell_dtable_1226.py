@@ -49,7 +49,7 @@ def mkround(root, tag, mx, t0, dur_s=2100, guard=True, shell="own", loadprofile=
     io.open(os.path.join(d, "ab_env.txt"), "w", encoding="utf-8").write(
         "shell=%s tag=%s\nstart_utc=%s  end_utc=%s  板时%dd\n" % (
             shell, tag, t0.strftime("%Y-%m-%d %H:%M:%S"), t1.strftime("%Y-%m-%d %H:%M:%S"), dur_s // 60) +
-        "clock_stream: n=140 sm_avg=2400 sm_min=2385 sm_max=2475 util_avg=88%% W_avg=180.0 temp_avg=55.0\n"
+        "clock_stream: n=140 sm_avg=2400 sm_min=2385 sm_max=2475 util_avg=88.0 W_avg=180.0 temp_avg=55.0\n"
         "clock_stream_zero_util=3/140\nload5_at_end=24.50\n")
     if loadprofile:
         with io.open(os.path.join(d, "loadprofile.txt"), "w", encoding="utf-8") as f:

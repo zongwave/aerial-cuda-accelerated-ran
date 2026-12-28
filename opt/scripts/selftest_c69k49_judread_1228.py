@@ -81,7 +81,13 @@ with tempfile.TemporaryDirectory() as td:
     case("1 Δ=-10µs ⇒ 落「位置差在 K=49 复现」",
          rc == 0 and "位置差在 K=49 **复现**" in out and "Δ = -10.0" in out, out[-400:])
     case("1b 六轮 0 越线 ⇒ 第 1 行话术带 CP 上界 45.9% 与 P(6 连过) 2.5%",
-         "当代实测 6/6" in out and "n=6" in out, out[-400:])
+         "当代实测 6/6" in out and "45.9%" in out and "下界只有 **2.5%**" in out, out[-400:])
+    # 1b-数字：话术说下界 2.5%，那这行**数字**的下界必须也是 2.5%。
+    # 12-28 的真实缺陷就是话术对、数字反（印成"下界 100.0%"），而旧断言只看话术 ⇒ 全绿放过。
+    case("1c 数字行下界 = 2.5%（不是 100.0%）⇒ 上下界不许写反",
+         "下界 **2.5%**" in out and "下界 **100.0%**" not in out, out[-400:])
+    case("1d 负控：旧写法在这格上必须被抓住（它把 100.0% 标成下界）",
+         "上界 100.0%" in out, out[-400:])
 
     # 2) Δ = 338 − 340 = −2 ⇒ 不复现
     rc, out = run([batch("b2", [338.0] * 6, [339.0, 341.0])], base)
@@ -163,6 +169,33 @@ with tempfile.TemporaryDirectory() as td:
     rc, out = run([os.path.join(td, "empty")], base)
     case("12 空池 ⇒ 报「还没落地/认不出臂」而不是判 FAIL",
          rc != 0 and "还没落地" in out, out[-200:])
+
+    # 13) 上下界单调性：把 1~6 各档都扫一遍，点估必须夹在下界与上界之间
+    import re as _re
+    def _bounds(text):
+        m = _re.search(r"P\(同指纹 (\d+) 连过\)：点估 ([\d.]+)%，下界 \*\*([\d.]+)%\*\*，上界 ([\d.]+)%", text)
+        return None if not m else (float(m.group(2)), float(m.group(3)), float(m.group(4)))
+    scans, ok_scan = [], True
+    for k in range(0, 7):
+        mxs = [330.0] * 6
+        for j in range(k):
+            mxs[j] = 361.0 + j          # 前 k 轮越线
+        rc, out = run([batch("s%d" % k, mxs, [339.0, 341.0])], base)
+        b = _bounds(out)
+        scans.append((k, b))
+        if rc != 0 or b is None or not (b[1] <= b[0] <= b[2] + 1e-9):
+            ok_scan = False
+    case("13 越线 0~6 全扫：点估恒在 [下界, 上界] 内（下界不可能=100%）", ok_scan,
+         " ".join("k=%d→%s" % s_ for s_ in scans))
+    # 14) 直接验工装函数：0/6 的 CP 上界 45.9% 必须换算成通过率下界 2.5%
+    sys.path.insert(0, HERE)
+    from c69k49_judread_1228 import six_pass_bounds as _spb
+    from k50_tail_rate_1226 import clopper_pearson as _cp
+    lo6, hi6 = _cp(0, 6)
+    b6 = _spb(0.0, lo6, hi6, 6)
+    case("14 six_pass_bounds(0/6)：下界 %.1f%% ≈ 预登记的 2.5%%、上界 = 100%%" % (100 * b6["low"]),
+         abs(100 * b6["low"] - 2.5) < 0.15 and abs(b6["high"] - 1.0) < 1e-9,
+         "low=%.4f high=%.4f cp_hi=%.4f" % (b6["low"], b6["high"], hi6))
 
 bad = [n for n, o, _ in CASES if not o]
 for n, o, why in CASES:

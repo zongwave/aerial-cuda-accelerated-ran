@@ -340,7 +340,7 @@ def main():
             mx = max(max(l) for l in d["per_pos"].values())
             print("%-10s" % label[:10] + "".join("%11.1f" % mean[p] for p in pos_list)
                   + "%11.1f%11.1f" % (gm, mx))
-        print("-- 相对本臂均值的偏差（%%，正=这根槽比平均贵）--")
+        print("-- 相对本臂均值的偏差（%，正=这根槽比平均贵）--")
         for label, d in arms.items():
             gm = st.mean([v for l in d["per_pos"].values() for v in l])
             print("%-10s" % label[:10] + "".join(
