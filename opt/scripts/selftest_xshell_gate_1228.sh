@@ -27,19 +27,19 @@ run_case() {
 TSH='now_epoch() { echo $(( %d + TS )); }'
 
 # ── T1 只安静 5 分钟（要求 10）⇒ 不开门 ──────────────────────────────────────
-if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+if run_case "QUIET_MIN=10; LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
              TS=$((5*60)); quiet_ready"; then
   no T1 "只安静 5min 竟然开了门"
 else ok "T1 只安静 5/10min ⇒ 不开门"; fi
 
 # ── T2 连续安静满 10 分钟 ⇒ 开门 ─────────────────────────────────────────────
-if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+if run_case "QUIET_MIN=10; LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
              TS=$((10*60)); quiet_ready"; then
   ok "T2 连续安静满 10min ⇒ 开门"
 else no T2 "满 10min 仍不开门"; fi
 
 # ── T3 中途破线 ⇒ 计数归零：安静 5min → 高载 → 再安静 9min 仍不够 ──────────────
-if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+if run_case "QUIET_MIN=10; LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
              LOADV=99; TS=$((5*60)); quiet_ready
              LOADV=20; TS=$((6*60)); quiet_ready
              TS=$((15*60)); quiet_ready"; then
@@ -47,7 +47,7 @@ if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
 else ok "T3 中途破线 ⇒ 安静计数归零（再安静 9min 仍不开门）"; fi
 
 # ── T4 破线之后重新连续满 10 分钟 ⇒ 开门（归零点没算错）───────────────────────
-if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+if run_case "QUIET_MIN=10; LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
              LOADV=99; TS=$((5*60)); quiet_ready
              LOADV=20; TS=$((6*60)); quiet_ready
              TS=$((16*60)); quiet_ready"; then
@@ -57,7 +57,7 @@ else no T4 "归零点算错，重新安静满 10min 也不开"; fi
 # ── T10 外部扰动（别人在跑分 / 锁在别人手里）⇒ quiet_reset 归零 ────────────────
 # 没有这一条的后果：QUIET_SINCE 只跟 load5 走 ⇒ 别人连跑两小时分的那一刻，计数还停在两小时之前，
 # 他一收摊我们立刻开门，"连续安静"等于没等。这里直接测门件给的 quiet_reset。
-if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+if run_case "QUIET_MIN=10; LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
              TS=$((8*60)); quiet_ready
              quiet_reset
              TS=$((9*60)); quiet_ready
@@ -65,7 +65,7 @@ if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
   no T10 "quiet_reset 没起作用：归零后又把归零之前的窗口累计进来了"
 else ok "T10 扰动后 quiet_reset ⇒ 计数从归零点重算（再安静 9min 仍不开门）"; fi
 # ── T10b 归零之后重新连续满 10 分钟 ⇒ 仍能开门（归零不许把门焊死）───────────────
-if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
+if run_case "QUIET_MIN=10; LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
              TS=$((8*60)); quiet_ready
              quiet_reset
              TS=$((9*60)); quiet_ready
@@ -73,6 +73,18 @@ if run_case "LOADV=20; TS=0;  $(printf "$TSH" $T0); quiet_ready
   ok "T10b 归零点之后重新连续满 10min ⇒ 开门"
 else no T10b "归零点算错，重新安静满 10min 也不开"; fi
 
+
+# ── T11 缺省 QUIET_MIN=2 可用（这条是给"为什么不是 10"兜底的）──────────────────
+# 实测这台机器连续 <26 最长只有 8.6min（正文 §5.5.109），所以缺省必须落在这台机器给得出的范围里，
+# 否则门永远不开、整晚白等。这里用注入的时间源确认缺省值下 1min 不开、2min 就开。
+if run_case "LOADV=20; TS=0; $(printf "$TSH" $T0); quiet_ready
+             TS=$((60)); quiet_ready"; then
+  no T11 "缺省 QUIET_MIN 下只安静 1min 就开门了（缺省值可能被改小或归零逻辑失效）"
+else ok "T11 缺省 QUIET_MIN=2：只安静 1min ⇒ 不开门"; fi
+if run_case "LOADV=20; TS=0; $(printf "$TSH" $T0); quiet_ready
+             TS=$((2*60)); quiet_ready"; then
+  ok "T11b 缺省 QUIET_MIN=2：连续安静满 2min ⇒ 开门（缺省值在这台机器可达的区间内）"
+else no T11b "缺省 QUIET_MIN=2 却满 2min 不开门"; fi
 
 # ── T5 load5 恰等于阈值 ⇒ 不过（与仓库壳的 exit !(l<q) 同一条式子）─────────────
 if run_case "LOADV=26; LOADMAX=26; load_ok"; then no T5 "load5==阈值 被判成过"
@@ -88,9 +100,9 @@ else no T6 "89min rc=$A（应为 0）、91min rc=$B（应非 0）"; fi
 C=$(run_case "Q5_ADJ_MIN=90; now_epoch(){ echo $((T0+999999)); }; q5_line_ok 0; echo \$?")
 [ "$C" = 0 ] && ok "T7 第一发（无上一发）不受 Q5 约束" || no T7 "第一发被 Q5 挡住（rc=$C）"
 
-# ── T8 三个缺省值钉死（改这三个数 = 改口径，必须走评审）───────────────────────
+# ── T8 三个缺省值钉死（改这三个数 = 改口径，必须像 §5.5.109 那样拿实测分布来改）─────
 DEF=$(run_case 'echo "$LOADMAX/$QUIET_MIN/$Q5_ADJ_MIN"' | tail -1)
-[ "$DEF" = "26/10/90" ] && ok "T8 缺省口径钉住 26/10/90（实测 $DEF）" || no T8 "实测 $DEF"
+[ "$DEF" = "26/2/90" ] && ok "T8 缺省口径钉住 26/2/90（实测 $DEF）" || no T8 "实测 $DEF（应为 26/2/90）"
 
 # ── T9 两壳阈值不许分叉（门对称化的根）───────────────────────────────────────
 # 仓库壳 `cap_repoN_1223.sh` 若在本机可见就真比；不可见只写"未审"，不假装过。
