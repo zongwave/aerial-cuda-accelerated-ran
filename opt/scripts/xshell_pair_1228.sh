@@ -58,33 +58,36 @@ log() { echo "$(date -u +%FT%TZ) [XPAIR] $*" | tee -a "$OUTLOG"; }
 . "$P/tools/nbr_ctl_1228.sh"
 md5_() { md5sum "$1" 2>/dev/null | awk '{print substr($1,1,8)}'; }
 others_busy() { pgrep -af "$PATT_BUSY" 2>/dev/null | awk -v me=$$ '$1 != me' | grep -q .; }
-# ── 门对称化（12-28，abort1228a 之后）────────────────────────────────────────
-# 预登记 §1 的开门口径写的是「目标卡显存空 + 无他人 bench + **load5 门**」，三件一起。
-# 但实现里 load5 门只长在仓库壳那条路上（cap_repoN_1223.sh 的 QMAX=26），wait_window 只查
-# "别人在不在"。后果不是理论问题，是 12-28 13:0x 那一棒实测撞到的：own1 在 load5=35.08 直接起跑，
-# 接棒的 repo1 被 <26 的门从 13:39 一直挡到 14:0x 仍未起（宿主 load 常年 33~46）
-# ⇒ 同一批里两壳的起跑环境本来就不同（own≈35 对 repo≈22），配对差 Δ 会把**负载差**读成**壳差**。
-# 这不是收紧判据，是让实现回到预登记已经写下的那句话：两壳同一道门、同一个阈值、同一个取样口径。
-# 代价先说清楚：own 那两发从此也要等空窗，四发凑齐的墙钟时间变长，可能撞上 Q5 的 90 分钟相邻线；
-# 那一条宁可整批作废，也不拿"两壳不同环境"的四发去出 Q2 的数。
-LOADMAX=${LOADMAX:-26}                    # 与 cap_repoN_1223.sh 的 QMAX 缺省同值：一个旋钮，两壳共用
+# ── 开门口径（12-28 起收进正本门件，这里只留结论与出处）────────────────────────
+# 12-28 abort1228a 实测撞到：预登记 §1 的开门三件里 load5 门只长在仓库壳那条路（cap_repoN 的 QMAX=26），
+# 自研壳那条路漏了 ⇒ own 在 load5=35 起跑、repo 只能等 22 起跑，配对差 Δ 会把**宿主负载差**读成**壳差**
+# （正文 §5.5.107）。门件 xpair_gate_1228.sh 把两壳收成同一道门，并加两条：连续安静满 QUIET_MIN 分钟才开门
+# （load5 是 5 分钟滑动平均，为一次短暂下探起跑等于自己制造"第 2 发等不到门"的作废批），
+# 以及 Q5 的 90 分钟相邻线在起跑前先量——破了就整批放弃，不把板窗烧在注定作废的发数上。
+[ -f "$P/tools/xpair_gate_1228.sh" ] || { echo "缺 $P/tools/xpair_gate_1228.sh ⇒ 不起（开门口径与 Q5 相邻线不能没有）"; exit 2; }
+. "$P/tools/xpair_gate_1228.sh"
 LOADSAY=0
-load5_now() { awk '{print $2}' /proc/loadavg; }
-load_ok() { awk -v l="$(load5_now)" -v q="$LOADMAX" 'BEGIN{exit !(l<q)}'; }
 # GATEONCE=1 ⇒ 只印一次门的结论然后退出（0=可开门，1=不开）；不跑分、不碰 GPU，供部署后自检
 if [ "${GATEONCE:-0}" = 1 ]; then
   if others_busy; then echo "GATE 不开：在册编排仍在跑（others_busy 命中）"; exit 1; fi
   if ! load_ok; then echo "GATE 不开：load5=$(load5_now) >= LOADMAX=$LOADMAX"; exit 1; fi
-  if flock -n "$LOCKF" -c true; then echo "GATE 可开：load5=$(load5_now) < LOADMAX=$LOADMAX，锁可得"; exit 0; fi
+  echo "GATE 单次判据过：load5=$(load5_now) < LOADMAX=$LOADMAX；正式开门还要连续安静满 ${QUIET_MIN}min（本模式只判单次）"
+  if flock -n "$LOCKF" -c true; then echo "GATE 锁可得"; exit 0; fi
   echo "GATE 不开：$LOCKF 锁在别人手里"; exit 1
 fi
 wait_window() {
   while :; do
     [ "$(date +%s)" -ge "$DEADLINE" ] && { log "等到上限仍没空窗 ⇒ 不起（宁可不测也不抢卡）"; return 3; }
     others_busy && { sleep 30; continue; }
-    if ! load_ok; then                      # 两壳同一道 load5 门（见上面门对称化那段）
+    if ! quiet_ready; then                  # 两壳同一道门 + 连续安静满 QUIET_MIN 分钟
       LOADSAY=$((LOADSAY+1))
-      [ $((LOADSAY % 10)) -eq 1 ] && log "load5=$(load5_now) >= LOADMAX=$LOADMAX ⇒ 不开门（两壳同门，第 $LOADSAY 次等待）"
+      if [ $((LOADSAY % 10)) -eq 1 ]; then
+        if load_ok; then
+          log "load5=$(load5_now) < $LOADMAX 但只连续安静 $(quiet_minutes "$(now_epoch)")/${QUIET_MIN}min ⇒ 不开门（第 $LOADSAY 次等待）"
+        else
+          log "load5=$(load5_now) >= LOADMAX=$LOADMAX ⇒ 不开门（两壳同门，安静计数清零，第 $LOADSAY 次等待）"
+        fi
+      fi
       sleep 30; continue
     fi
     local ok=1 _
@@ -197,9 +200,19 @@ fi
 log "开跑：$ARM=$CUR_ARM K=$K 绑定=$CPU_SET 邻居=$NBR 判据=score_run + 配对判读（xshell_pair_prereg_1228.md）"
 # ⚠ 取样器**不在这里起**（12-28 issue #1 §5）：等窗可能远超任何固定时长，先起就会在第一发之前自己退出。
 #   正确顺序 = unlock 拿到窗 ⇒ nbr_ctl_start（幂等，只起一次）⇒ nbr_ctl_ensure 确认还活着 ⇒ 才跑分。
+PREV_START=0
 for step in $PLAN; do
   TAG=${TAGPFX}_${step}
+  if ! q5_line_ok "$PREV_START"; then
+    log "放弃整批：距上一发起跑已 $(q5_minutes_used "$PREV_START")min > Q5 相邻线 ${Q5_ADJ_MIN}min ⇒ 按预登记 Q5 这批已作废，不再烧板窗（停在 $step 之前）"
+    nbr_stop; exit 4
+  fi
   unlock || { log "放弃：等不到空窗（停在 $step 之前）"; nbr_stop; exit 3; }
+  if ! q5_line_ok "$PREV_START"; then      # 拿到窗也再量一次：等窗本身可能已经把这条线吃掉
+    log "放弃整批：门是开了，但距上一发起跑已 $(q5_minutes_used "$PREV_START")min > Q5 相邻线 ${Q5_ADJ_MIN}min ⇒ 这一发起跑也救不回来，停在这里不烧板窗"
+    nbr_stop; exit 4
+  fi
+  PREV_START=$(date +%s)
   nbr_ctl_start
   nbr_ctl_ensure "$step" || log "注意：$step 这一发将缺少邻居覆盖 ⇒ 判读时按未取证处理"
   log "第发 $step（$TAG，壳=$( [ "${step:0:3}" = own ] && echo own || echo repo )）起跑 load5=$(awk '{print $2}' /proc/loadavg)"
