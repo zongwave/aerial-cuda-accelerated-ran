@@ -40,6 +40,7 @@ GOLDEN = os.path.join(HERE, "check_golden_run.py")
 JUDREAD = os.path.join(HERE, "xshell_pair_judread_1228.py")
 ARMCHK = os.path.join(HERE, "arm_registry_check_1228.sh")
 CORPUS = os.path.join(HERE, "k50_corpus_sheet_1227.py")
+CIREC = os.path.join(HERE, "ci_receipt_check_1228.py")   # G10：只读离线回执，本清单自身仍 0 联网
 
 ROW = re.compile(r"^(\S+)\s+(PASS|FAIL|NA)\b")
 # 池级台账那行：`C69  own  on  31 33 31 0 2 330.8~338.9 333.8 越线 …`（第 1、2 列 = 臂 / 壳）
@@ -311,9 +312,45 @@ def pool_readout(ev, checkout):
                       "与预登记判读池 n=30（11.6%/47.8%）是两个分母，不许互换、不许取较优的那个"), proofs
 
 
+def chk_ci_receipt(repo, runs_path, jobs_path, sha_arg):
+    """G10：GitHub 离线门。判定权在 `ci_receipt_check_1228.py`，这里只搬运它的结论。
+
+    没给回执 ⇒ UNAUDITED（不联网 ⇒ 这一维在本机读不到，只声明不猜，也绝不因"缺回执"判红：
+    缺的是别人的云端记录，不是我们的档案）。给了回执 ⇒ 交给真件核对，逐条 C1~C6 在那边。
+    sha 缺省取给定 repo 的 HEAD ⇒ 拿旧绿色回执冒充新版代码这条路会被 sha 对不上挡掉。
+    """
+    if not runs_path or not jobs_path:
+        return "UNAUDITED", ("没给 --ci-runs/--ci-jobs ⇒ 这一维在本机不审（本工具不联网，不猜）。"
+                             "取法：对目标 sha 落盘两份原始响应（actions/runs?head_sha=<全 sha> 与该 run 的 jobs），"
+                             "带 --ci-runs/--ci-jobs 重跑本清单。口径写死 = 那条 workflow 只跑离线门，"
+                             "不含 GPU/编译/容量/位级 ⇒ 绿也不能读成性能或位级被验证过"), []
+    proofs = [runs_path, jobs_path, "opt/scripts/ci_receipt_check_1228.py"]
+    sha = (sha_arg or "").strip().lower()
+    if not sha:
+        rc, txt = run_cli(["git", "-C", repo, "rev-parse", "HEAD"])
+        if rc != 0:
+            return "UNAUDITED", ("核对件要一个 sha，但 --ci-sha 没给且 `git -C %s rev-parse HEAD` rc=%d"
+                                 " ⇒ 这一维读不到，不猜" % (repo, rc)), proofs
+        sha = txt.strip()
+    if not os.path.isfile(CIREC):
+        return "MISSING", "找不到 G10 核对件正本：%s" % CIREC, proofs
+    rc, txt = run_cli([sys.executable, CIREC, "--runs", runs_path, "--jobs", jobs_path,
+                       "--sha", sha, "--repo", "zongwave/aerial-cuda-accelerated-ran"])
+    body = " ｜ ".join(x.strip()[2:] for x in txt.splitlines()
+                      if x.strip().startswith(("·", "!")) and x.strip()[1:2] == " ")
+    m = re.search(r"VERDICT=(\w+)", txt)
+    tail = "｜sha=%s" % sha[:12]
+    if rc == 2:
+        return "FAIL", ("回执本身读不出来（文件缺/JSON 坏/sha 不是 40 位）⇒ 这一维无法自证：%s%s"
+                        % (txt.strip().splitlines()[-1] if txt.strip() else "无输出", tail)), proofs + ["<核对件 stderr>"]
+    if rc == 0 and m and m.group(1) == "OK":
+        return "OK", ("离线回执核对通过：%s%s" % (body, tail)), proofs
+    st = m.group(1) if m else "FAIL"
+    return ("MISSING" if st == "MISSING" else "FAIL"), ("%s：%s%s" % (st, body, tail)), proofs
+
 # ───────────────────────────── 汇总 ─────────────────────────────
 
-def build(ev, repo, checkout):
+def build(ev, repo, checkout, ci=None):
     items = []
 
     def add(idx, title, source, fn):
@@ -334,14 +371,12 @@ def build(ev, repo, checkout):
         lambda: chk_xshell_pair(ev))
     add(9, "通过率证据强度（读数）", "k50_corpus_sheet_1227.py --mode corpus 的 own 行",
         lambda: pool_readout(ev, checkout))
-    items.append(dict(id="G10", title="GitHub 离线门（CI）", source="GitHub Actions API",
-                      status="UNAUDITED",
-                      detail="本工具不联网 ⇒ 这一维在本机不审。查法：curl -s --netrc "
-                             "…/actions/runs?head_sha=<sha>；口径写死 = 那条 workflow 只跑离线门，"
-                             "不含 GPU/编译/容量/位级 ⇒ 绿也不能读成性能或位级被验证过", proofs=[]))
+    ci = ci or {}
+    add(10, "GitHub 离线门（CI，离线回执）", "ci_receipt_check_1228.py 的 rc 与 VERDICT",
+        lambda: chk_ci_receipt(repo, ci.get("runs", ""), ci.get("jobs", ""), ci.get("sha", "")))
     items.append(dict(id="G11", title="升 K=50 交付档 / 换臂 C69", source="用户裁定",
                       status="AUTH",
-                      detail="这一格永远不由工具填：G1~G9 只说证据齐不齐，档位由用户落。"
+                      detail="这一格永远不由工具填：G1~G10 只说证据齐不齐，档位由用户落。"
                              "在册交付档 = K=49 boost + 臂 F13", proofs=[]))
     return items
 
@@ -355,6 +390,12 @@ def main():
     ap.add_argument("--checkout", default="",
                     help="档案仓 checkout 根（含 airan/evidence 的那一层）；缺省从 --ev 往上推两层")
     ap.add_argument("--json", default="", help="把逐项结果另存一份 JSON")
+    ap.add_argument("--ci-runs", default=os.environ.get("CI_RECEIPT_RUNS", ""),
+                    help="G10：GitHub actions/runs?head_sha=<全 sha> 的原始响应落盘件；不给则 G10 只报 UNAUDITED")
+    ap.add_argument("--ci-jobs", default=os.environ.get("CI_RECEIPT_JOBS", ""),
+                    help="G10：上述 run 的 …/jobs 原始响应落盘件")
+    ap.add_argument("--ci-sha", default=os.environ.get("CI_RECEIPT_SHA", ""),
+                    help="G10：期望的 head 全 sha；缺省取 --repo 的 HEAD（旧回执冒充新代码会被 sha 挡下）")
     a = ap.parse_args()
     if not a.ev or not os.path.isdir(a.ev):
         print("档案根不存在：%r（给 --ev <silicraft/airan/evidence> 或设 EVIDENCE_ROOT）" % a.ev, file=sys.stderr)
@@ -367,7 +408,7 @@ def main():
         print("档案仓 checkout 根推不出来：%s 下面没有 airan/evidence（给 --checkout 指一层）" % checkout, file=sys.stderr)
         return 2
 
-    items = build(a.ev, a.repo, checkout)
+    items = build(a.ev, a.repo, checkout, ci=dict(runs=a.ci_runs, jobs=a.ci_jobs, sha=a.ci_sha))
     counts = {s: 0 for s in STATUS_ORDER}
     for it in items:
         counts[it["status"]] = counts.get(it["status"], 0) + 1

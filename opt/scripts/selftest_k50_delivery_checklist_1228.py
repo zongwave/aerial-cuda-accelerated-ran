@@ -5,8 +5,10 @@
 它证的三件事：
   ① 状态机不会把"缺档案"洗成"未审"：删正本 ⇒ 只能落 MISSING；正本在但读数越线 ⇒ FAIL（判定来自评分器，
      工装只是转述）；档案从没跑过（同窗配对）⇒ NOT_RUN，且它和 MISSING 是两格。
-  ② 工装不越权：自己不判分（容量项的 PASS/FAIL 全部转述 `score_run.py`）、不联网冒充 CI（G10 恒 UNAUDITED）、
-     不替人裁定（G11 恒 AUTH），且全表任何一行都不许出现"交付达成/可以升档"这类结论话术。
+  ② 工装不越权：自己不判分（容量项的 PASS/FAIL 全部转述 `score_run.py`）、不联网冒充 CI
+     （没给回执 ⇒ G10 只能 UNAUDITED；给了回执 ⇒ 状态由 `ci_receipt_check_1228.py` 的 VERDICT 决定，
+      且拿别的 sha 的回执冒充这一版必须落不到 OK）、不替人裁定（G11 恒 AUTH），
+     且全表任何一行都不许出现"交付达成/可以升档"这类结论话术。
   ③ 不放宽 + 只读：拼给评分器的命令行里除 `--need`/`--require-clock-audit` 之外不许有别的功能开关
      （特别不许有 `--allow-*` 与 `--min-margin`），跑完之后档案 mtime 一字不动。
 
@@ -65,10 +67,50 @@ def set_window(d, start_min, dur_min=20):
             os.utime(path, (when.timestamp(), when.timestamp()))
 
 # 拼命令的函数允许出现的功能开关（其余一律算放宽）
+#   --need / --require-clock-audit     ：评分器的在册两枚，且只许这两枚
+#   --mode / --evidence / --repo / --arm / --k / --root ：只读工装（臂血统、池级台账）自己的入参
+#   --runs / --jobs / --sha            ：G10 那把离线回执件的入参 —— 它们只是"读哪两份回执、对哪个 sha"，
+#                                        既不能改判据也不能放宽门槛（判定全在 ci_receipt_check_1228.py 里）
 CMD_FLAGS_ALLOWED = {"--need", "--require-clock-audit", "--mode", "--evidence", "--repo",
-                     "--arm", "--k", "--root"}
+                     "--arm", "--k", "--root", "--runs", "--jobs", "--sha"}
 
 CASES = []
+
+# G10 用的合成回执（形状照 GitHub Actions API 的原始响应；不是从云端取的真回执）
+CI_SHA = "c" * 8 + "1" * 8 + "2" * 8 + "3" * 8 + "4" * 8          # 40 位（少一位都会被核对件当场拒收）
+CI_SHA_OTHER = "d" * 8 + "1" * 8 + "2" * 8 + "3" * 8 + "4" * 8
+CI_REPO = "zongwave/aerial-cuda-accelerated-ran"
+CI_JOB_NAME = "离线门与自检全表（无 GPU）"
+CI_RUN_ID = 52000000000
+
+
+assert len(CI_SHA) == 40 and len(CI_SHA_OTHER) == 40 and CI_SHA != CI_SHA_OTHER
+
+
+def mk_ci_receipts(root, suffix="", conclusion="success"):
+    """写两份合成回执，返回 (runs 路径, jobs 路径)。"""
+    runs = {"total_count": 1, "workflow_runs": [{
+        "id": CI_RUN_ID, "name": "offline-gates", "head_sha": CI_SHA, "event": "push",
+        "status": "completed", "conclusion": conclusion,
+        "created_at": "2026-12-28T16:30:11Z", "updated_at": "2026-12-28T16:35:07Z",
+        "html_url": "https://github.com/%s/actions/runs/%d" % (CI_REPO, CI_RUN_ID),
+        "repository": {"full_name": CI_REPO}}]}
+    steps = [{"number": i, "name": "step%d" % i, "status": "completed",
+              "conclusion": "success" if conclusion == "success" else "failure"}
+             for i in range(1, 12)]
+    jobs = {"total_count": 1, "jobs": [{
+        "id": CI_RUN_ID + 1, "run_id": CI_RUN_ID, "name": CI_JOB_NAME, "head_sha": CI_SHA,
+        "status": "completed", "conclusion": conclusion,
+        "started_at": "2026-12-28T16:30:17Z", "completed_at": "2026-12-28T16:35:06Z",
+        "html_url": "https://github.com/%s/actions/runs/%d/job/%d" % (CI_REPO, CI_RUN_ID, CI_RUN_ID + 1),
+        "steps": steps}]}
+    paths = []
+    for nm, doc in (("runs", runs), ("jobs", jobs)):
+        fp = os.path.join(root, "ci_%s%s.json" % (nm, suffix))
+        with open(fp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+        paths.append(fp)
+    return paths[0], paths[1]
 
 
 def case(name, ok, why=""):
@@ -221,7 +263,7 @@ def main():
                     and st.get("G9", ("?",))[0] == "INFO")
         case("T1 干净合成档案 ⇒ 只有 G8 同窗配对落 NOT_RUN，其余机械项 OK", clean_ok,
              "rc=%d %s" % (rc, {k: v[0] for k, v in sorted(st.items())}))
-        case("T2 G10 恒 UNAUDITED（不联网冒充 CI）、G11 恒 AUTH（不替人裁定）",
+        case("T2 没给回执时 G10 只能 UNAUDITED（不联网冒充 CI）、G11 恒 AUTH（不替人裁定）",
              st.get("G10", ("?",))[0] == "UNAUDITED" and st.get("G11", ("?",))[0] == "AUTH")
         case("T3 总结行只说『还差哪几格』，全表没有『交付达成/可以升档』这类结论话术",
              ("还差" in out and not re.search(r"交付达成|可以升档|升档通过|验收通过", out)))
@@ -304,6 +346,39 @@ def main():
         case("T19 --checkout 指到没有 airan/evidence 的层 ⇒ rc=2", rc == 2)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    # --- T22..T25 G10：回执那一维只能由回执说话，不能由"我记得 CI 绿过"说话 ----------------------
+    tmp_ci = tempfile.mkdtemp(prefix="k50cl_ci_")
+    try:
+        ev = build_fixture(tmp_ci)
+        rp, jp = mk_ci_receipts(tmp_ci)
+        rc, out = run_tool(ev, extra=["--ci-runs", rp, "--ci-jobs", jp, "--ci-sha", CI_SHA])
+        st, det = statuses(out), details(out)
+        case("T22 给了对得上的回执 ⇒ G10=OK，且正本点名回执文件与核对件",
+             st.get("G10", ("?",))[0] == "OK" and ("ci_receipt_check_1228.py" in det.get("G10", "")
+                                                   or "ci_receipt_check_1228.py" in out),
+             "G10=%s" % st.get("G10", ("?",))[0])
+        case("T23 即便 G10=OK，同窗配对那一格仍挡住升档（G10 不是 G8 的替身）",
+             st.get("G8", ("?",))[0] == "NOT_RUN" and bool(re.search(r"还差：[^\n]*G8", out)))
+        # 拿别的 sha 的回执冒充这一版 ⇒ 必须落不到 OK
+        rc, out = run_tool(ev, extra=["--ci-runs", rp, "--ci-jobs", jp, "--ci-sha", CI_SHA_OTHER])
+        st = statuses(out)
+        case("T24 回执的 sha 对不上这一版 ⇒ G10 落 MISSING（旧绿色回执冒充新代码这条路被挡）",
+             st.get("G10", ("?",))[0] == "MISSING", "G10=%s" % st.get("G10", ("?",))[0])
+        # 回执本身是红的 ⇒ FAIL
+        rp2, jp2 = mk_ci_receipts(tmp_ci, suffix="_red", conclusion="failure")
+        rc, out = run_tool(ev, extra=["--ci-runs", rp2, "--ci-jobs", jp2, "--ci-sha", CI_SHA])
+        st = statuses(out)
+        case("T25 回执里那次 run 是红的 ⇒ G10=FAIL（不挑好看的读数）",
+             st.get("G10", ("?",))[0] == "FAIL", "G10=%s" % st.get("G10", ("?",))[0])
+        # 回执文件不存在 ⇒ 核对件 rc=2 ⇒ 清单读成 FAIL，绝不读成 UNAUDITED 蒙过去
+        rc, out = run_tool(ev, extra=["--ci-runs", os.path.join(tmp_ci, "没有这个文件.json"),
+                                      "--ci-jobs", jp, "--ci-sha", CI_SHA])
+        st = statuses(out)
+        case("T26 回执文件读不出来 ⇒ G10=FAIL 并点名无法自证（不是悄悄退回未审）",
+             st.get("G10", ("?",))[0] == "FAIL", "G10=%s" % st.get("G10", ("?",))[0])
+    finally:
+        shutil.rmtree(tmp_ci, ignore_errors=True)
 
     # --- T20 不放宽：拼给评分器的命令行里只有那两枚功能开关 -------------------------------------
     flags = flags_in_cmd_builders(TOOL)

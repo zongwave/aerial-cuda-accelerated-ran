@@ -4819,3 +4819,41 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
    用的那份 GitHub clone 已 ff 到本次提交。
 8. **边界**：G8 仍是 K=50 清单上唯一 `NOT_RUN` 那一格，交付档仍是 **K=49 boost + 臂 F13**；
    口径同步写在 `opt/notes/xshell_pair_prereg_1228.md` §5 第 11 条（同样在任何配对数出之前）。
+
+### 5.5.111 G10 那一格长期"未审"的真正原因是**云端记录取不到就永久消失** ⇒ 把 CI 回执落盘，让"离线门绿过"变成一件能离线重算的事（12-28 16:5x–17:1x UTC，`.30` 纯离线，**0 板窗 / 0 GPU 实测 / 0 新增 PASS / 在册读数一字未改 / Q1~Q7 与 ±2.0µs 一字未动 / `score_run.py` 一字未动 / `run31.sh` 仍 `35c1b051` / 不改 CMCC 配置（冻结件 `109695bd`）/ 单卡 GPU#4 / 已印数字一字未改**）
+
+外部复审连着三棒都说同一句话：提交里有自检证据，但 **GitHub Actions 的 push workflow 查不到可用记录 ⇒ 不能认定云端离线门通过**。
+这句话是对的，而它的根因不是"没跑 CI"，是**取数这件事不可重复**：同一条 push，16:32 取 `runs` 还是 `in_progress`，
+16:39 取 `jobs` 已经 `completed/success`，16:52 再取 `runs` 才追上 `completed/success`。
+只要没人把那两份响应落盘，"绿过"这件事到第二天就只剩我的记性——而记性不是证据。所以这一棒补的是**取数的那一半**。
+
+1. **新件 `opt/scripts/ci_receipt_check_1228.py`（只读，本件自身 0 联网）**：输入 = 两份**原始响应**落盘件
+   （`actions/runs?head_sha=<全 sha>` 与该 run 的 `…/jobs`）+ 一个 40 位全 sha。判据 C1~C6 全部 fail-closed：
+   C1 仓库全名唯一且（给了就）等于 `zongwave/aerial-cuda-accelerated-ran`；C2 回执里必须有这一 sha 的 run，
+   一条都没有 ⇒ `MISSING`（不读成过）；C3 匹配到的**每一条** run 都要 `completed` + `success`，
+   还在跑 ⇒ `FAIL`（没跑完 ≠ 通过），有绿有红 ⇒ `FAIL`（**不许挑绿的那条读**）；C4 `event` 必须是 `push`；
+   C5 两份回执必须配对（`job.run_id` 对得上、`job.head_sha` 也等于目标 sha）、在册作业名必须存在且绿、
+   同 run 内别的作业有红也 `FAIL`、作业整体绿但步骤有红同样 `FAIL`；C6 无论结论，那句口径每次必印。
+   短 sha 一律 `rc=2` 拒收（短 sha 会把两条不同提交混成一条）；回执被截断成半个 JSON 也是 `rc=2`，不静默当空回执。
+2. **清单那一格怎么接**：`k50_delivery_checklist_1228.py` 多了 `--ci-runs/--ci-jobs/--ci-sha`（也可用同名环境变量）。
+   **没给回执 ⇒ G10 仍只能 `UNAUDITED`** —— 不联网就不猜；也不因为"缺回执"判红，缺的是别人的云端记录，不是我们的档案。
+   给了回执 ⇒ 状态由核对件的 `VERDICT` 说话，工装只转述。`--ci-sha` 缺省取 `--repo` 的 HEAD ⇒
+   **拿旧的一次绿色回执冒充这一版代码，会在 sha 这一环落 `MISSING`**，这条路被钉子挡住。
+3. **拿真回执跑真清单**（`.30`，档案树只读）：对 `d006b6b70ab78b00…` 落盘的两份回执 ⇒
+   G10 从 `UNAUDITED` 变 `OK`，全表变成 **`OK 8｜FAIL 0｜MISSING 0｜NOT_RUN 1｜INFO 1｜AUTH 1`，`还差：G8`**
+   （原件：`.30:optwork/k50checklist_real_1228o.txt`／`.json`；回执 `optwork/ci_receipt_runs_d006b6b.json`／
+   `optwork/ci_receipt_jobs_d006b6b.json`，GitHub 公开 API 的原始响应，**不含任何凭证**）。
+   三种"回执长得不巧"的形状各自落该落的地方：别的 sha ⇒ `MISSING`；那次 run 是红的 ⇒ `FAIL`；回执文件坏掉 ⇒ `FAIL`（点名"无法自证"，不悄悄退回未审）。
+4. **自检**：新件 `opt/scripts/selftest_ci_receipt_check_1228.py` **25 格**（T1 正路 / T2 无该 sha / T3 结论红 /
+   T4 还在跑 / T5 两份不配对 / T6 作业改名 / T7 同 run 别条红 / T8 手动重跑冒充 push / T9 同 sha 一绿一红 /
+   T10 步骤有红 / T11 job 的 sha 飘了 / T12 仓库对不上 / T13 jobs 空 / T15 作业名钉死 / T16~T18 CLI 前置层
+   / T19~T21 CLI 正路与那句口径 / T22~T24 残缺回执不许 traceback）。清单自检 21 条 → **26 条**，新增 T22~T26 全部围着 G10。
+   两处**负控实测**：把核对件 C3 的"未跑完 ⇒ FAIL"关掉 ⇒ T4 立刻红；把清单里 G10 的判定权搬走（直接 `return OK`）
+   ⇒ T24/T25/T26 三格同时红。另有一处是自检自己被自己的门咬住：合成 sha 少写了一位（39 位）被核对件 `rc=2` 拒收，
+   反倒证明"短 sha 拒收"在真件里是真生效的；已把两枚合成 sha 的长度钉成断言。
+5. **口径钉子（这条比 G10 变绿更重要）**：那条 workflow 只跑离线门（文档引用门 + 臂血统 + 离线自检全表），
+   不含 GPU / 编译 / 容量 / 位级 ⇒ **G10 再绿也不许读成"性能或位级被云端验证过"**；那三样仍然只在
+   `evidence/` 档案 + 本地 `score_run.py` / `check_golden_run.py` 这一侧。这句话由核对件每次强制打印，T21 钉住它不许消失。
+6. **边界**：G10 从"未审"变成"可核"不等于 K=50 少了一格 —— 清单上唯一 `NOT_RUN` 仍是 **G8 同窗跨壳配对**，
+   交付档仍是 **K=49 boost + 臂 F13**，升档仍由用户落。现役批次（15:42:01Z 起，板端 pid 1029992/1029994）
+   不受本棒影响：`tools/xshell_pair_1228.sh` 仍 `92fe570b`，批次壳与判读链一个字都没动。
