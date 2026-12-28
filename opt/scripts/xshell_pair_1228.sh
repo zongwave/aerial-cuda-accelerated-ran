@@ -33,8 +33,8 @@ LIBDIR_REL=${LIBDIR_REL:-../libs_arm/C69onf13}     # cap_repoN 的 LIBDIR 是相
 WANT_CFG=${WANT_CFG:-109695bd}
 WANT_HARNESS=${WANT_HARNESS:-35c1b051}    # run31.sh 一字不许改
 WANT_BENCH=${WANT_BENCH:-82f41c66}
-WANT_NBR_W=${WANT_NBR_W:-1a00a5f9}        # neighbor_watch_1228.py（howto §5 第 2 条）
-WANT_NBR_R=${WANT_NBR_R:-52181ef7}        # neighbor_report_1228.py
+WANT_NBR_W=${WANT_NBR_W:-732cbcc3}        # neighbor_watch_1228.py（howto §5 第 2 条；12-28 17:5xZ：BDF→NUMA 拼法修好，旧拼法在 .31 上八张卡全读不到）
+WANT_NBR_R=${WANT_NBR_R:-866b4ba3}        # neighbor_report_1228.py（12-28 17:5xZ：容 --out 目录形状）
 YAML=${YAML:-$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml}   # 冻结件，K 由命令行给，绝不新建
 HARNESS=$P/tools/run31.sh
 BENCH=$P/bench_clone/cubb_gpu_test_bench/cubb_gpu_test_bench
@@ -109,21 +109,24 @@ unlock() { wait_window || return 3; clock_gate || return $?; }
 NBR_OD=$P/runs31/${TAGPFX}_nbr            # 整批一份，落在批目录旁边
 nbr_note() { log "$*"; }
 nbr_spawn() {   # 真正拉起来：taskset 0,1，绝不与跑分抢 node4 那 16 个核；时长由 nbr_ctl 给
+  # ⚠ --out 是**目录**不是文件：取样器 makedirs(out) 后写 <out>/neighbor.txt。
+  #   12-28 之前这里指的是 $NBR_OD/neighbor.txt ⇒ 真档案套成 neighbor.txt/neighbor.txt，
+  #   而判读按文件读 ⇒ IsADirectoryError，整批邻居取证白烧（abort1228a 388 拍亲测）。
   local dur=${1:-3600}
   mkdir -p "$NBR_OD"
   setsid nohup taskset -c 0,1 python3 "$P/tools/neighbor_watch_1228.py" \
-    --out "$NBR_OD/neighbor.txt" --duration "$dur" --interval 5 </dev/null >>"$NBR_OD/watch.stderr" 2>&1 &
+    --out "$NBR_OD" --duration "$dur" --interval 5 </dev/null >>"$NBR_OD/watch.stderr" 2>&1 &
   sleep 1
-  pgrep -f "neighbor_watch_1228\.py --out $NBR_OD/neighbor.txt" >/dev/null \
+  pgrep -f "neighbor_watch_1228\.py --out $NBR_OD" >/dev/null \
     && log "取样器进程已确认在跑（out=${TAGPFX}_nbr）" \
     || { log "⚠ 取样器没起来（查 ${TAGPFX}_nbr/watch.stderr）"; return 1; }
 }
-nbr_probe() { pgrep -f "neighbor_watch_1228\.py --out $NBR_OD/neighbor.txt" >/dev/null; }
+nbr_probe() { pgrep -f "neighbor_watch_1228\.py --out $NBR_OD" >/dev/null; }
 
 nbr_stop() {
   local od=$NBR_OD cov
   [ "$NBR" = 1 ] || return 0
-  pkill -f "neighbor_watch_1228\.py --out $od/neighbor.txt" 2>/dev/null || true
+  pkill -f "neighbor_watch_1228\.py --out $od" 2>/dev/null || true
   sleep 2
   mkdir -p "$od"
   {
@@ -135,7 +138,7 @@ nbr_stop() {
   cov=$(sed -n 's/.*邻居覆盖：//p' "$od/neighbor_coverage.txt" | head -1)
   log "邻居覆盖结论：${cov:-<空>}（详见 ${TAGPFX}_nbr/neighbor_coverage.txt）"
   [ -f "$P/tools/neighbor_report_1228.py" ] && \
-    python3 "$P/tools/neighbor_report_1228.py" "$od/neighbor.txt" --json-out "$od/report.json" 2>&1 | tail -3 | sed 's/^/   /' | tee -a "$OUTLOG"
+    python3 "$P/tools/neighbor_report_1228.py" "$od" --json-out "$od/report.json" 2>&1 | tail -4 | sed 's/^/   /' | tee -a "$OUTLOG"
 }
 
 aff_capture_loop() {   # 给仓库壳补"生效亲和性"取证（它自己不写这件；run31.sh 有 AFF-HOOK）

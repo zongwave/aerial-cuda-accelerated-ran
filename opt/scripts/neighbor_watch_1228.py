@@ -53,8 +53,30 @@ def card_map():
     return cards
 
 
+def numa_cands(bus):
+    """sysfs 里那张卡的目录名有哪几种拼法（按可能性排序）。
+
+    `nvidia-smi` 的 `pci.bus_id` 给的是 8 位域号 + 大写（`00000004:0B:00.0`），
+    而 sysfs 目录名两边不一样：`.31`（aarch）是 `0004:0b:00.0`，x86 是 `0000:xx:00.0`。
+    旧实现只拼"域号前面补三个 0"这一种 ⇒ 在 `.31` 上八张卡**全部**读不到，
+    12-28 abort1228a 那 388 拍档案里 `numa=None` 就是这么来的（邻居在哪条 NUMA 上白丢了）。
+    """
+    dom, _, rest = bus.partition(":")
+    out = []
+    if dom and rest:
+        try:
+            n = int(dom, 16)
+            out += ["%04x:%s" % (n, rest.lower()), "%08x:%s" % (n, rest.lower())]
+        except ValueError:
+            pass
+    out += [bus, bus.lower()]
+    if dom and rest:
+        out.append("%s:%s" % (dom[-4:], rest.lower()))
+    return list(dict.fromkeys(out))
+
+
 def numa_of(bus):                                             # sysfs 读不到就回 None（照实写"未知"）
-    for cand in ("000%s:%s" % (bus[:4], bus[5:]), bus):
+    for cand in numa_cands(bus):
         try:
             with open("/sys/bus/pci/devices/%s/numa_node" % cand) as fh:
                 v = fh.read().strip()

@@ -9,10 +9,14 @@
     只能读成"取样期间这张卡上没有计算进程被查到"）；
 * `other_beats_tail` 单独算：轮尾那几拍常常是**我们自己收摊**的竞态，混进去会把我们读成邻居
   （同 `probe_round_window_1226.py` 的 `foreign_beats_body` 那条教训）；
-* 输出**没有** PASS/FAIL——邻居情况是**解释量**，不是判据；判据在 `score_run.py`。
+* 输出**没有** PASS/FAIL——邻居情况是**解释量**，不是判据；判据在 `score_run.py`；
+* 入参可以是**档案**也可以是**取样器输出目录**（含 12-28 前批次壳把 `--out` 当文件用造成的
+  `neighbor.txt/neighbor.txt` 那层嵌套）；**解析不到档案 ⇒ rc=2 响亮拒收**，
+  绝不允许把「拿不到档案」读成「没有邻居」。
 """
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -22,6 +26,45 @@ LINE = re.compile(r"^(?P<hh>\S+) (?P<ms>\d+) seq=(?P<seq>\d+) apps_ok=(?P<ok>[01
 CARD = re.compile(r"^# card idx=(?P<idx>\S+) uuid=(?P<uuid>\S+) bdf=(?P<bdf>\S+) numa=(?P<numa>\S+)(?P<star> target)?$")
 ENT = re.compile(r"^(?P<idx>[^:]+):(?P<pid>[^:]+):(?P<mem>-?\d+):(?P<cmd>.*)$")
 TAIL_BEATS = 3
+
+
+NESTED = ("内部又套了一层 neighbor.txt/ ⇒ 12-28 前批次壳把取样器的 --out 当**文件**用的形状"
+          "（档案没丢，但那条命令的形状是错的）")
+
+
+def resolve_input(path):
+    """把入参解析成**真正要读的那份档案**，并说明是按哪种形状解析的。
+
+    为什么必须容形状：12-28 之前的批次壳把取样器的 `--out` 指成了 `<目录>/neighbor.txt`，
+    而取样器把 `--out` 当**目录**（`makedirs` 后写 `<out>/neighbor.txt`）⇒ 真档案落在
+    `<目录>/neighbor.txt/neighbor.txt`。读数器若把这条路当文件读会 `IsADirectoryError`
+    ⇒ 整批邻居取证白烧（12-28 abort1228a 那 388 拍真档案上复现过）。
+    解析不到 ⇒ 抛 `LookupError`（main 里落 **rc=2**）：**绝不允许**把「拿不到档案」读成「没有邻居」。
+    """
+    def nested_dir(p):                     # 入参这层目录自己就叫 neighbor.txt
+        return os.path.basename(os.path.abspath(p)) == "neighbor.txt"
+
+    def nested_file(p):                    # 入参档案的父目录叫 neighbor.txt
+        return os.path.basename(os.path.dirname(os.path.abspath(p))) == "neighbor.txt"
+
+    tried = []
+    if os.path.isdir(path):
+        for cand, why in ((os.path.join(path, "neighbor.txt"), "入参是目录 ⇒ 读其下的 neighbor.txt"),
+                          (os.path.join(path, "neighbor.txt", "neighbor.txt"), NESTED)):
+            tried.append(cand)
+            if os.path.isfile(cand):
+                if why.startswith("入参是目录") and nested_dir(path):
+                    why += "｜" + NESTED
+                return cand, why
+    elif os.path.isfile(path):
+        why = "入参本身就是档案，原样读"
+        if nested_file(path):
+            why += "｜" + NESTED
+        return path, why
+    raise LookupError(
+        "拿不到可读的 neighbor 档案：入参=%s（存在=%s 是目录=%s）｜找过：%s"
+        "⇒ 这只说明**档案不在**，不能读成「没有邻居」"
+        % (path, os.path.exists(path), os.path.isdir(path), ", ".join(tried) or "<无>"))
 
 
 def parse(path):
@@ -50,7 +93,7 @@ def split(entries):
 
 def report(path):
     cards, rows = parse(path)
-    r = {"file": path, "beats": len(rows), "beats_ok": sum(1 for x in rows if x["ok"] == "1"),
+    r = {"file": path, "requested": path, "input_note": "", "beats": len(rows), "beats_ok": sum(1 for x in rows if x["ok"] == "1"),
          "beats_query_failed": sum(1 for x in rows if x["ok"] == "0"),
          "cards_in_map": sorted(cards, key=lambda z: (z == "?", int(z) if z.isdigit() else 0)),
          "load5_min": None, "load5_max": None, "per_card": {}, "foreign_procs": [],
@@ -98,8 +141,16 @@ def main():
     ap.add_argument("neighbor_txt")
     ap.add_argument("--json-out", default="")
     a = ap.parse_args()
-    r = report(a.neighbor_txt)
+    try:
+        resolved, why = resolve_input(a.neighbor_txt)
+    except LookupError as exc:
+        print("rc=2 拒收：%s" % exc)
+        return 2
+    r = report(resolved)
+    r["requested"] = a.neighbor_txt
+    r["input_note"] = why
     print("邻居读数：%s" % r["file"])
+    print("  入参：%s ⇒ %s" % (r["requested"], r["input_note"]))
     print("  拍数 %d（查询成功 %d / 失败 %d ⇒ coverage %s）｜load5 %s~%s"
           % (r["beats"], r["beats_ok"], r["beats_query_failed"], r["coverage"],
              r["load5_min"], r["load5_max"]))

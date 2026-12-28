@@ -12,6 +12,12 @@
 6 读数器：全程无进程的卡，措辞必须带限定语，**不许**出现"干净/无邻居/整机安静"；
 7 **负控**：同一幕场景喂给旧档案（只记自家 pid 的 `gpu_watch.txt`）必然得出"无邻居"，
   而新读数器必须点出邻居卡 ⇒ 洞是真的、这次真补上了。
+
+12-28 17:5xZ 追加（原 1~7 一字未动）：
+8  取样器：BDF→NUMA 的 sysfs 拼法必须同时盖住 aarch（`0004:0b:00.0`）与 x86
+  （`0000:01:00.0`）——旧拼法在 `.31` 上八张卡**全**读不到 ⇒ 388 拍档案里 numa=None；
+9~11 读数器：入参可以是档案／取样器输出目录／12-28 前那层 `neighbor.txt/neighbor.txt` 嵌套目录，
+  三种形状都要读到同一份；**拿不到档案必须 rc=2**，不许退化成"没有邻居"。
 """
 import os
 import re
@@ -20,6 +26,10 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("nw_under_test", os.path.join(HERE, "neighbor_watch_1228.py"))
+NW = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(NW)          # 有 __main__ 护栏，import 不会真的开始取样
 WATCH = os.path.join(HERE, "neighbor_watch_1228.py")
 REPORT = os.path.join(HERE, "neighbor_report_1228.py")
 SELF_MARK = "/home/ft/wzong/workspace/airan"
@@ -78,8 +88,7 @@ def run_watch(td, mode, duration=1.6, interval=0.4):
         mine.kill()
 
 
-def fixture(td, lines):
-    fp = os.path.join(td, "neighbor.txt")
+def fixture_at(fp, lines):
     with open(fp, "w", encoding="utf-8") as fh:
         for idx, uu, bdf in CARDS:
             fh.write("# card idx=%s uuid=%s bdf=%s numa=%s%s\n"
@@ -87,6 +96,10 @@ def fixture(td, lines):
                         " target" if uu == TGT else ""))
         fh.writelines(l + "\n" for l in lines)
     return fp
+
+
+def fixture(td, lines):
+    return fixture_at(os.path.join(td, "neighbor.txt"), lines)
 
 
 def beat(seq, okv=1, mine="", other="", off=""):
@@ -165,6 +178,43 @@ with tempfile.TemporaryDirectory() as td:
               "负控前提还在：仓库里的 `run31.sh` 确实只把自家 pid 写进 gpu_watch.txt", "")
     else:
         CASES.append("SKIP 负控前提（这台机器上没有 %s 可读）" % shell)
+
+# ── 8 BDF→NUMA 拼法：aarch 与 x86 两边都要能落到真实 sysfs 目录名
+_c = NW.numa_cands("00000004:0B:00.0")                     # .31 上 nvidia-smi 给的形状
+check("0004:0b:00.0" in _c, "aarch（.31）：00000004:0B:00.0 必须能拼出 sysfs 目录名 0004:0b:00.0", _c)
+_c2 = NW.numa_cands("00000001:0F:00.0")
+check("0001:0f:00.0" in _c2, "aarch：idx=0 那张卡同样要拼得出（八张卡全 None 就是旧实现的症状）", _c2)
+_c3 = NW.numa_cands("0000:01:00.0")                        # x86（.30）上本来就是小写 4 位域号
+check("0000:01:00.0" in _c3, "x86（.30）：原样形状仍要在候选里（别修好一边坏另一边）", _c3)
+check(NW.numa_of("00000099:AA:00.0") is None, "读不到就照实回 None（宁可写未知，不许编 node 号）")
+check(NW.numa_cands("") == [""] and NW.numa_cands("garbage") == ["garbage"],
+      "畸形输入不许抛异常（取样器在跑分中间，崩一次整批取证就没了）", NW.numa_cands(""))
+
+# ── 9/10 读数器：目录形状与 12-28 前那层嵌套（真档案上复现过的形状）
+_L = [beat(i, other="1:777:42000:llama-server") for i in range(1, 5)]
+with tempfile.TemporaryDirectory() as td:
+    nested = os.path.join(td, "nbr", "neighbor.txt")       # 批次壳把 --out 当**文件**用 ⇒ 多出一层
+    os.makedirs(nested)
+    fixture_at(os.path.join(nested, "neighbor.txt"), _L)
+    rc, out = rep(nested)
+    check(rc == 0 and "拍数 4" in out and "又套了一层" in out,
+          "入参=嵌套目录 ⇒ 仍要读到里面那份 neighbor.txt 并**说明**是按嵌套解析的", out[:300])
+    rc2, out2 = rep(os.path.join(td, "nbr"))
+    check(rc2 == 0 and "拍数 4" in out2, "入参=外层目录 ⇒ 先找 <目录>/neighbor.txt，再找嵌套那层", out2[:200])
+    fp_plain = fixture_at(os.path.join(td, "flat", "neighbor.txt"), _L) if os.makedirs(
+        os.path.join(td, "flat")) is None else ""
+    rc3, out3 = rep(fp_plain)
+    check(rc3 == 0 and "原样读" in out3, "入参本身就是档案 ⇒ 原样读并印出实际读的是哪个文件", out3[:200])
+
+# ── 11 负控：拿不到档案 ⇒ rc=2，绝不退化成"没有邻居"
+with tempfile.TemporaryDirectory() as td:
+    empty = os.path.join(td, "empty"); os.makedirs(empty)
+    rc, out = rep(empty)
+    check(rc == 2 and "不能读成「没有邻居」" in out, "空目录 ⇒ rc=2 并写明这只说明档案不在", "rc=%d %s" % (rc, out[:200]))
+    rc2, out2 = rep(os.path.join(td, "nope.txt"))
+    check(rc2 == 2, "路径根本不存在 ⇒ 同样 rc=2（不是 0 也不是 1）", "rc=%d %s" % (rc2, out2[:120]))
+    for w in ("明细：无", "邻居进程明细：无"):
+        check(w not in out, "拒收输出里不许出现『%s』这种会被读成整机安静的字样" % w, out[:200])
 
 print("\n".join(CASES))
 print("── selftest_neighbor_watch_1228: PASS=%d FAIL=%d ──" % (NP, NF))
