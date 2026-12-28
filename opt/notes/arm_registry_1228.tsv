@@ -1,0 +1,8 @@
+# 臂登记表（离线门 opt/scripts/arm_registry_check_1228.sh 读这张表；手改本表要跟着改 BUILD_REPRO.md 的节）
+# 列：arm<TAB>branch<TAB>anchor<TAB>md5前8位:libcuphy.so<TAB>md5前8位:libcuphy_ldpc.so<TAB>板上臂目录<TAB>逐指令核过的那一节
+# anchor 的语义 = **在这一枚 commit 上做过 clone→编译→与板上臂库逐指令比对且 rc=0**；
+#   本表不宣称"任何时刻都成立"，它宣称的是"自 anchor 起，影响构建树的路径一个字没动"（那一维由脚本自己算）。
+# 判死/作废的臂**不进这张表**（进了就等于说它的血统还需要被维护）。
+arm	branch	anchor	md5_cuphy	md5_ldpc	board_dir	build_repro_ref
+F13	opt/cmcc-l20	4333d24	81814e3a	fb83ddf9	libs/F13	BUILD_REPRO.md §5.5.25 / §5.5.85
+C69	opt/cmcc-l20-c69	89bb2cd	89e1ff7c	7206838a	libs_arm/C69onf13	OPTIMIZATIONS.md §5.5.101

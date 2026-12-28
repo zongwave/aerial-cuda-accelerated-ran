@@ -73,6 +73,17 @@ jobs:
       - name: 文档引用门（文档里写的仓库内路径必须存在）
         run: python3 opt/scripts/check_doc_refs.py
 
+      # 臂的血统登记表（12-28 起）：登记表里写的"这支分支编得出板上那枚库"必须自己会报警。
+      # 这台 runner 是**浅克隆 + 只拉当前分支**（实测远端跟踪 ref 只有 1 条）⇒ ①②对臂支会印"未审"、
+      # ③实档必然"未审"（没有那块盘）。这是**有意的**：判据不许取决于读者怎么 clone（同一课见 opt/BRANCHES.txt）。
+      # 真验到东西的环境 = 构建机 `.30`（那里加 `--ref-root` 连③一起验；见 BUILD_REPRO.md 的 12-28 追加）。
+      - name: 臂的血统登记表（血统 + 构建树继承 + 表自身形状；未审的维度会大声印出来）
+        run: |
+          if ! bash opt/scripts/arm_registry_check_1228.sh; then
+            echo "::error title=臂血统门失败::登记表与仓库对不上（血统断裂 / 构建树漂移 / 表坏）⇒ 别引用「clone 这支分支 = 板上那枚库」"
+            exit 1
+          fi
+
       - name: 离线自检全表（逐支跑，任一非 0 即红）
         run: |
           set -u

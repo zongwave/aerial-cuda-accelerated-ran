@@ -1523,6 +1523,30 @@ opt/cmake` + 那三支配方脚本），12-27 22:0x UTC 在 tip `dee804d` 实跑
 而 `repro_anchor_check_1225.sh` 审的是交付支的路径集合，**不覆盖臂支** ⇒ 真要把交付档换成 C69，
 先照本节命令加 `--branch opt/cmcc-l20-c69 --ref-dir <libs_arm/C69onf13 的本地副本>` 再编一次，别拿 F13 这次的结论替它说话。
 
+**12-28 07:4x UTC 追加：那句"再编一次"已经做了，而且从此不用靠人记得做**（`.30` 真编，**0 板窗**；正文 = fork §5.5.101）：
+
+```bash
+# 1) 臂支重放（锚点仍是 89bb2cd；起编前核 ls-remote == 本地 tip）
+bash opt/scripts/repro_build_sass_1225.sh --branch opt/cmcc-l20-c69 \
+     --ref-dir <libs_arm/C69onf13 本地副本> --jobs 48
+# 2) 从此这支门的常态：谁把臂支的血统弄断，这条会自己响（0 GPU，2 秒）
+bash opt/scripts/arm_registry_check_1228.sh [--ref-root <镜像了 libs/F13 与 libs_arm/C69onf13 的目录>]
+```
+
+| 项 | 结果 |
+|---|---|
+| 血统前置 | `git ls-remote fork refs/heads/opt/cmcc-l20-c69` == 本地 tip == `89bb2cd…`；`4333d24` 是 `89bb2cd` 的祖先 ⇒ 与板上 `PROVENANCE.txt` 自述（C69 叠在 F13 上）一致 |
+| 编译 | pristine `--depth 1 --single-branch` clone ⇒ `BUILD_RC=0`（CUDA 12.8 / JOBS=48） |
+| `libcuphy.so` | 共有核 **1082**、**逐指令不同 = 0** ⇒ rc=0（md5 新编 `cbae94f3` vs 板上 `89e1ff7c`，**这里就该不同**） |
+| `libcuphy_ldpc.so` | 共有核 **361**、**逐指令不同 = 0** ⇒ rc=0（`e55d8d2a` vs `7206838a`） |
+| 构建树 | `upstream/repro_b_sass_opt_cmcc-l20-c69_1228_074055`（`--keep` 语义，脚本不删目录） |
+| 新门实跑 | `arm_registry_check_1228.sh --ref-root <镜像了 libs/F13 与 libs_arm/C69onf13 的目录>` 对 F13 / C69 **①血统 ②构建树继承 ③实档 md5 全通**；自检 **24/24** |
+| CI 形状 | 同一条命令在 `--depth 1 --single-branch` 的 clone 里两支臂全印**未审**、rc=0（CI 那一步已挂上，但 runner 是浅克隆 ⇒ 那里的绿只代表表自身形状自洽） |
+
+⇒ 上面那段"本轮没有重编"在**当天**就被这条追加取代：两臂各自都有**真编 + 逐指令**证据，且臂支的血统/实档从此由
+`opt/notes/arm_registry_1228.tsv` + 这道门守着（臂支后续只要动 `cuPHY/**`，②会把「clone 即复现」当场降级为**待重放**）。
+仍然**不**做的事：这一格不改任何性能或位级结论，也不构成换臂理由。
+
 
 | 判什么 | 结果 | 关键读数 |
 |---|---|---|
