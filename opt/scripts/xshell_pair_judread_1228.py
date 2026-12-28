@@ -18,6 +18,11 @@ import re
 import statistics
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import cross_shell_check as CSC      # noqa: E402  复用同一枚统计行读取器，不另写一套口径
+
 CHANNELS = ("PDSCH", "PUSCH1", "PUSCH2", "PRACH")
 # Q2 主判据的两件（通道, 统计量）；其余六件走 Q3
 PRIMARY = (("PDSCH", "max"), ("PUSCH1", "med"))
@@ -33,15 +38,28 @@ def die(msg: str, rc: int = 2) -> "None":
     raise SystemExit(rc)
 
 
-def parse_round(tag_dir: str) -> dict:
-    """从一发档案的 summary.txt 首行取四通道的 med/max 与最差余量。缺任何一件 ⇒ rc=2。"""
+def parse_round(tag_dir: str, root: str = "", tag: str = "") -> dict:
+    """取一发档案的四通道 med/max 与最差余量。缺任何一件 ⇒ rc=2。
+
+    统计行的来源与 `cross_shell_check.py` 同一枚读取器（`CSC.stats_line`）三档，按可信度排：
+      1) 自研壳 `run31.sh` 自己写的 `summary.txt`；
+      2) 判读链在轮外补写的 `report31_stats.txt`；
+      3) **仓库自带壳的 `summary.txt` 里根本没有逐通道那一行**（只有 `rc=0 mode=… bench=…`）
+         ⇒ 现场调 `report31.py --only <轮>` 从同一份 `result.json` 现算。
+    早先这里只读 summary.txt：那样**四发里两发 repo 必然读不到通道行**，
+    判读器会在配对数出之前先 rc=2，等于白跑一趟板窗（12-28 拿在册档案彩排抓到，正文 §5.5.110）。
+    现算不是放宽：同一支 `report31.py`、同一份 `result.json`，只是把记账补上；
+    来源逐行印在表里（`src=`），不许把 3) 读成 1)。
+    """
     p = os.path.join(tag_dir, "summary.txt")
     if not os.path.isfile(p):
         die(f"{os.path.basename(tag_dir)} 缺 summary.txt")
-    with open(p, encoding="utf-8", errors="ignore") as f:
-        text = f.read()
+    text, src = CSC.stats_line(tag_dir, root=root or None, tag=tag or None)
+    if text is None:
+        die(f"{os.path.basename(tag_dir)} 取不到逐通道统计行（summary.txt 没有那一行，"
+            f"report31.py 现算也没出数 ⇒ 不猜）")
     head = text.splitlines()[0] if text else ""
-    out = {"dir": os.path.basename(tag_dir), "med": {}, "max": {}, "n": {}}
+    out = {"dir": os.path.basename(tag_dir), "med": {}, "max": {}, "n": {}, "stat_src": src}
     for ch in CHANNELS:
         m = RE_CH[ch].search(text)
         if not m:
@@ -49,11 +67,34 @@ def parse_round(tag_dir: str) -> dict:
         out["n"][ch] = int(m.group(1))
         out["med"][ch] = float(m.group(2))
         out["max"][ch] = float(m.group(3))
-    mm = re.search(r"最差余量 \+([\d.]+)", text)
+    # 余量必须带符号读（式子与 `cross_shell_check.py` 的 `MARGIN_RE` 同一枚：`([+-][0-9.]+)`）。
+    # 这里原先写的是只认正号的 `\+([\d.]+)`，而越线那一发印的正是「最差余量 -4.9µs FAIL」
+    # ⇒ 四发里只要有一发越线，判读器就把它当成"档案缺字段"直接 rc=2，
+    #   把同窗配对最想看的那一发变成整批作废（12-28 自检 T10 抓到，正文 §5.5.110）。
+    mm = re.search(r"最差余量\s*([+-][0-9.]+)", text)
     if not mm:
-        die(f"{out['dir']} 读不到最差余量")
+        die(f"{out['dir']} 读不到最差余量（档案缺字段或话术变了，两种都不许猜）")
     out["margin"] = float(mm.group(1))
-    out["verdict_pass"] = bool(re.search(rf"{out['dir']}\s+PASS|最差余量.*PASS", text))
+    # 判定词读两个位置并**照原样带出**，不要求它一定是 PASS/FAIL：
+    #   ① 紧跟余量后面那句（跑分壳自己的判）；② `fork硬门=` 后面那个词。
+    # 在册 147 支档案的实测形状有三种（不是两种）：`PASS` 109 支、`FAIL` 6 支、
+    # **`过线但余量不足` 5 支**——第三种是余量在 0~15µs 之间时跑分壳自己印的话，
+    # K=50 这一档恰恰最容易落在那一带（§12.4c 那批就有两轮）。所以这里既不能只认两个词、
+    # 更不能因为它不是 PASS/FAIL 就把这一发作废（那等于把最想配对的形状踢出表）。
+    # 规则：任一处说 FAIL ⇒ FAIL；否则有 PASS ⇒ PASS；`fork硬门=NA` ⇒ NA；其余原样带出。
+    mseg = re.search(r"最差余量\s*[+-][0-9.]+\s*\S*\s*([^|]*)", head)
+    shell = (mseg.group(1) if mseg else "")
+    hard = re.search(r"fork硬门\s*=\s*(PASS|FAIL|NA)", head)
+    hard = hard.group(1) if hard else ""
+    if "FAIL" in shell or hard == "FAIL":
+        out["verdict"] = "FAIL"
+    elif "PASS" in shell or hard == "PASS":
+        out["verdict"] = "PASS"
+    elif hard == "NA":
+        out["verdict"] = "NA"
+    else:
+        out["verdict"] = (shell.strip().split(" ")[0][:12] or "?")
+    out["verdict_pass"] = out["verdict"] == "PASS"
     return out
 
 
@@ -69,7 +110,7 @@ def collect(root: str, arm: str, k: int, pairs: int) -> list:
             d = next((c for c in cand if os.path.isdir(c)), None)
             if d is None:
                 die(f"缺第 {i} 对的 {role} 发档案：{tag}（也没找到 {tag}_r1）")
-            rows.append((i, role, parse_round(d)))
+            rows.append((i, role, parse_round(d, root, os.path.basename(d))))
     return rows
 
 
@@ -134,7 +175,7 @@ def main() -> int:
     print(f"# 同窗配对跨壳判读  arm={args.arm} K={args.k} 对数={args.pairs}")
     print(f"# Δ = own − repo（正 = 自研壳读得慢）；阈值 ±{THRESH:.1f}µs；正本 = xshell_pair_prereg_1228.md §2")
     for i, role, r in rows:
-        print(f"  {r['dir']:28s} 最差余量 +{r['margin']:.1f}µs  "
+        print(f"  {r['dir']:28s} 最差余量 {r['margin']:+.1f}µs {r['verdict']:4s} src={r['stat_src']:20s} "
               f"PDSCH {r['med']['PDSCH']:.1f}/{r['max']['PDSCH']:.1f}  "
               f"PUSCH1 {r['med']['PUSCH1']:.1f}/{r['max']['PUSCH1']:.1f}  "
               f"PUSCH2 {r['med']['PUSCH2']:.1f}/{r['max']['PUSCH2']:.1f}  "
@@ -153,6 +194,12 @@ def main() -> int:
             signs = "/".join("+" if d > 0 else ("-" if d < 0 else "0") for d in v)
             print(f"  {ch}.{stat:3s}: Δ = {' / '.join(f'{d:+.1f}' for d in v)} µs  符号 {signs}  "
                   f"mean {statistics.fmean(v):+.1f}µs")
+
+    notpass = [r["dir"] for _, _, r in rows if r["verdict"] != "PASS"]
+    if notpass:
+        print(f"\n[越线提示] 这 {len(notpass)} 发不是 PASS：{', '.join(notpass)}。"
+              "配对差照算——Q2 只吃 med/max，越线那一发恰恰最想被配对读，不该被丢掉；"
+              "但 Q1 那一格仍由 score_run.py 判，本表不替它改判。")
 
     print("\n[Q4 口径提示] 本表只回答「壳与窗分开之后差多少」，"
           "不回答「与历史自研池比是否出带」——后者是 cross_shell_check.py（缺省口径 + --strict-loo）的活，"
