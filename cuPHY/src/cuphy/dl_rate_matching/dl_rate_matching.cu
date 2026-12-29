@@ -1402,6 +1402,130 @@ __device__ void bit_interleave_256qam_rv0(
     __syncthreads();
 }
 
+// ---- dense-staging variant of the 256QAM/rv0 interleaver (bit_interleave_256qam_rv0_dense) ----
+// The original interleaver applies the filler-bit predicate (read_bit_idx = src + (src >= Kd ? F : 0))
+// inside the innermost loop, i.e. 8 times per QAM symbol. Here the same predicate is applied once per
+// CB while copying the encoder output into shared memory, so the scatter-read loop is branch-free.
+// Bit d of the dense image holds padded bit d + (d >= Ku ? F_val : 0), which is exactly what the
+// original predicate computed. Ku keeps the original (uint32_t) cast semantics, so Kd < 0 degenerates
+// to "never shift" here just like it does there.
+// Read-range argument: the original reads at most padded bit (CB_Er - 1 + F_val), and the dense image
+// needs at most dense bit (CB_Er - 1); both stay inside ceil((CB_Er + F_val)/32) words, so this variant
+// touches exactly the same words of the encoder output as the original and never further.
+#define DL_RM_DENSE_STAGE_WORDS 512u   // 2KB of static smem: covers CB_Er up to 16384 bits
+
+__device__ __forceinline__ uint32_t dl_rm_dense_word(const uint32_t* __restrict__ P,
+                                                     uint32_t          i,
+                                                     uint32_t          Ku,
+                                                     uint32_t          F_val,
+                                                     uint32_t          last_word)
+{
+    const uint32_t base = i << 5;
+    if (base + 32u <= Ku) {                     // whole word below the filler gap
+        return P[i];
+    }
+    if (base >= Ku) {                           // whole word above the filler gap
+        const uint32_t p  = base + F_val;
+        const uint32_t pi = p >> 5;
+        return __funnelshift_r(P[pi], P[min(pi + 1u, last_word)], p & 31u);
+    }
+    // straddling word: low L bits below the gap, the rest from above it
+    const uint32_t L  = Ku - base;              // 1..31
+    const uint32_t lo = P[i] & ((1u << L) - 1u);
+    const uint32_t q  = Ku + F_val;
+    const uint32_t qi = q >> 5;
+    return lo | (__funnelshift_r(P[qi], P[min(qi + 1u, last_word)], q & 31u) << L);
+}
+
+__device__ void bit_interleave_256qam_rv0_dense(
+    const uint32_t* __restrict__ CB_ldpc_encoder_output,
+    const int      Kd,
+    const uint32_t F_val,
+    const int      CB_Er,
+    const int      num_QAM,
+    uint32_t*      dl_rm_shmem)
+{
+    constexpr uint32_t Qm               = 8;
+    __shared__ uint32_t dense_smem[DL_RM_DENSE_STAGE_WORDS];
+    uint8_t*           dst              = reinterpret_cast<uint8_t*>(dl_rm_shmem);
+    const uint32_t     num_batches      = num_QAM / 32;
+    const uint32_t     num_QAM_leftover = num_QAM % 32;
+    const uint32_t     warp_id          = threadIdx.x / 32;
+    const uint32_t     lane_id          = threadIdx.x % 32;
+    const uint32_t     num_warps        = blockDim.x / 32;
+    const uint32_t     src_bit_stride   = CB_Er / Qm;
+    const uint32_t     dense_words      = ((uint32_t)CB_Er + 31u) >> 5;
+    const uint32_t     Ku               = (uint32_t)Kd;
+    const uint32_t     last_word        = (((uint32_t)CB_Er + F_val + 31u) >> 5) - 1u;   // 原文最大可读字，一枚不多
+
+    // Flatten the filler gap once per CB. dl_rm_dense_word() keeps the below-gap case as a plain
+    // load, so this loop is a coalesced copy plus a handful of funnel shifts near the gap.
+    for(uint32_t i = threadIdx.x; i < dense_words; i += blockDim.x) {
+        dense_smem[i] = dl_rm_dense_word(CB_ldpc_encoder_output, i, Ku, F_val, last_word);
+    }
+    __syncthreads();
+
+    // Read side: dense index == src index, so the predicate is gone. The choice between the two
+    // scans is made outside the batch loop so that neither introduces a divergent branch inside it.
+    if((src_bit_stride & 31u) == 0u) {
+        // Stride is a multiple of 32 => the bit position stays equal to lane_id for all Qm reads.
+        const uint32_t word_step = src_bit_stride >> 5;
+        for(uint32_t batch = warp_id; batch < num_batches; batch += num_warps)
+        {
+            const uint32_t* p = dense_smem + batch;
+            uint8_t         b{};
+#pragma unroll 8
+            for(uint32_t q = 0; q < Qm; ++q)
+            {
+                b |= (uint8_t)((p[0] >> lane_id) & 1u) << q;
+                p += word_step;
+            }
+            dst[batch * 32 + lane_id] = b;
+        }
+        if(threadIdx.x < num_QAM_leftover)
+        {
+            const uint32_t* p = dense_smem + num_batches;
+            uint8_t         b{};
+#pragma unroll 8
+            for(uint32_t q = 0; q < Qm; ++q)
+            {
+                b |= (uint8_t)((p[0] >> lane_id) & 1u) << q;
+                p += word_step;
+            }
+            dst[num_batches * 32 + lane_id] = b;
+        }
+    } else {
+        // General stride: word/bit position of the q-th read follows an arithmetic progression.
+        for(uint32_t batch = warp_id; batch < num_batches; batch += num_warps)
+        {
+            uint32_t w = batch;
+            uint32_t o = lane_id;
+            uint8_t  b{};
+#pragma unroll 8
+            for(uint32_t q = 0; q < Qm; ++q)
+            {
+                b |= (uint8_t)((dense_smem[w] >> o) & 1u) << q;
+                o += src_bit_stride; w += o >> 5; o &= 31u;
+            }
+            dst[batch * 32 + lane_id] = b;
+        }
+        if(threadIdx.x < num_QAM_leftover)
+        {
+            uint32_t w = num_batches;
+            uint32_t o = lane_id;
+            uint8_t  b{};
+#pragma unroll 8
+            for(uint32_t q = 0; q < Qm; ++q)
+            {
+                b |= (uint8_t)((dense_smem[w] >> o) & 1u) << q;
+                o += src_bit_stride; w += o >> 5; o &= 31u;
+            }
+            dst[num_batches * 32 + lane_id] = b;
+        }
+    }
+    __syncthreads();
+}
+
 __device__ void compute_pdsch_scrambling_seq(uint32_t  cinit_val,
                                              uint32_t  gold32_CB_start_output,
                                              int       rounded_Er_elements,
@@ -2115,7 +2239,16 @@ fused_dl_rm_and_modulation(dlRateMatchingDescr_t* p_desc) {
 
         const bool use_256qam_rv0_interleaver =
             (Qm_val == CUPHY_QAM_256) && (TB_params->rv == 0) && only_first_pass && (k0 == 0);
-        if (use_256qam_rv0_interleaver) {
+        // The dense-staging interleaver is used only for shapes whose read range is provably inside its
+        // fixed shared-memory image: with test_model == 0, num_QAM == CB_Er/Qm, so the largest dense bit
+        // index it touches is CB_Er - 1. Every other shape (test_model != 0, CB_Er not word-aligned, or
+        // larger than the image) takes the original interleaver unchanged.
+        const bool use_dense_stage_interleaver =
+            (test_model == 0) && (CB_Er > 0) && ((CB_Er & 31) == 0) &&
+            ((((uint32_t)CB_Er + 31u) >> 5) <= DL_RM_DENSE_STAGE_WORDS);
+        if (use_256qam_rv0_interleaver && use_dense_stage_interleaver) {
+            bit_interleave_256qam_rv0_dense(CB_ldpc_encoder_output, Kd, F_val, CB_Er, EdivQm_bits, dl_rm_shmem);
+        } else if (use_256qam_rv0_interleaver) {
             bit_interleave_256qam_rv0(CB_ldpc_encoder_output, Kd, F_val, CB_Er, EdivQm_bits, dl_rm_shmem);
         } else {
             // Each thread block is working on a CB. Each thread on Er/(32 * blkDimX) distinct elements
