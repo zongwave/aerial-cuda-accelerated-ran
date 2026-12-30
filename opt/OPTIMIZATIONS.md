@@ -5106,3 +5106,93 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
     目录命名成 `g8xpair_1229` 的缘由、以及交付清单那一格取档案规则的粗疏（把文件也算条目、只取排序第一枚），
     写在该目录 `README.md` §10。结果侧的口径摘要另见 `opt/notes/xshell_pair_result_1229.md`。
 
+
+### 5.5.117 `.31` 换了主机：`index` 与 PCI 域当天就不再是稳定标识 ⇒ 起跑前必须拿 UUID **正查**；device #6 首批 42 轮 + D15 golden 全 MCS **第一次上板**（12-30 09:42:30 → 10:55:14 UTC，新机 `gangdisi` GPU#6 单张 L20，**板上真跑 42 轮 / 42 轮读数一律不进任何分母 / 不产交付 PASS / Q1~Q7 与 ±2.0µs 阈值一字未动 / `score_run.py` 仍 `31797b94` / `run31.sh` 仍 `35c1b051` / `cross_shell_check.py` 仍 `62047e9b` / `report31.py` 仍 `954369e3` / 不改 CMCC 测试配置（冻结件 `109695bd`、有效 `d50a4ff0`）/ 已印数字一字未改 / 升 K=50、换臂 C69、把 D15 登记进臂表仍由用户裁定**）
+
+1. **换机不是"换了台同型机"，是把两个默认假设一起抽掉了**。新机取证（九份原件在
+   `airan/evidence/patches1229/newshell31_1230/board_probe/`）：phytium S5000C-E、**2×80 核 = 160 线程 @2.6GHz**、
+   1.0 TiB DDR5-4800、**NUMA 只剩 2 个节点**（node0=CPU0-79 / node1=CPU80-159）、**7 枚 L20 无 NVLink**
+   （node0=idx0-3 / node1=idx4-6）。在册那 48 份生效亲和性取证全是 `bind:4` + `Cpus_allowed_list=64-79`（= 16 核/节点，≥5 节点），
+   在这台机器上**结构上不可能复现**；`run31.sh` 缺省 `NUMA_ID=4` 直接 `rc=1`。
+   更直接的一条：**在册那张卡（序列号 `1325023057930` / UUID `GPU-98ff209b…`）的 index 从 4 变成 0，PCI 域从
+   `00000004:0B:00.0` 变成 `00000000:08:00.0`** ⇒ 这台机器上只有 UUID / 序列号是稳定标识。
+2. **换机当天就撞出一个静默缺陷（不是本轮新写的代码带来的，是在册壳一直带着的）**：
+   `run31.sh:60` 的 `GPU_UUID` 是**从 index 反查**出来的（`nvidia-smi -i $GPU_ID --query-gpu=uuid`），
+   而 `gpu_guard` 又拿这个反查值去核"我们的进程在不在这张卡上" ⇒ **`GPU_ID` 传错，整轮会安静地跑在别人的卡上，
+   守卫照样印 `other=[]` 照样 PASS**。老机器 index 常年不动，这个洞不咬人；换机当天它就变成真洞。
+   本轮**不动在册正本**（`35c1b051` 一字未改），改为在外层加一道起跑门：`opt/scripts/dev6run_1230.sh`
+   拿想要的 UUID **正查** index，对不上 `exit 2`；再核 `numa_node`==`NUMA_ID`、空闲显存 ≥40 GB、卡上无别人进程、`load5 < 26`，
+   最后按设备取锁（在册壳的锁路径硬编码 `/tmp/gpu4.lock` ⇒ 外层另起 `/tmp/dev6.lock`）才交给 `run31.sh`。
+   **门是正反两向实测过的**（凭据 `…/logs/readonly_checks_1230.txt` §6 / §6b）：
+   正向 `preflight ok: uuid=GPU-c1c62524… index=6 bus=00000001:96:00.0 numa=1 free=45458MiB persistence=Enabled load5=1.34 host=gangdisi`；
+   反向把同一枚 UUID 指到 `GPU_ID=0` ⇒ `PREFLIGHT_FAIL: UUID GPU-c1c62524… 现在在 index 6，不是 0 ⇒ 拒绝起跑`，`rc=2`。
+3. **"在新机上重建 airan 环境"实际是同一块盘跟着卡搬过来**，所以落地成一次逐项核对（`…/logs/readonly_checks_1230.txt` 全只读）：
+   四件冻结工装 md5 `35c1b051`/`31797b94`/`62047e9b`/`954369e3` **一字未变**；三枚臂库 F13 `81814e3a`+`fb83ddf9`、
+   C69onf13 `89e1ff7c`+`7206838a`、d15 `51e544ff`+`c47c8edd` 全对；bench 三颗里在册 141 轮用的那颗是
+   **`bench_clone` = `82f41c66`**（`run31.sh` 的 `BENCHDIR` 缺省是 `benchdir` `3cb3b0a7` ⇒ 不显式指就换尺了）；
+   按 `run31.sh` 那串 `LD_LIBRARY_PATH` 跑 `ldd` **0 条 not found**；venv `oran31` 导入通、`measure.py --help` `rc=0`；
+   冻结件 `cfg_md5=109695bd`（有效 `d50a4ff0`）每轮 `cfg_provenance.txt` 自证。
+   查出来的唯一"缺件"是**虚警**：`LD_LIBRARY_PATH` 里那段 `build-1222u/aerial_common/src` 在新机没有，
+   `.30` 上同样没有 ⇒ 历史上留下的空路径条目，不是缺东西。
+4. **本次唯一一次机器状态改动**：新机七枚卡里只有在册卡那枚 `persistence_mode=Enabled`，
+   而 27445 行在册时钟流水的 `persistence` 列全是 `Enabled` ⇒ 条件不齐，用板上的口令执行了 `nvidia-smi -pm 1 -i 6`。
+   **只动这一枚卡的这一项**，没有锁频（在册口径 = boost，`measure.py` 每轮照印 `apply=False … clocks_at_start=210MHz`）。
+5. **时钟流水换文件，顺带在老流水里查出一个洞**。`tools/clocklog31.sh` 正本一字未动，靠现成的 `GPU=6 EVERY=15`
+   起 ⇒ 流水落进**新文件** `runs31/clocks/gpu6.csv`。**副作用是今天才发现的**：
+   老流水 `runs31/clocks/gpu4.csv` 第 **27447** 行有**一处 52 字节的 NUL 串**（byte 1426809–1426861，
+   紧接 12-30 07:54Z 那批驱动掉线时写进 `sm` 列的报错行，推断是采样进程被打断在写盘中间）。
+   后果不是老轮次作废，而是**任何重放老轮次的判读都会读不动整份流水**——
+   `score_run.py` / `check_golden_run.py` 缺省就找 `clocks/gpu4.csv`，撞上 NUL 就印
+   `时钟流水读不动（line contains NUL）⇒ 硬门 D 关闭`，于是硬门 D 白关而 `rc` 仍是 0。
+   **正本按 append-only 一字未改**（`77dfde7e`），另存一份只剥掉那 52 字节的派生件 `gpu4_nulstrip_1230.csv`（`c5084be9`），
+   名字故意不叫 `gpu4.csv`，免得评分器自动找到它冒充正本。⇒ **新壳轮次判读必须显式带 `--clocks-csv runs31/clocks/gpu6.csv`**。
+   ⚠ 给 `tools/clocklog31.sh` 加"查询失败即跳过本轮"这条改动请求**仍未获用户点头**，正本没动。
+6. **PCIe 空载只有 Gen1 这个疑点结案：是链路省电，不是降速**。12-29 空载取证读到
+   `LnkSta: Speed 2.5GT/s (downgraded), Width x16`（`LnkCap` 是 16GT/s x16），一直悬着。
+   本轮 root 每秒采 `lspci -vv` 的 `LnkSta` + `nvidia-smi dmon -s t` 共 158 拍
+   （`…/logs/pcie_dev6_1230.log`）：**有负载的每一拍都是 `16, x16`**（同一行 SM=2520MHz、util 42~82 %、79~81 W、
+   `rxpci` 峰值 3660 MB/s），空闲的每一拍才回 `2.5, x16`（SM 210MHz / 24~33 W）⇒ 不是硬件降速，也不是这批读数的噪声来源。
+7. **位级面：D15 三段式的第①段在这里交掉了**。`nshG50d15_1` = 臂 `libs/d15`（`51e544ff`+`c47c8edd`）、
+   `K=50`、`--enable_ref_check` ⇒ `[ref_check 50 cells] PASS (PDSCH: PASS, PUSCH: PASS, PRACH: PASS)`、`errlines=0`、
+   `on_target=12 other=[]`、`dur=162s`；正式判读 `check_golden_run.py --clocks-csv runs31/clocks/gpu6.csv` **`rc=0`，硬门 G1~G5 全开**
+   （D 生效，峰值 2520MHz、容差 1.0 %）。这一臂此前**从没上过板**（12-29 那批全是 0 板窗前门，见 `…/patches1229/d15ab_1229/`）。
+   同一轮不带 `--clocks-csv` 的对照输出也入档（`…/logs/golden_verdict_1230.txt`）：同样 `rc=0`，但末行少掉
+   `硬门 D 已启用` 改成 `时钟流水读不动 ⇒ 硬门 D 关闭` —— 就是第 5 条那句后果的原件。
+   golden 轮**不是性能证据**：`--enable_ref_check` 之下 PRACH med 4203.6µs、PDSCH 通道被丢弃，
+   `report31.py` 照旧标"不计入交付"。
+8. **容量面：四池各十轮，判分只认在册正本**（`bench_clone 82f41c66`、`cfg=109695bd`/有效 `d50a4ff0`、boost、单卡 `GPU-c1c62524…`）。
+   `score_run.py --need 10 --require-clock-audit --clocks-csv runs31/clocks/gpu6.csv` 四次都 `rc=0`、`PASS=10 FAIL=0 NA=0`、
+   同一指纹凑满 10 轮（四份原件 `…/logs/score_nsh*_1230.txt`）：
+
+   | 臂 / K | n | `PDSCH max` 中位 | 区间 | 最差余量 中位 / 最差 | 在册同臂同档的中位 |
+   |---|---|---|---|---|---|
+   | **F13 / K=49（交付档）** | 10 | **340.0** | 337.9 ~ 341.0 | +35.0 / +34.0 | 338.9 / 340.0（§5.5.57 两枚复现轮）⇒ **撞位** |
+   | F13 / K=50 | 10 | 345.1 | 338.9 ~ 349.2 | +29.9 / +25.8 | own 池 29 轮中位 348.2、最近六轮 346.1~349.2 |
+   | C69 / K=50 | 10 | 329.7 | 326.7 ~ 332.8 | +45.3 / +42.2 | 判读池 `n=30` 中位 333.8、余量带 `[+36.1, +44.2]` |
+   | **D15 / K=50** | 10 | **325.6** | 323.6 ~ 329.7 | +49.4 / +45.3 | 在册没有——**这一臂第一次有容量读数** |
+
+   四池在同一扇窗里连跑，卡 / bench / 冻结件 / 时钟档全同 ⇒ **臂序与差幅可读**：F13−C69 = **15.4µs**（在册两条中位差 14.4µs）、
+   C69−D15 = 4.1µs、F13−D15 = 19.5µs。最后一行与 12-29 本机抽取件给的兑现口径（全额 ≈ −20.8µs/槽、对折 ≈ −10.4µs）
+   落在"接近全额兑现"那一侧——**但这只是观察，它替代不了 D15 三段式的第②段**（NCU 逐核归因；
+   12-29 的 A/B 有根门已经写明变化不止靶心 `fused_dl_rm_and_modulation<0>`，还带出同模板 `<1>` 与下游
+   `fused_post_rm_scrambling<1>` ⇒ **归因单位是这支臂，不是那个函数**）。
+9. **有一处读数质量的新证据，如实记下**：40 轮容量轮的硬门 D 都开着，但其中若干轮的 `NOTE` 印的是
+   "自述 boost 但实测有下沉（只提醒不判死）"，实测均值低到峰值的 74.7 %~84.7 %。
+   原因不是掉频：`EVERY=15` 的分辨率摊在 90 秒一轮上，每轮窗口只有 6~7 拍，撞上一拍 210MHz 的空闲值就把均值拉下来
+   （同批相邻轮全是 2520MHz 平台）。⇒ 想把这一门用在 90 秒级的轮上，流水得比 15 秒更密，否则均值这一维没有分辨力。
+10. **这批买不到什么（写死上限）**：① 四池 42 轮 tag 一律 `nsh*`／`dev6*`，**不进任何在册分母**
+    （判读池仍 `n=30`、own 池级台账仍 `n=31`、装配口径仍 31 枚）；结构上也混不进去——`score_run.py` 的分组键带**卡的 UUID**，
+    本批全是 `GPU-c1c62524…`。② **老壳已经不在这张网络上 ⇒ G8 那套同窗交替配对着重补不上**，
+    §5.5.116 那 `n=2` 对成了唯一一对；新壳与在册之间**永远只剩"同带观察"**这一档，
+    本节第 8 条那句"撞位/同带"不许升级成"两壳同尺"，更不许升级成"K=50 可交付"。
+    ③ 有一条**已知不可比**的结构性差异：CPU 亲和宽度（在册 `bind:4`+`64-79` = 16 核，新壳按 node1 绑到 `80-159` = 80 核）
+    ⇒ 新壳与在册读数之差里分不清哪部分是机箱、哪部分是核宽，除非以后固定核宽再测一次。
+    ④ 本批**不产交付 PASS、不动档位、不动臂登记表**（`opt/notes/arm_registry_1228.tsv` 仍只有 F13 / C69 两行：
+    D15 的 anchor 要求"在该 commit 上 clone→编译→与臂库逐指令比对 `rc=0`"，这件还没做）。
+11. **工装与档案**：新增七支，正本进本仓 `opt/scripts/`（`dev6run_1230.sh` 起跑门 /
+    `dev6cap_pool_1230.sh` 与 `dev6cap_pool2_1230.sh` 连跑攒池（第二版支持绝对路径臂目录，另起一支是因为第一支正被跑批进程读着）/
+    `wait_tag_then_1230.sh` 同卡批次排队（`flock` 只防并发不排队）/ `pcie_dev6_watch_1230.sh` + `dev6_start_watch_1230.sh` 负载下每秒采协商速率 /
+    `nsh_pool_peek_1230.py` 只读复算，**不判分**），板上执行副本与正本**逐字节相同**；
+    档案 = `airan/evidence/patches1229/newshell31_1230/`（**540 件 / 4.0 MB**：新机九份取证 + 只读核对 + 判读两份对照 +
+    时钟切片 + PCIe 采样 + 42 轮 `runs31/<tag>/` 原件，`manifest.md5` 539 项；目录名落在当期桶 `patches1229/` 的缘由写在该目录 `README.md` §10）。
+    台账 `airan/evidence/patches_INDEX.md` 已按门的第 ① 条补行与锚点，复算 `tools/patch_ref_check_1225.py --fork-ref opt/cmcc-l20` **`rc=0`**。
