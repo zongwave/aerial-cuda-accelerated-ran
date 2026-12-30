@@ -19,6 +19,9 @@
 #
 # 口径：这里列的是**GitHub 上真实存在**的分支，不是本地有而没 push 的工作支。
 # 最后一核对：12-27 19:4x UTC，`git ls-remote --heads fork` = 20 支。
+# 再核对：12-30 13:2xZ = **21 支**，多出来的那枚是 `opt/cmcc-l20-d15`（D15 臂支，12-29 建的，12-30 才第一次被 `opt/OPTIMIZATIONS.md` §5.5.119 引用）。
+# 那一行漏加是有凭据的：CI run 52752096022（sha `f825d73`）第 5 步 **文档引用门红**，报 `MISS opt/OPTIMIZATIONS.md:5267/5272 引用了不存在的 opt/cmcc-l20-d15`——
+# 本机工作树绿、CI 形状（`--depth 1 -b opt/cmcc-l20` 的单支浅克隆）红，正是这份文件开头写的那同一个形状差 ⇒ 补行走维护规则第 1 条（分支已 push 在先）。
 # 格式：`#` 开头是注释，其余每行一枚分支名，不要加引号/反引号/空格。
 main
 opt/cmcc-l20
@@ -37,6 +40,7 @@ opt/cmcc-l20-cand2
 opt/cmcc-l20-cand3
 opt/cmcc-l20-cand4
 opt/cmcc-l20-cand6
+opt/cmcc-l20-d15
 opt/cmcc-l20-f13merge
 opt/cmcc-l20-rebase-26r3
 run31-aff-1225
