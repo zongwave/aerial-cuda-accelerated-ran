@@ -11,7 +11,7 @@
 #
 # 口径钉子：**不改时钟**（与容量轮同为 boost）；**DIAGNOSTIC** ⇒ 墙钟不可与容量轮比、不进 --need、
 #   不进任何分母；bench argv 照抄 `runs31/prof_k50_r2/prof_provenance.txt`，`-w` 由 WARM 给（缺省母本 200）。
-# 用法：bash optwork/dev6_dl_census_1230.sh [臂目录] [tag]      缺省 臂=libs/d15 tag=dev6census_d15
+# 用法：bash optwork/dev6_dl_census_1230.sh [臂目录] [tag]      缺省 臂=libs/d15 tag=dev6census_<臂名>
 #       GPU_ID / WARM / K / OUTROOT 可覆盖
 # =============================================================================
 set -uo pipefail
@@ -19,8 +19,10 @@ P=${AIRAN_ON_31:-$HOME/wzong/workspace/airan}
 GPU_ID=${GPU_ID:-6}
 WANT_UUID=${WANT_UUID:-GPU-c1c62524-5cd8-24f0-78c7-1a0b7f8562ec}
 NUMA_ID=${NUMA_ID:-1}
-LIB=${LIBDIR:-$P/libs/d15}
-TAG=${1:-dev6census_d15}
+# 位置参数：<臂目录> [tag]。（第一版把 $1 当 tag 用了 ⇒ OUT 里嵌进整条臂路径、两臂各写进自己的
+# 嵌套目录，12-30 第一跑当场看出：日志里 OUT=runs31/census_/home/ft/… ⇒ 停棒改这里，别等出表才发现。）
+LIB=${1:-${LIBDIR:-$P/libs/d15}}
+TAG=${2:-dev6census_$(basename "$LIB")}
 VK=${K:-50}
 WARM=${WARM:-200}
 BD=$P/bench_clone
@@ -29,7 +31,16 @@ YAML=$P/cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml
 BV=$P/build-1222u
 ACAR=$HOME/acar-prefix
 NSYS=$(command -v nsys || echo /usr/local/cuda/bin/nsys)
+# ⚠ **`--cuda-graph-trace node` 是必须的**（12-30 第一跑踩出来的）：默认 `graph` 档把整张 CUDA graph
+#   记成一枚活动，**图里的节点核一颗都不进 kern_sum** —— 实测第一跑全表只有 6 颗、连 ncu 每档必采到的
+#   `fused_dl_rm_and_modulation<0>` 都印"未出现"。这一支问的恰恰是"这一槽发射了哪些核"，
+#   用默认档等于系统性漏掉整条下行链（在册 prof_k50_r2 那份档同有一处盲点，见本段档案 README）。
+GTRACE=${GTRACE:-node}
 OUT=${OUTROOT:-$P/runs31/census_$TAG}; mkdir -p "$OUT"
+# ⚠ **TMPDIR 必须换**：nsys 要建 /tmp/nvidia/nsight_systems，而板上 /tmp/nvidia 归 root（ncu 走 sudo 留下的）
+#   ⇒ 直接跑会 `Failed to create directory "/tmp/nvidia/nsight_systems": Permission denied` 当场 rc=1
+#   （12-30 第一跑两条臂各这么废一次，日志留在 runs31/_aborted_1230_census_argbug/）。
+export TMPDIR=$OUT/nsystmp; mkdir -p "$TMPDIR"
 LOCKD=/tmp/dev${GPU_ID}.lock; LOCKF=/tmp/gpu${GPU_ID}.flock
 LOG=$OUT/census.log
 log(){ echo "$(date -u +%FT%TZ) [CENSUS] $*" | tee -a "$LOG"; }
@@ -59,14 +70,14 @@ MISS=$(LD_LIBRARY_PATH="$LD_LIBRARY_PATH" ldd "$BD/cubb_gpu_test_bench/cubb_gpu_
 { echo "ts=$(date -u +%FT%TZ) host=$(hostname) gpu=#$GPU_ID uuid=$WANT_UUID numa=$NODE"
   echo "arm=$LIB  $(md5sum $LIB/libcuphy.so|cut -c1-8) + $(md5sum $LIB/libcuphy_ldpc.so|cut -c1-8)"
   echo "bench=$BM  vectors=$PERM/vectors-$VK.yaml  WARM=$WARM  clock=boost(本脚本不动时钟)"
-  echo "nsys=$($NSYS --version 2>&1 | tail -1)"
+  echo "nsys=$($NSYS --version 2>&1 | tail -1)  TMPDIR=$TMPDIR  cuda-graph-trace=$GTRACE"
   echo "DIAGNOSTIC：带 nsys ⇒ 墙钟不可与容量轮比，不进 --need 计数，不进任何分母"
 } > "$OUT/CENSUS_provenance.txt" 2>&1
 cat "$OUT/CENSUS_provenance.txt" | tee -a "$LOG"
 
 cd "$PERM" || die "cd $PERM 失败"
 log "起 nsys 普查（-t cuda，不动时钟）⇒ $OUT/census.nsys-rep"
-flock "$LOCKD" -c "flock $LOCKF -c \"$NSYS profile -t cuda -s none -o $OUT/census -f true env LD_LIBRARY_PATH='$LD_LIBRARY_PATH' CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16 '$BD/cubb_gpu_test_bench/cubb_gpu_test_bench' -i '$PERM/vectors-$VK.yaml' -r 1 -w $WARM -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D\"" > "$OUT/nsys_run.log" 2>&1
+flock "$LOCKD" -c "flock $LOCKF -c \"$NSYS profile -t cuda -s none --cuda-graph-trace $GTRACE -o $OUT/census -f true env LD_LIBRARY_PATH='$LD_LIBRARY_PATH' CUDA_VISIBLE_DEVICES=$GPU_ID CUDA_DEVICE_MAX_CONNECTIONS=16 '$BD/cubb_gpu_test_bench/cubb_gpu_test_bench' -i '$PERM/vectors-$VK.yaml' -r 1 -w $WARM -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D\"" > "$OUT/nsys_run.log" 2>&1
 RC=$?
 log "nsys 收摊 rc=$RC"
 $NSYS stats --report cuda_gpu_kern_sum --format csv "$OUT/census.nsys-rep" > "$OUT/kern_sum.csv" 2> "$OUT/kern_sum.err"
@@ -81,6 +92,9 @@ print("全 run 核数(按名聚合)=%d" % len(body))
 print("--- 普查全表（次数 / 每次中位 ns / 名字前 78 字）---")
 for r in sorted(body,key=lambda r:-float(r[1])):
     print("%6s  %14s  %s" % (r[2], r[4], r[8][:78]))
+if not any("fused_" in r[8] for r in body):
+    print("!! 全表里没有一颗 fused_* ⇒ 八成是 graph 追踪档位不对（默认 graph 档不记节点核），"
+          "这份档**不能**用来判'某颗核没发射'；确认 --cuda-graph-trace=node 再重跑")
 print("--- 三颗点名（D15 的 A/B 有根门里那三颗）---")
 # ⚠ nsys 的 demangler 把模板里的 bool 印成 `(bool)0`（ncu 印成 `<0>`）⇒ 直接拿 ncu 那套字面串去比会假报"未出现"。
 norm=lambda s: s.replace('(bool)','').replace(' ','')
