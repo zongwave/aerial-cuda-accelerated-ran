@@ -5263,3 +5263,36 @@ K=50 由命令行给（两壳各用自己的既有配置，**有效指纹四发�
    `ab_F13isA_vs_D15isB_ldpc.txt`、`ref_oldshell/`）。买不到：`opt/notes/arm_registry_1228.tsv` **仍不加 D15**
    （anchor 要求"在 `fcc8a33` 上 clone→编译→与臂库逐指令比对 `rc=0`"，这件还没做）；不升 K=50；不换臂；
    `nsh*`/`dev6*` 那 42 轮与本轮所有 ncu/nsys 档一律不进 `n=30`／own `n=31`／装配 31 枚任何分母。
+
+### 5.5.119 D15 的血统：`opt/cmcc-l20-d15` @ `fcc8a33` 在 `.30` 真编一次，与板上正在跑分的那枚**逐指令全同**（`libcuphy.so` 1082 颗 / 差 0、`libcuphy_ldpc.so` 361 颗 / 差 0）⇒ 臂表那一格里缺的最后一块证据补上了；**臂表仍不加那一行**（12-30 12:17:08 → 12:30:06 UTC，`.30` 真编译，**0 板窗 / 0 GPU 实测 / 0 新增 PASS / 不改档 / 不改臂 / 臂登记表一字未动 / Q1~Q7 与 ±2.0µs 一字未动 / `score_run.py` 仍 `31797b94` / `run31.sh` 仍 `35c1b051` / 不改 CMCC 测试配置（冻结件 `109695bd`、有效 `d50a4ff0`）/ 已印数字一字未改 / 升 K=50、换臂 C69、登记 D15 仍由用户裁定**）
+
+1. **为什么这一件归在这里做，而不是等用户点头之后再做**：§5.5.118 把 19.5µs/槽 记到 `<0>` 之后，
+   "要不要把 D15 登记进 `opt/notes/arm_registry_1228.tsv`" 这一格里缺的**已经不是收益证据，而是血统证据**——
+   登记表文件头写死了 anchor 的语义 = "在这一枚 commit 上做过 clone→编译→与板上臂库逐指令比对且 `rc=0`"。
+   这一件不做，"clone `opt/cmcc-l20-d15` 就能还原板上正在跑分的那枚 D15" 只能靠相信；
+   做了也不等于登记——**加不加那一行仍然是用户的**（本节一字未动那张表）。
+2. **实跑**（正本 `opt/scripts/repro_build_sass_1225.sh` `b2cb0243`，与 §5.5.113 同一把工装、同一条路径；
+   逐指令比对件 `opt/tools/so_sass_equal_1224.py` `3f8dbd73`）：
+
+   | 臂 | 源码 tip | 起止（UTC） | 基准（板上 `scp -p`） | 逐指令比对 | rc |
+   |---|---|---|---|---|---|
+   | D15 | `fcc8a33e59833d8686ecc78134463f14bd4a8227`（脚本现算，且与 `git ls-remote fork` 同一枚） | 12:17:08 → 12:25:13 编译（8m05s）→ 12:30:06 比完 | `libs/d15` = `51e544ff` + `c47c8edd` | `libcuphy.so` **共有核 1082 / 逐指令不同 0**；`libcuphy_ldpc.so` **361 / 0** | **0 / 0** |
+
+   口径钉子照 BUILD_REPRO：**判定只看逐指令**，md5 只打印不参与（`.so` 嵌构建目录绝对路径 ⇒ 换目录必不同）；
+   本次产物 md5 = `adfdc02e` / `856cd339`。工具链自证 = **CUDA 12.8.93 + host GNU 12.3.0**
+   （⚠ `.30` 的 PATH 上 `nvcc` 是 13.0 —— 构建日志自己就警告"别把 PATH 版本抄进 provenance"，本节抄的是构建树里那一个）；
+   `.30` 与 `.31` 同为 **aarch64**（不比ISA 就白比）；`JOBS=48`；clone 走 `file://` 本地。
+   自身验收门：`cuphy.map` 白名单两枚旋钮 `.dynsym` 命中 2（要求 2）；`TARGET=lib` 不出 bench ⇒ harness 那门本次跳过（照实在档）。
+3. **买到什么**：登记表那一行的 anchor 条件**从今天起是可核的**。
+   **买不到三样**：① D15 的容量通过率——新壳只有十轮 325.6µs（n=10，不进 `n=30`，也不是配对）；
+   ② `arm_registry_check_1228.sh` 本次**不覆盖 D15**（它只读表里在册的臂，表里没这行就没什么可判）；
+   ③ 换 precoding／换 `post_fec_rm_scrambling` 的工作点仍要按 §5.5.118 第 4 条重判。
+4. **顺带把 G10 那一格带回执重跑一次**（同一天，`.30`，0 联网判定）：push `e5af607` 的离线门
+   run **52746449357**（12:06:14 → 12:10:59Z，job `163252259556`，11 步全绿）⇒ `ci_receipt_check_1228.py` **`VERDICT=OK`**；
+   `k50_delivery_checklist_1228.py` 对**真档案树**跑整表 = **`OK 9｜FAIL 0｜MISSING 0｜NOT_RUN 0｜UNAUDITED 0｜INFO 1｜AUTH 1`**
+   ⇒ 机械可核项里没有 FAIL/MISSING/NOT_RUN，**只剩 G11 那一格**；
+   `.30` 同 sha 本地自检全表 **真跑 50／显式跳过 1／失败 0**，与云端 annotation「真跑了 50 支，显式跳过 1 支」对上。
+   ⚠ 那条 workflow **只跑离线门**（无 GPU／无编译／无容量／无位级）⇒ 绿也不许读成性能或位级被云端验证过，
+   本节这条血统是**本地编译**买来的，与那条 workflow 无关。
+5. **档案**：`.30` 构建树 `~/wzong/workspace/upstream/repro_b_sass_opt_cmcc-l20-d15_1230_121708/`（1.1 GB，**不入 git**，脚本不删目录）；
+   入档四件在 `airan/evidence/patches1229/newshell31_1230/anchor_d15_1230/`，CI 回执那批八件在 `airan/evidence/patches1228/ci_receipt_1228/`。
