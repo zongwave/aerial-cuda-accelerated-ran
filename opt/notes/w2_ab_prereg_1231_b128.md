@@ -314,3 +314,31 @@ armcheck 做 T-0 快门。**驱动不动**（v9 md5 门防漂移、armcheck 防�
 尾参 -D 禁用红线、三道语义门（gate b / 普查 12 枚 / armcheck 12×48，含"只比枚数会漏必看 REG"速记）、
 第 6 步执行日碰板段与 `new_arm.md5` 原生 md5sum 两行格式、"别拿 d432b13c 预填"照登。
 wuyi 立臂自此单页可执行；本页 §1/§6 一字未改，编号停 17，冻结件未动。
+
+## 18 勘正十三（12-31 棒 155，开跑之前，0 板动作）：快照 v2 = §13 的接替件（执行日自此只查 §18）
+**为什么再来一版快照（自造缺陷自纠）**：§13 立约"执行日只查本节"，但其后 §15 换了驱动钉（`efa1fc1e`）、
+§16 加了 T-0 第⑤条（armcheck）、§17+wuyi 卡把立臂改造成 T-0 的前置工序（`new_arm.md5` 的产生方式在 §13
+成文时还不成立）——literal 执行"只查 §13"会同时漏掉这三处。快照契约再次碎在增量勘正下，这次一次修净：
+**本节接替 §13 成为唯一快照；§13 停更留存；与 §12~§17 任何文字冲突以本节为准。本节 = 纯复述合成，
+零新判据零新读数；§1/§6 判据一字未改。**
+
+**T-0 预检（解闸后第一步；全只读；任何一条红 = 停手汇报，不开轮）**——五条：
+① 驱动机 `bash ~/wzong/workspace/airan/optwork/w2_ab_prereg_1231_b128/run_w2ab_b134.sh --selftest` rc=0
+（驱动真身应 = v9 `efa1fc1e`；selftest 内含核对器 `24c78d24`/判分器 `26dafa97`/b133 负控判词链）；
+② `optwork/w2_ab_prereg_1231_b128/board_run/new_arm.md5` 在位且两行 `md5sum` 原生格式
+（**由 wuyi 卡 §6"本地导出"产生**——别改用板端导出，那会把驱动臂门退化为自证，卡 棒154 机理注）；
+③ wuyi 卡第 4 步三门证据齐（gate b 2/2｜普查真差异恰 12 枚 windowed + ldpc 0｜armcheck PASS）随臂支落档；
+④ 板端只读六钉照 §13④（bench `82f41c66`/run31 壳 `35c1b051`/vectors `be50b5b7`/fixture `109695bd`/
+d15 `51e544ff`+`c47c8edd`/卡 `GPU#6=c1c62524` NUMA=1）——远程门当日还会全核，先手核省窗口；
+⑤ 对臂树 `libcuphy.so` 跑 `opt/scripts/armcheck_w2arm_b152.sh`（钉 `414ec4c5`）复认 **PASS(12×REG48)**
+（卡 1~5 步已跑过，此处为 T-0 快门复认；REJECT ⇒ 停，绝不带基线形上板）。
+
+**开轮三命令、窗口预算、红灯四类表：全部照 §13 原文继续有效**（`--stage0`→`--stage0-pull`→`--stage1`，
+`W2_USER_NOD=YES` 唯一解闸凭据且 pull 同闸；GOLDEN_T=600/GTIME=700；全链标称 ≈10min、订 20min、硬上界
+≤23min；红灯 rc=2/rc=3 VOID 两腿/rc=4/回传 die 含补拉续跑——见 §13 表，一字未动）。
+**判词 PASS 形态**仍 = b144 三枚真档逐字段同款（`golden_replay_b144/`）。
+
+**钉表终版（v2，本节为唯一正本）**：驱动 `efa1fc1e`（v9）｜armcheck `414ec4c5`｜核对器 `24c78d24`｜
+判分器 `26dafa97`｜b118 真驱动 `e9029db5`｜overlay `395ad11b`（bake 形实物 `aae13f86`）｜
+GOLDEN_T=600｜GTIME=700｜卡 `GPU#6=c1c62524`｜NUMA=1。
+**边界**：编号停 17、`score_run` 零调用、`runs31/` 零写入、G11 不碰、冻结件未动。
