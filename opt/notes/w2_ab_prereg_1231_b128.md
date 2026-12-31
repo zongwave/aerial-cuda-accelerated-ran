@@ -192,3 +192,5 @@ fixture `109695bd`、d15 两枚 `51e544ff`+`c47c8edd`、卡 `GPU#6=c1c62524` 空
 判词 rc≠0 = 四件不齐或表坏，**勿信半截判词**。
 **跑完归档**：`verdict_stage1.txt`+四发 `provenance.txt`+`census.sqlite`×4 随证据入 `e2e_mock_b135/` 同级新证据目录（真数据勿混入 mock 证据）；
 P1"成立"才准谈阶段 2（`W2_STAGE2=YES` 另闸，另棒成文）。本页 §1/§6 判据一字未改；本页为流程文档，零新读数。
+
+**§12 补注（12-31 棒 140，开跑之前，0 板动作）**：argv 逐字审计落盘（`optwork/w2_ab_prereg_1231_b128/e2e_mock_b135/argv_audit_b140.txt`）——基准取 **b118 真驱动** `run_ulgap_b118.sh`(`e9029db5`) 而非 prereg 示例行（示例行的 `-M 8,42,42` 是旧形，真驱动为 `-M 92`，与 W2 逐字符一致）；bench argv/nsys 头/env 尾段/numactl/TMPDIR/WARM=200/GTIME=700 全对齐，唯一差 = LD 头路径（§6 在册）。**一条未登记机制差补上**：b118 是双保险（内层 `timeout -k 10` + 外层 watchdog 杀组），W2 只留 watchdog——杀整组语义更强不更弱，但执行日须知 **GTIME 到点只有 VOID 文件一个信号，没有 timeout 退出码可看**（VOID 在 = 已杀整组，该发作废）。
