@@ -50,3 +50,9 @@
 
 ## 4 停止规则
 本批之后这条线只有三种收法：C3.1 命中 ⇒ 登记候选 17 与其折算上限，**开工属 kernel 改动，须另立臂 + C++ wrapper 编译 + 板级最小测试，不在本批授权内**；C3.2 命中 ⇒ 判死；C1/C4(c) 命中 ⇒ 永久停止。读数之后不改阈值、不改 C1 发数、不为同一问题买第二发。
+
+## 5 勘正（**写于任何新读数之前**；本批 C0~C6 与四个阈值一字未动，判定不受影响）
+- **§0 那张静态表的"访存"列低估了**：清点器 `optwork/pusch_dlsass_1231_b122/sass_census_b122.py` 的访存名单里只有 `STG`，**漏了 generic store（SASS 里写作 `ST.E*`）** ⇒ 这些条落进了"其他"。
+  修正后的正确值（工装 `optwork/pusch_memwidth_1231_b123/sass_width_b123.py`，同一份输入可复算）：`eqMmseSoftDemapKernel` 访存 **2,073 条 = 5.8 %**（原印 5.4 %）｜`fused_dl_rm_and_modulation<0>` 访存 **2,961 条 = 6.0 %**（原印 5.7 %）。同一次复算还看到 `fused_dl` 里有 **129 条 shared 原子**（`ATOMS.CAST.SPIN` 117 + `ATOMS.OR` 12），已另立一页 `opt/notes/dlatom_offline_1231_b123.md`。
+- **为什么不改判**：本页 §2 的 C1/C2/C3/C4 全部只吃 **ncu 的动态列**（`gpu__time_duration.sum`、`sm__sass_thread_inst_executed_op_*`、`sm__inst_executed_pipe_*`），静态那一列只是 §0 的立项依据 ⇒ 棒 122 的判定（一颗延迟墙、一颗灰带）与 `verdict_out_b122.txt` 的每个数**一个字都不受影响**，也不重跑。
+- 登记为本会话**自误第 14 条**：与第 12/13 条同族——**工装的口径本身也要过一遍对账**（这次是操作码分类表少了一项，而且是"写"侧那一半）。
