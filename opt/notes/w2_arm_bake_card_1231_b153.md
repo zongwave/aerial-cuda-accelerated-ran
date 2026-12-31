@@ -27,6 +27,8 @@
 **红线：`build_repro.sh` 尾参 `-DCH_EST_MN_PRE=48` 禁用**——只落 CMakeCache 不进 nvcc（`build_run1_reject.log`
 实锤：rc=0 实为基线形）。configure 后保险一查：`grep -r CH_EST_MN_PRE <臂build>/**/flags.make` 应为空
 （bake 形宏在源码不在 flags，本查专抓"想用尾参"的 run1 形）；终裁在第 4 步 armcheck，不在 grep。
+保险查可照抄形（棒 154 修——原写的 `grep -r … **/flags.make` 依赖 globstar，非通用可粘贴）：
+`find <臂build> -name flags.make -exec grep -l CH_EST_MN_PRE {} + ; echo rc=$?`　# 期望：无输出（rc=1）
 
 ## 3 全量构建（.30，CPU，≈8 min @JOBS=64 nice10）
 `BUILD=<臂build> JOBS=64 nice -n 10 bash opt/scripts/build_repro.sh lib`（模板件同 §0 末行）。
@@ -44,10 +46,13 @@ TU 哈希，b132 已归因）；ldpc 库 `differing=0`（361 核）；
 `artifacts_md5.txt` / `res_usage_full.txt` / 两份 sassmulti 输出 / armcheck 打印，格式对齐
 `build_rehearsal_1231_b132/` 在册件即可。
 
-## 6 执行日段（解闸后；碰板）
-两枚 .so 原样 scp 到板 `$P/libs/w2ab/` → **在板端**对部署后产物跑 `armcheck`（防 scp 半路断/串树）→
-`md5sum libcuphy.so libcuphy_ldpc.so` 板端输出原样两行落驱动机 `optwork/w2_ab_prereg_1231_b128/board_run/new_arm.md5`
-（驱动 `read` 吃的就是 `md5sum` 原生格式）。**红线：别拿 scratch 的 `d432b13c` 预填**——匿名命名空间 TU 路径哈希，
+## 6 执行日段（解闸后；碰板）【棒 154 完整性回审改写】
+两枚 .so 原样 scp 到板 `$P/libs/w2ab/` → `md5sum` **本地**产物（即第 3 步原始件）输出原样两行落驱动机
+`optwork/w2_ab_prereg_1231_b128/board_run/new_arm.md5`（驱动 `read` 吃的就是 `md5sum` 原生格式）。
+**机理（为何本地导出而非板端导出）**：驱动远程门验"板端 libs/w2ab md5 == new_arm.md5"——本地导出时
+该门验的臂语义 = 第 4 步 armcheck PASS 的同一枚臂（语义传递闭包），且 scp 半路断/串树恰被该门 die rc=2
+强制抓住；若从板端产物导出则门退化为自证（棒 152 §16 抓的正是这个形）。板端复跑 armcheck **降级为
+可选第三层**：在册无板上必有 `cuobjdump` 的实证（b122 SASS 转储系本地半区口径），不得当前置。**红线：别拿 scratch 的 `d432b13c` 预填**——匿名命名空间 TU 路径哈希，
 跨目录必不等（§9 原文）；new_arm.md5 与产物同源属自证，语义真伪由第 4/6 步 armcheck 双向把门（§16）。
 此后交回驱动线：T-0 预检（w2 页 §13）→ `--stage0` → `--stage0-pull` → `--stage1`，wuyi 不再介入。
 
