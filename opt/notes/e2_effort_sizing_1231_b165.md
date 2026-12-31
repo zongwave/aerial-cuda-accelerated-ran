@@ -75,3 +75,12 @@ b145 §1 给 E2 贴价时唯一没定的是 **wuyi 离线结构重写的工时�
 - **序的建议（非裁决，wuyi 立项终裁）**：形乙射程小且不触既有地雷面。
 **⑤ 位不变前提逐行实证（升级 §3 与 commit 账里的"读感"为实证）**：`rmFuseScatter`（:3640~3672 全文读毕）写集=每线程 `f(tid0)` 的散列（`s2MapTid`→`derate_match_fast_calc_modulo`→`row[outIdx]`），无 smem/无原子/无跨线程归约；tid0 值集=(freq,sym,layer) 唯一元组，E2 只改"哪个线程何时算"不改值集 ⇒ **写集恒等、逐位不变**。:3653~3658 `threadIdx.x==0` 诊断写语义="至少一线程执行过"，y 映射变化不影响其触发。`tDataEqDft`(:4250)/`tDataEq`(:4264) 同理（按 (freq,sym) 张量独立写）。
 **边界追加**：本节仍纯离线只读——不立项、不买窗、编号停 17、`score_run.py` 零调用、`runs31/` 零写入、G11 不碰、零新读数。
+
+## 8 地雷可达性溯源与升级（棒 168 增补，只读零新读数）
+对 §7.③ 只注未修的既有地雷补**可达性与危害定级**（有界溯源，不再扩面）：
+1. **参数来源**：`kernelSelOption`=主机 API 参数（`cuphy_api.h:186`，缺省 0=PUSCH_ALL）；本仓唯一显式置 3 的点=测试台调试档 `datasets.cpp:1055`（`kernelSelMode==3`="pipeline without soft-demapper, de-rate match, and FEC" 剖析变体，且强制 UCI off `pusch_rx.cpp:1047~1051`；debug 缓冲仅 7_2_A `:1147`）。
+2. **分支级可达=已证，全链端到端未测（纪律不测）**：`NO_SD_DERATE` 支路就在 `eqMmseSoftDemap` 同一 launcher 内（`channel_eq.cu:5947~5978`）且经 :6036 吃 `softDemapKernelLaunchGeo` ⇒ 组合 `kernelSelMode=3 + nLayers==2 + 非7_2E + S2_FOLD 缺省 ON` 无互斥门，直达 eq-only 体。
+3. **危害定级升级（比 §7.③ 更重）**：fold 形（grid.y=1、x=24）喂给 eq-only 体=**①层 1 全丢**（`layerIdx=blockIdx.y` 恒 0）+ **②静默脏写**——:4281~4469 全文普查**无 x 边界守卫**（仅 PRB/layer/sym 三道早退），`FREQ_IDX=threadIdx.x`=12..23 越本块 12 音元、拿本块系数写**下一 PRB 真实音元**（`GMEM_ABS_WR_FREQ_IDX` 无界；smem 侧 `sC[..][..][FREQ_IDX]` 维 26 恰容 24 不 OOB）。非崩溃、非 NaN——**静默错值，比崩溃难查一档**。
+4. **升级报口**：属上游 aerial-cuda 侧调试档正确性地雷（S2 v10 机制自带，交付 mode0/本线 W2/E2 均不踩）。**处置不归本线**（无板写权限、不碰交付码），本棒只把"理论注记"升级为"分支级已证可达+静默脏写级"供用户/wuyi 知悉。
+5. **与形乙的顺带联动（登记非代裁）**：形乙谓词若同时 gate **既有** fold 形状（同一现成分支多一行），则 E2 形乙变体顺带封死本地雷——立项时 wuyi 可择。E2 价签不动（增量=一行谓词）。
+**边界追加**：仍纯离线只读，不立项不买窗；编号停 17、`score_run.py` 零调用、`runs31/` 零写入、G11 不碰、零新读数。
