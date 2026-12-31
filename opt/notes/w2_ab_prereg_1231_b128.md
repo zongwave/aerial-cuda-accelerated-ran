@@ -208,3 +208,47 @@ P1"成立"才准谈阶段 2（`W2_STAGE2=YES` 另闸，另棒成文）。本页 
 **§12 勘正七续×5（12-31 棒 147，开跑之前，0 板动作）**：并掉执行日最后一个手工环——驱动升 **v7**（换钉 `84b9530b→660760c2`）：新子命令 `--stage0-pull` = scp 回传 `runs31/wr2g0` → 自动跑 `--stage0-verdict`（同闸 `W2_USER_NOD=YES`；本地已有 `board_run/wr2g0` 即 die，防新旧档案混淆；回传失败指路"板端原件还在可重试"）。**执行日开轮序列自此全命令化**：`--stage0` → `--stage0-pull` → `--stage1`，无人工敲判分。mock 回归七项全绿（`e2e_mock_b135/b147_suite_final.log`，含重复-pull 负控与 pull 档案直对拍）；生产树 selftest rc=0。§1/§6 判据一字未改、零新读数、编号停 17、score_run 零调用、runs31/ 零写入（mock 树除外）、冻结件未动。
 
 **§12 勘正七续×6（12-31 棒 148，开跑之前，0 板动作）**：b146 同类残留补刀——v7 的 stage1 回传是 `$SCP_CMD … && say`，**scp 失败只沉默不进 die**，会把后面板发烧在丢档的链上（b135 的四件 `-s` 门要到判词前才拦）。驱动升 **v8**（换钉 `660760c2→0666d51c`）：回传失败 ⇒ die 整案停 + 指路"板端原件 `board_run/$TAG/census.sqlite` 还在，可补拉后从该发续"；--dryrun 计划行同步对齐三命令形态（含 GOLDEN_T=600 与两类即停）。mock 回归：正控全链绿；负控 `MOCK_SCP_FAIL=1` ⇒ 首发完成回传失败即停、后续零烧（`e2e_mock_b135/b148_suite_final.log`）。**执行日红灯速查自此三类即停：die rc=2 身份/闸/重复拉｜die rc=3 VOID 超时｜die rc=4 导出坏｜回传失败 die（含补拉续跑指路）**。§1/§6 判据一字未改、零新读数、编号停 17、score_run 零调用、runs31/ 零写入（mock 树除外）、冻结件未动。
+
+## 13 勘正八（12-31 棒 149，开跑之前，0 板动作）：执行日快照 = v8 终形（§12 正文自此停更，执行日只查本节）
+**为什么再来一节**：§12 正文是 b137 原稿，其后 b140/143/144/146/147/148 六条勘正把它的操作动作改了个遍
+（开轮序列全命令化、GOLDEN_T 1800→600、VOID 升 die、scp 失败升 die、dryrun 对齐）。执行日 30 分钟内不该
+让人翻六条补注拼现形——**执行日只查本节**。本节 = §12 正文 + 六条补注的纯复述合成，零新判据、零新读数；
+与 §12 正文或补注冲突处**一律以本节为准**；§1/§6 判据一字未改。
+
+**T-0 预检（解闸后第一步；全部只读；任何一条红 = 先汇报再议，不开轮）**——四条沿用 §12 正文，钉按 v8 更新：
+① 驱动机 `bash ~/wzong/workspace/airan/optwork/w2_ab_prereg_1231_b128/run_w2ab_b134.sh --selftest` rc=0
+（驱动钉 = **v8 `0666d51c`**；内含核对器 `24c78d24`／判分器 `26dafa97`／b133 负控判词链三件）；
+② `board_run/new_arm.md5` 在位且两行格式（libcuphy.so + libcuphy_ldpc.so 各一行 md5）；
+③ wuyi 立臂操作卡照 §12 正文③ + §9 b132 操作学（源码 bake 唯一正路；全量 build rc=0；普查 12 枚为臂真身；
+别拿 scratch 的 `d432b13c` 预填）；
+④ 板端只读六钉（远程 gate 会全核）：bench `82f41c66`、run31 壳 `35c1b051`、vectors `be50b5b7`、
+fixture `109695bd`、d15 两枚 `51e544ff`+`c47c8edd`、卡 `GPU#6=c1c62524` 空闲（NUMA=1）。
+
+**开轮序列 = 三条命令**（解闸凭据 `W2_USER_NOD=YES` 唯一；**pull 也碰板，同闸**；双锁 `/tmp/gpu6.flock`+`/tmp/dev6.lock` 驱动内握）：
+```bash
+export W2_USER_NOD=YES
+D=~/wzong/workspace/airan/optwork/w2_ab_prereg_1231_b128/run_w2ab_b134.sh
+bash $D --stage0        # golden 轮 wr2g0（K=50，50cells，看门狗 GOLDEN_T=600）
+bash $D --stage0-pull   # scp 回传 + 自动位级判分；PASS（G1 四件齐）才放行
+bash $D --stage1        # 四发 ABBA(B1,N2,N3,B4) → 自动判词 verdict_stage1.txt
+```
+- `--stage0`：golden 轮 rc≠0 **不** abort（判分不看 run.log）；但 VOID ⇒ **die rc=3 整案停**。
+- `--stage0-pull`：本地已有 `board_run/wr2g0` ⇒ die（防混档，先移走）；判分 PASS 形态 = b144 三枚真档
+  （`golden_replay_b144/`）逐字段同款；判分 rc≠0 驱动内嵌同闸 ⇒ 纪律上到不了 `--stage1`。
+- `--stage1`：逐发 gate（bench/run31/判分器/fixture/vectors 身份 + 臂指纹 NEW1/NEW2 对 new_arm.md5 + NUMA），
+  任一 die 即整案停；四发齐后自动出判词（`w2_nsys_ab_b128.py`，pipefail，勿信半截判词）。
+
+**窗口预算（b146 实测锚）**：golden 实测 157s + 四发 ≈80s/发 ⇒ 全链标称 ≈10min；**订 20min 窗**；全坏最坏硬上界 ≤23min 必释放。
+
+**红灯速查（v8 终形：四类全部整案停，无一类沉默续跑）**：
+| 信号 | 含义与处置 |
+| --- | --- |
+| die rc=2 | 身份门不过 / 双锁被占 / 缺 `new_arm.md5` 或格式坏 / `W2_USER_NOD` 未给 / 本地 `wr2g0` 重复拉 |
+| die rc=3 | VOID 超时（stage0=GOLDEN_T=600s、stage1=GTIME=700s，**两腿均 exit 3**）⇒ 该发作废、整组已被杀；**到点只有 VOID 文件一个信号，没有 timeout 退出码可看**（b140）；查 nvidia-smi 残留 |
+| die rc=4 | sqlite 导出坏 |
+| 回传失败 die | scp 半路断 ⇒ 整案停；板端原件还在（stage0=`runs31/wr2g0`、stage1=`board_run/<TAG>/census.sqlite`），补拉后可从该发续（b148） |
+
+**读数口径唯一正本仍是 §6**（P0 `|Δ|med≤2.0us`；P1 四档：≤−8 成立 / (−8,−3] 灰带 / >−3 判死 / <−25 不计分且 C4d 查仪表）——本节一字未改，只指路。
+**跑完归档**：`verdict_stage1.txt` + 四发 `provenance.txt` + `census.sqlite`×4 入 `e2e_mock_b135/` 同级新证据目录（真数据勿混 mock）；P1"成立"才准谈阶段 2（`W2_STAGE2=YES` 另闸，另棒成文）。
+**钉表（v8）**：驱动 `0666d51c`｜核对器 `24c78d24`｜判分器 `26dafa97`｜b118 真驱动 `e9029db5`（argv 基准）｜GOLDEN_T=600（b143 钉）｜GTIME=700｜卡 `GPU#6=c1c62524`｜NUMA=1。
+**边界**：零新读数、`score_run` 零调用、`runs31/` 零写入、候选编号停 17、G11 不碰；本页 §1/§6 判据一字未改。
