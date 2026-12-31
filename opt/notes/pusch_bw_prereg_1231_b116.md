@@ -1,0 +1,56 @@
+# 预登记（出数前落盘并 push）：K=54 撞墙时到底是"排队"还是"带宽"——ncu 序列化取 DRAM 字节台账（12-31 棒 116）
+
+> 口径：单张 L20（GPU#6 `GPU-c1c62524-5cd8-24f0-78c7-1a0b7f8562ec`，只认 UUID）｜不改精度｜**不改 CMCC 冻结配置**（冻结件 `cmcc/pp54_a103_pool92_x_q56s36K50_qH.yaml = 109695bd`，一字不动；vectors 只读在册正本）｜
+> **本批 DIAGNOSTIC：ncu 序列化 ⇒ 墙钟与容量轮不可比，不判分、不写 `runs31/`、不产生轮形状 ⇒ 不进任何交付分母、不产交付 PASS、臂表与交付档一字未动**
+> （判定权唯一 = 板上 `tools/score_run.py` = `31797b94`，本批一次都不调用；升 K／换臂／登记 D15 = 用户裁定，清单 G11）。
+> 臂 = `d15`（`51e544ff`+`c47c8edd`）｜bench `82f41c66`｜**时钟全程不动**（boost 口径，`--clock-control none`，不锁频不解锁）｜两把锁都握（`/tmp/dev6.lock` + `/tmp/gpu6.flock`）。
+> 产物只在 `optwork/pusch_bw_1231_b116/`（板端与本机同名目录）。
+
+## 0 这一发买什么、为什么
+棒 115 把墙判到"并发排队"，但留下一条它自己承认分不开的口子（结果页 §3③ 与 §5.3）：
+own-work 上界 ≈4113 µs = 窗口 5006 的 **0.82** 里，**DL 那 2307 µs 是含等待的读数**（没有 DL 独占腿），而并发下核自身也会因带宽／缓存争用变慢 ⇒ **0.82 可能其实逼近 1**。
+"排队"与"带宽"这两句话给出的**下一步动作完全相反**：前者说减并发／改结构，后者说减 DRAM 字节（融合、降中间量、换数据布局）。
+本批要买的就是把这两条分开的**唯一一条实测路**：ncu 序列化（独占 GPU、逐核重放）取三样在册缺的东西 ——
+**每颗核的 `dram__bytes`**、**`lts__t_bytes`**、**`dram__throughput` 占峰值比**，配一份可信的**序列化时长**（并发等待被结构性排除）。
+
+发射次数与每图案发射数**不新采**，直接用棒 115 在册普查（K=54 一发 = 4 个图案 ⇒ 每图案发射 = `Instances/4`，探针与空转类剔除），
+靶单 = `optwork/pusch_step_1231_b115/census_tab_out_b116.txt`（24 颗核，`census_tab_b116.py` `bb73881c` 可复算）。
+
+## 1 判据（出数之前写死，事后不许改口径）
+1. **采集门（不过则本批只报"采不到"，不做任何归因）**：≥ 20 颗核拿到 `dram__bytes` **且** `gpu__time_duration`；
+   且分组覆盖 —— DL 组 ≥3 颗（`fused_dl_rm_and_modulation`／`crcDownlinkPdschCodeBlocks`／`crcDownlinkPdschTransportBlock`／`ldpc_encode_in_bit`／`fused_dmrs` 里任三）、
+   UL 组 ≥6 颗（`ldpc2_BG1_algo103_tb`／`eqMmseSoftDemap`／`chEstFilter`／`windowedChEstPre`／`noiseIntfEst`／`de_rate_matching_global2`／`crcUplinkPusch*` 里任六）、PRACH 组 ≥2 颗。
+2. **口径自证门**：对每颗核用 `dram__bytes ÷ duration ÷ (dram__throughput_pct/100)` 反推峰值带宽 `P_emp`，取**中位**；
+   须落在 **700~1050 GB/s**（L20 标称 864 GB/s）⇒ 说明 `pct_of_peak` 那列可信；
+   偏出该带 ⇒ 该列判"不可信"，§3 只按标称 864 GB/s 单口径算，且**不许**再用 pct 列做任何反推。
+3. **主判据（带宽需求比）**：`R_bw = Σ_k (每图案发射数_k × dram__bytes_k) ÷ 5006 µs ÷ 864 GB/s`（发射数用 §0 那一列，一字不改）。
+   - **`R_bw ≥ 0.85` ⇒ 判"带宽主导"**（减 DRAM 字节是靶子）；
+   - **`R_bw ≤ 0.60` ⇒ 判"排队主导"**（活不满窗口，SM 在等）；
+   - 落在 `(0.60, 0.85)` ⇒ **两个机制都在**，分开报数，**不许合并成一句话**。
+4. **own-work 复核（`T_ser = Σ_k 每图案发射数_k × 序列化时长_k`）**：这条是把棒 115 那个 0.82 界的 DL 折扣换成实测 ——
+   - `T_ser ≤ 4113 µs` ⇒ own-work 界**成立且更硬**（"活没填满窗口"从乐观界升成读数）；
+   - `4113 < T_ser ≤ 4606 µs`（= 0.92 × 5006）⇒ 窗口比 0.82 更满但**仍没满** ⇒ 排队仍是主因，只是余量比说的小；
+   - `T_ser > 4606 µs` ⇒ **"活没填满窗口"降级**（并发把核自己压慢了，被证实）。
+5. **减活靶子排序（只登记，不设为判据）**：每颗核印 每图案 µs／DRAM bytes 每图案／L2 bytes 每图案／`sm__throughput` pct／DRAM bytes per µs，按每图案 µs 降序；这张表是给"减 128~212 µs"那笔额度用的候选清单。
+6. **停止规则**：单组超 **5 min** 或 rc≠0 ⇒ 该组作废并记"采不到"（不许重试成第二套口径）；整批超 **25 min** ⇒ 收摊；
+   任一硬门（bench 身份／UUID／卡上有外来进程／任一锁被占）不过 ⇒ **不起跑**。
+7. **不做什么**：不锁频（历史 ncu 工装按 yaml `freq: 1980` 锁频那套本批**不用**，因为要的是与容量轮同时钟的字节台账）；不动 `clocklog31.sh` 与 `pcie_dev6_watch` 两支只读监测；不写 `runs31/`；不改 vectors 正本（只读 `vectors-54.yaml` = `be50b5b7`）。
+
+## 2 配方（写死）
+- 分组：24 颗核按靶单量级并成 **6 组**，每组 ≤4 颗；每组一次 ncu 调用，`-k` 用正则交替，`--launch-count 8`，`--kill`（采够就掐 target —— 与 `tools/ncu_ul_1223.sh` 同一个理由：kernel replay 会把每次 launch 重放很多遍，按真实 launch 全采会吃掉整个板窗）。
+- 指标（一次给全，五个）：`gpu__time_duration.sum`／`dram__bytes.sum`／`dram__throughput.avg.pct_of_peak_sustained_elapsed`／`lts__t_bytes.sum`／`sm__throughput.avg.pct_of_peak_sustained_elapsed`。
+- 时钟：`--clock-control none`（ncu 缺省会自己锁到基频，那样取到的占比就不是交付口径）。
+- bench 参数照抄在册轮 `launcher_cmdline`（`-r 1 -w 10000 -u 5 -d 0 -m 1 -B -K 1 --P --G --b --g --M 8,42,42 -L --R -n --U --D`，`numactl --cpunodebind=1 --membind=1`，`CUDA_VISIBLE_DEVICES=6`），档位 **K=54**（撞墙那一档；K=53 不买，因为本批判据全是单档比值口径）。
+- 每组产物：`optwork/pusch_bw_1231_b116/gNN/metrics.csv`（`--csv --page raw`）+ `cmd.txt`（含 ncu 版本、正则、md5）+ `driver.log` 时间戳；
+  汇总与判据核对器 `ncu_bw_verdict_b116.py`（**成文于开跑之前**，只读 CSV 与靶单，不碰板）。
+
+## 3 反向预言（作废条件，写在开跑前）
+- (a) 若 **`R_bw ≥ 0.85`** ⇒ 棒 115 结果页 §3③ 那句"被填满的是排队"要**降级**，下一发该问的是 DRAM 字节（融合／降中间量／布局），不是调度与并发 ⇒ 结果页须明写"带宽先行"。
+- (b) 若 **`T_ser > 4606 µs`** ⇒ "活没填满窗口，被填满的是排队"**整句作废**，改判"并发下核自身变重"，减活额度那笔数要按序列化时长重算。
+- (c) 若 §2 门反推的 `P_emp` 中位偏出 700~1050 GB/s **且** `R_bw` 落在 0.60~0.85 ⇒ 本批只算"取到了一份 bytes 台账"，**两个方向都不许判**，也不许写"带宽不是主因"。
+任一条触发都在结果段照印，原文不删。
+
+## 4 已知会混淆读者的三件事（先声明）
+- **ncu 时长是"独占、序列化、逐核重放"下的时长**，不是容量轮里的墙钟，也不是通道时长（通道时长含排队）⇒ 三者不可互换；本批只拿它做 own-work 与字节台账。
+- `prach_search_pdp` 在棒 115 的 nsys 里出现过 1360.8→772.8 µs 这种物理不可能值 ⇒ 那份普查的**时长**列不可信，本批的 `T_ser` 正是为了替掉它；但**发射次数**与 grid 两列可信，所以靶单照用。
+- 探针/空转类（`convert_kernel`／`delay_*`／`get_sm_id_kernel`／`get_ptimer_kernel`／`graphs_empty_kernel`／`*Rssi`）**一律剔除**：它们量级上占 99.9 % 的 nsys 总时长（`convert_kernel` 864 次 × 51 ms），但那是等待本体，不是 GPU 活。
