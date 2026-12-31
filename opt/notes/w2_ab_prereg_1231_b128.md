@@ -174,3 +174,21 @@ G1 四件齐才解 --stage1；只读本机档案，无需解闸）+ selftest 增
 stage1 回归 DRIVER_RC=0。操作学一条：selftest 的 $W 随 AIRAN_P 解析，mock 树缺 negctrl_b133 会假红（软链即愈，非驱动缺陷）。
 驱动 md5 再换钉 `0efafe96 → e315662f`。至此"点头→stage0→位级判分→stage1→P1 判词"每一环都有离线实证；板上仅剩
 真臂真卡实测一项。零在册读数、编号停在 17、score_run 零调用、冻结件未动。
+
+## 12 勘正七（12-31 棒 137，开跑之前）：执行日一页 runbook（0 板动作；把"点头后 30 分钟"压成查表）
+**T-0 预检（解闸后第一步；全部只读，任何一条红 = 先汇报再议，不开轮）**：
+① 驱动机 `bash …/run_w2ab_b134.sh --selftest` rc=0（核对器 `24c78d24`/判分器 `26dafa97`/b133 负控判词链三件）；
+② `board_run/new_arm.md5` 在位且两行格式（缺 = 等 wuyi 立臂，见③）；
+③ **wuyi 立臂操作卡**（板上，一次）：D15 快照副本 + `ov_w2`(`395ad11b` 原样) + arm 形**源码 bake**（b132 操作学：
+cmake `-D` 不进 nvcc flags，宏唯一正路是 bake）→ 全量 `build_repro.sh lib` rc=0 → **以普查 12 枚为臂真身**、
+臂支产物两枚 .so 的 md5 落 `board_run/new_arm.md5`（**别拿 b132 scratch 的 `d432b13c` 预填**——匿名命名空间 TU 路径哈希，跨目录必不等）；
+④ 板端只读六钉（远程 gate 会全核，先手核一遍免浪费窗口）：bench `82f41c66`、run31 壳 `35c1b051`、vectors `be50b5b7`、
+fixture `109695bd`、d15 两枚 `51e544ff`+`c47c8edd`、卡 `GPU#6=c1c62524` 空闲（b124/12-31 在册复测仍为这张，主机更换未动卡）。
+**开轮序列（解闸凭据 `W2_USER_NOD=YES` 唯一）**：`--stage0`（golden 轮 rc≠0 不 abort——查板端 `runs31/wr2g0/run.log`，
+判分反正不看 run.log）→ scp 回轮目录 → `--stage0-verdict <轮目录>` G1 四件齐 → `--stage1`（四发 ABBA，看门狗 GTIME 内联，
+任一 die 整案停）。**读数口径唯一正本 §6**：P0 `|Δ|med≤2.0us`；P1 ≤−8 成立/(−8,−3] 灰带/>)−3 判死/<−25 不计分（C4d 查仪表）。
+**红灯速查**：die rc=2 = 身份门/锁占/缺 new_arm.md5/W2_USER_NOD 未给｜die rc=4 = sqlite 导出坏｜
+`VOID_over_*` = 超 GTIME 整组已杀（该发作废，查 nvidia-smi 残留）｜"回传缺 X.sqlite" = scp 半路断（板端 `board_run/X/` 原件还在，补拉即可）｜
+判词 rc≠0 = 四件不齐或表坏，**勿信半截判词**。
+**跑完归档**：`verdict_stage1.txt`+四发 `provenance.txt`+`census.sqlite`×4 随证据入 `e2e_mock_b135/` 同级新证据目录（真数据勿混入 mock 证据）；
+P1"成立"才准谈阶段 2（`W2_STAGE2=YES` 另闸，另棒成文）。本页 §1/§6 判据一字未改；本页为流程文档，零新读数。
