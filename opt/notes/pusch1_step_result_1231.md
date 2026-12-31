@@ -47,6 +47,10 @@
 | prio_k54 | 12:44:30 | 同上 | **905.44／913.15** | 1023.4 | 82.7 | 439.92／**973.83** | 0.958 | PDSCH −598.8 |
 
 配额栏顺序 = PDSCH／PRACH／PUSCH 的 SM count，来自每发 buffer **自印**的分配表（§1.4 要求的生效凭据：s1 两发都打印 `PDSCH … SM count: 32`）。
+> **每发配置身份（`optwork/pusch_step_1231_b115/healthcheck_b115.log` 在册）**：控制组两发的 vectors 副本与在册正本**逐字节相同**
+> （`vectors-53.yaml = 12db0040`／`vectors-54.yaml = be50b5b7`）⇒ §1.1 校准门比的是同一份配置，差的只有 harness 包装；
+> 八份派生副本 md5 —— s1 `ecb99897`／`f463f065`｜s2 `628bb826`／`1bf05b6d`｜prio `bec68afd`／`c3eca0c8`｜ulonly `16cd260f`／`33973688`；
+> bench = `82f41c66`（收摊复测同值），冻结件 `109695bd`（收摊复测同值），`runs31/` 里含 `b115` 的目录 = 0（本棒确实没写轮）。
 离线件（0 板窗）：`ladder_mean_out_b115.txt`（六档逐槽均基）／`density_out_b115.txt`（窗口占用密度）／`grid_out_b115.txt`（nsys 的 grid 对比）／`diff_k53_k54.txt`（核级普查差）／`elastic_out_b115.txt`（弹性数）。
 
 ## 3 三条硬读数
