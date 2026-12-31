@@ -95,3 +95,30 @@ b121 §6 / b122 §6 停的是"算得更快"族的**板窗追问**；b127 以 0 �
 **机理**：能改算术语义的重写（FP 收缩、fast_math 改写、归约次序）全部发生在**前端**（nvcc/前端优化器 → PTX），而 `__maxnreg__` 是 **ptxas 层的资源 directive，前端不可见** ⇒ 两版的 PTX = 同一份指令流与语义 ⇒ ptxas 侧只会发生寄存器分配/溢出/调度差异，而这些按编译器契约不改数值。**结论**：`[ref_check 50 cells]` 在 W2 上 FAIL 的先验被压到"编译器违约"量级 ⇒ **阶段 0 的 ref_check 保留为程序性复核（仍先跑、仍一票否决），但 W2 赌注现在只剩纯计时一问**（P1）。
 **顺带登记（防后来者重走）**：曾评估"本机 `.30` GPU 上跑配对 A/B"路线——`nvidia-smi` 实测 **8×L20 全部被团队 vLLM 推理后端占满**（每卡 ~45 GB、util 100 %），本地 GPU A/B 路当前不成立（资源问题，非授权问题；且干扰自用的 inference 后端属自伤）。**E2 亦不做伪骨架探针**：`rmFuseWriteTile` 的线程-单元映射是 312T↔8×13×3 的一一刚性映射（`channel_eq.cu:3577~3589`），半环探针必须真改 `eqMmseSoftDemapKernel_v4` 的环结构，假骨架只会出误导性的 REG 数 ⇒ E2 维持 b127 §9 格 A 规格（wuyi 工时），无离线捷径。
 **判据一字不改**：阶段 0→1→2、P0/P1/确证、C0~C6 全部维持；本节只继续削先验、不预支结论。
+
+## 9 勘正四（12-31 棒 132，开跑之前）：立臂预演——W2 臂的**全量构建 + 逐核普查**已在 CPU 上真跑过一遍（0 板窗）
+**动机**：b128~131 的干净性证据都停在**单文件探针**（cubin/PTX 层），"点头→上板"链上还剩一处可能现挂现修的
+风险 = 打过 overlay 的臂树**全量 configure→编译→链接**从没真跑过。本棒把它挤掉：D15 快照 `src` 只读 →
+optwork scratch 副本 → `ch_est.cu` 原位覆盖为在册干净补丁 `ov_w2`（`395ad11b` 一字未改）→ 树内
+`opt/scripts/build_repro.sh lib` 全量出臂。**结果 `rc=0`**（19:15:28Z→19:23:24Z，JOBS=64；gate b `.dynsym`
+S2 旋钮命中 2/2；产物 `libcuphy.so` = `d432b13c…`、`libcuphy_ldpc.so` = `28d82a4c…`）。
+
+**弯路登记（对 wuyi 立臂是硬操作学）**：`build_repro.sh` 尾参 `-DCH_EST_MN_PRE=48` 只落进 CMakeCache
+（`CH_EST_MN_PRE:UNINITIALIZED=48`），**不进 `flags.make`/nvcc** —— 第一次 run 实为基线形（`build_run1_reject.log`
+当场用 `grep NOT_IN_FLAGS` 抓出并中止）。宏进全量构建的唯一正路 = **源码 bake**（c12 先例"分支即臂、字面量
+进源码"；`configure_repro.sh` 的复现口径本就拒绝命令行第二个真值）。本次 scratch 形 = overlay 头 + 4 行
+`#ifndef CH_EST_MN_PRE→48` 兜底（scratch 文件 `aae13f86`；正本 overlay 未动）。
+
+**普查门对拍**（vs 1230 在册 base 同树同工具链，`opt/tools/sassmulti.py`）：`libcuphy.so` kernels=1082，
+naive differing=152，拆两堆——① 真差异 **12 枚全部** 是 `windowedChEstPreNoDftSOfdm`（2800~4216 → +136~+288
+条静态指令，方向与 §7 溢出普查一致）；② 其余 140 = **70/70 对称**的 name-only 伪项，计数多重集逐枚相等
+（脚本核验 True），根因 = 匿名命名空间核的 mangled 名内嵌 nvcc TU 哈希（含编译目录），换臂目录必现，涉及
+的全是**未触碰 TU**（tensor_fill/tile/reduction/modulation_mapper/rng）⇒ 归因干净。`cuobjdump -res-usage` 对
+成品 .so：靶模板 12 实例 REG 直方图 = **48×12**，与探针口径在全库层闭合；ldpc 库 361 核 differing=0。
+**顺带一条对阶段 1 有用的操作学**：靶核名 `ch_est32windowed…` 非匿名命名空间、**跨臂目录稳定** ⇒ nsys 逐发射
+按名配对不受臂目录影响；匿名命名空间核名跨目录不稳（不在靶上，无涉）。
+
+**边界与判据**：本棒**不产生任何性能读数**（0 板窗、0 GPU 调用；`score_run` 零调用、`runs31/` 零写入、D15 树
+/臂表/冻结件一字未动、编号停在 17）；§1/§6 判据一字未改。至此"点头→上板"链前置**实物级零缺项**：
+wuyi 立臂只剩"切分支 + 按上述 bake 形提交 + 按 §2 配方上板"。过程件 = `~/wzong/workspace/airan/optwork/
+w2_ab_prereg_1231_b128/build_rehearsal_1231_b132/`（判词 `verdict_b132.txt` = `98730ec3…`，md5 全钉）。
