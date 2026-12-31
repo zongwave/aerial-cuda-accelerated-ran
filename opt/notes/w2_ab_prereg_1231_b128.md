@@ -194,3 +194,5 @@ fixture `109695bd`、d15 两枚 `51e544ff`+`c47c8edd`、卡 `GPU#6=c1c62524` 空
 P1"成立"才准谈阶段 2（`W2_STAGE2=YES` 另闸，另棒成文）。本页 §1/§6 判据一字未改；本页为流程文档，零新读数。
 
 **§12 补注（12-31 棒 140，开跑之前，0 板动作）**：argv 逐字审计落盘（`optwork/w2_ab_prereg_1231_b128/e2e_mock_b135/argv_audit_b140.txt`）——基准取 **b118 真驱动** `run_ulgap_b118.sh`(`e9029db5`) 而非 prereg 示例行（示例行的 `-M 8,42,42` 是旧形，真驱动为 `-M 92`，与 W2 逐字符一致）；bench argv/nsys 头/env 尾段/numactl/TMPDIR/WARM=200/GTIME=700 全对齐，唯一差 = LD 头路径（§6 在册）。**一条未登记机制差补上**：b118 是双保险（内层 `timeout -k 10` + 外层 watchdog 杀组），W2 只留 watchdog——杀整组语义更强不更弱，但执行日须知 **GTIME 到点只有 VOID 文件一个信号，没有 timeout 退出码可看**（VOID 在 = 已杀整组，该发作废）。
+
+**§12 勘正七补（12-31 棒 141，开跑之前，0 板动作）**：拿 §1 C0/C4c 对驱动 v2/v3 逐条过筛，**抓出三漏即补（驱动升 v4，md5 换钉 `e315662f→9f47f034`）**：① **numa_node 门整个缺失**（b118 逐字 `pci.bus_id`→sysfs `numa_node` 必须 =1——§1 C0 明列，v2/v3 没查）；② **C4c"每发时钟审计同带"无米下锅**——provenance 现落每发 SM 两点读数 `clock_pre/clock_post`（boost 不动钟，读数为证不读为盲）；③ nsys 版本行入 provenance（b118 格式）。mock 回归 stage0/stage1 rc=0（P1 判词链不动）、**负控 numa=0 ⇒ die 拒跑**；操作学一条：`${BUS#0000}` 剥域形态经 b118 板上实证，mock sysfs 桩目录名须用剥后名。§1/§6 判据一字未改、零在册读数、编号停 17、score_run 零调用、冻结件未动。
