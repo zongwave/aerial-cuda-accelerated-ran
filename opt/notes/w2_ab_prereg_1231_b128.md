@@ -162,3 +162,15 @@ w2_ab_prereg_1231_b128/build_rehearsal_1231_b132/`（判词 `verdict_b132.txt` =
 （修 = 按发改名 $TAG.sqlite + 判词前四件 -s 存在性门）。驱动 md5 换钉 `26725792 → 0efafe96`；证据落盘
 `optwork/w2_ab_prereg_1231_b128/e2e_mock_b135/`（README+两份 stage1 日志+判词）。残余风险收敛为一条：板上真臂
 真卡实测（①的"板"字面义）；③ K=50 形边界不变。零在册读数、编号停在 17、score_run 零调用、冻结件未动。
+
+**勘正六补记二（12-31 棒 136，开跑之前，0 板动作）**：mock 沙箱续跑勘出**判分器指路错误**——本页与驱动 stage0 原指
+`golden_verdict_repo_1228.sh`，但那支只吃**仓库自带壳**的 `summary.txt`+`provenance.txt`；stage0 用板端 `run31.sh`
+golden，写的是 `so_attr` ⇒ 正路判分器 = 在册 `opt/scripts/golden_verdict_1228.sh`（md5 钉 `26dafa97`，C1 rc 行身份 /
+C2 恰好 K 格+三子通道逐条 / C3 两颗 .so 臂身份 exact / C4 gpu_guard；golden_gate_1228.md §2 在册，selftest 24/24 在手）。
+误指不会假 PASS（_repo_ 支读不到 summary.txt 即 rc=2 fail-closed），但执行当天会当场卡壳。驱动升 **v3**：stage0 指路
+改正 + 新增本地子命令 `--stage0-verdict <轮目录>`（want_pair 唯一来源 = `board_run/new_arm.md5`；判分器 md5 硬门；
+G1 四件齐才解 --stage1；只读本机档案，无需解闸）+ selftest 增判分器在位检查。**mock 双向验证**：正控合成轮 ⇒ G1
+四件齐 rc=0；负控篡改 so_attr 的 .so 行 ⇒ G1 不过 rc=2（`e2e_mock_b135/stage0verdict_{positive,negative}_b136.log`）；
+stage1 回归 DRIVER_RC=0。操作学一条：selftest 的 $W 随 AIRAN_P 解析，mock 树缺 negctrl_b133 会假红（软链即愈，非驱动缺陷）。
+驱动 md5 再换钉 `0efafe96 → e315662f`。至此"点头→stage0→位级判分→stage1→P1 判词"每一环都有离线实证；板上仅剩
+真臂真卡实测一项。零在册读数、编号停在 17、score_run 零调用、冻结件未动。
