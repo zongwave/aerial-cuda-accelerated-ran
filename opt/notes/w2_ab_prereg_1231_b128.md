@@ -152,3 +152,13 @@ w2_ab_prereg_1231_b128/build_rehearsal_1231_b132/`（判词 `verdict_b132.txt` =
 ② shot 的超时只 `timeout -k 10` 到 nsys 一层，b118 外层"看门狗杀整个进程组"未内联——执行当天复用 b118 外层
 包裹或人盯；③ stage0 的 50-cells 位级门是 **K=50 形**（与 b108 D15 在册同形），K54 逐通道预算归阶段 2，
 别把 stage0 读成"K54 位级已过"。
+
+**勘正六补记（12-31 棒 135，开跑之前，0 板动作）**：驱动升 v2 —— 身份常量全参数化（含 FIX_MD5）、SSH/SCP 可替换、
+新臂指纹门（new_arm.md5 → env NEW1/NEW2 → 远程 gate 校验 libs/w2ab）、双锁（dev6.lock+gpu6.flock）、b118 看门狗
+杀进程组**已内联**（残余风险②解除）；mock 沙箱（/tmp stub ssh/nsys/golden）E2E 全链跑绿：--selftest/--stage0 PASS、
+--stage1 DRIVER_RC=0（四发+改名回传+判词链全行，合成 −14us→P1 成立；另证 C4d 上界护栏有效）。**mock 抓出 4 条
+真缺陷并已修**：FIX_MD5 硬编码；看门狗/setsid 继承锁 fd → 4 发连跑第 2 发必"锁被占"；看门狗继承 stdout →
+输出走管道时脚本卡到 GTIME 不 EOF；回传各发同名 census.sqlite 互相覆写 + sqlite3 对缺文件静默建空库 → 判词空
+（修 = 按发改名 $TAG.sqlite + 判词前四件 -s 存在性门）。驱动 md5 换钉 `26725792 → 0efafe96`；证据落盘
+`optwork/w2_ab_prereg_1231_b128/e2e_mock_b135/`（README+两份 stage1 日志+判词）。残余风险收敛为一条：板上真臂
+真卡实测（①的"板"字面义）；③ K=50 形边界不变。零在册读数、编号停在 17、score_run 零调用、冻结件未动。
