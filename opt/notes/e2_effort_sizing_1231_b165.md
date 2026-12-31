@@ -61,3 +61,17 @@ b145 §1 给 E2 贴价时唯一没定的是 **wuyi 离线结构重写的工时�
 
 ## 6 边界声明
 本页纯裁决材料：不立项、不写施工代码、不买板窗、不改阈值/臂表/冻结件；`score_run.py` 零调用；`runs31/` 零写入；G11 不碰；编号停 17；**零新读数**（全部证据=只读普查）。§5 档位为估计项，引用时须带此标。
+
+---
+## 7 形制决策点事实表（棒 167 增补，只读零新读数；对 §2.6/§3.4 的收口与勘正）
+**① 勘正 §3.4**："覆盖面=launcher 全实例族（含 72e）"**过量了**。72e 支路仅当 `split==PUSCH_7_2_E` 被选（:5987 起，选择宏 :5997/6009/6021），而 `softDemapKernelLaunchGeo` 的 fold 支路要求 `split!=PUSCH_7_2_E`（:5808）——**互斥，72e 恒走非 fold 几何，出射程**。
+**② fold 几何可达集 = 两具 device 体**（非一具）：
+- `eqMmseSoftDemapKernel_v4` :3803~4272（tile 用户，§2 七触点本体）——`kernelSelOption!=PUSCH_NO_SD_DERATE_MATCHING_FEC` 支路 :5929~5944 三 bitmask × debug 开关全走它（=**CMCC 交付档**，交付实例在册）。
+- `eqMmseEqualizationKernel_v4` :4281~4469（**非 tile**，纯均衡）——仅 `kernelSelOption==PUSCH_NO_SD_DERATE_MATCHING_FEC` 支路 :5947~5978 选它。它 `layerIdx=blockIdx.y`（:4294）、`FREQ_IDX=threadIdx.x`（:4339）、`DATA_SYMB_ABS_IDX=threadIdx.y`（:4340）——**与 fold 几何（grid.y=1、x=24）语义不兼容**。
+**③ 既有地雷登记（非 E2 引入，出射程只注不修）**：fold 开关是环境变量级全局 `S2_FOLD` **缺省 ON**（:3501~3520，"Delivered default = fold ON"），与 `kernelSelOption` **无互斥** ⇒ 今天 `NO_SD_DERATE + 2 层 + fold 缺省 ON` 组合已把 fold 几何喂给 eq-only 体（grid.y=1 ⇒ layerIdx 恒 0 只处理层 0；x=24 越 12 音元边界）=退化形。CMCC 交付档走 fused 选项不踩；本线从未实测该组合 ⇒ 只登记为"S2 v10 机制自带地雷，处置与否归用户/wuyi，不在本线射程"。
+**④ 形甲/形乙射程重定（替代 §3.4 的等价并列）**：
+- 形甲（段循环通用化）：段循环须**同时进两具体**（:3803 ≈470 行 + :4281 ≈188 行，eq-only 同受 `y=Nd→8` 几何变化）⇒ 实施行**上修 +0.5~1 人日**，长尾面 ×1.75 具体。
+- 形乙（收敛谓词）：launchGeo fold 支路的新几何仅在 fused/derate-on 同源判定下切换 ⇒ eq-only 体**零改动**，射程回到单具体；且无需"另造同形谓词"——launcher 本就持有 `kernelSelOption` 与 deRM desc 哨兵的**同一批变量**（:5929 vs :5947 即现成分支），b165 记的"逐 clause 同形雷"在此形下消解大半（残余：host 端 `s2FoldHostOn()` 与核端 `g_s2Fold` 已是既成同步机制，非 E2 新增面）。
+- **序的建议（非裁决，wuyi 立项终裁）**：形乙射程小且不触既有地雷面。
+**⑤ 位不变前提逐行实证（升级 §3 与 commit 账里的"读感"为实证）**：`rmFuseScatter`（:3640~3672 全文读毕）写集=每线程 `f(tid0)` 的散列（`s2MapTid`→`derate_match_fast_calc_modulo`→`row[outIdx]`），无 smem/无原子/无跨线程归约；tid0 值集=(freq,sym,layer) 唯一元组，E2 只改"哪个线程何时算"不改值集 ⇒ **写集恒等、逐位不变**。:3653~3658 `threadIdx.x==0` 诊断写语义="至少一线程执行过"，y 映射变化不影响其触发。`tDataEqDft`(:4250)/`tDataEq`(:4264) 同理（按 (freq,sym) 张量独立写）。
+**边界追加**：本节仍纯离线只读——不立项、不买窗、编号停 17、`score_run.py` 零调用、`runs31/` 零写入、G11 不碰、零新读数。
